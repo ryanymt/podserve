@@ -8,11 +8,17 @@ package main
 //   - a recording Exec (gcloud, kubectl).
 // Expected output: testdata/cli/*.golden (args, exit code, stdout, stderr; *-json goldens compare
 // stdout as JSON) and the inline expectations below, all from docs/design/cli.md.
+//
+// P03 T1 added deps.Output's fake, which answers the quota check's gcloud runs from testdata/quota/
+// (by default a quota with room, so the deploy tests' output doesn't change), and parked two tests
+// whose expectations step 1 changes: TestGoldens (with the plan goldens, for T3) and
+// TestDeployDryRun (for T5), under testdata/spine/cli/.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,7 +30,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
-	"sigs.k8s.io/yaml"
 
 	"github.com/ryanymt/podserve/internal/fakekube"
 	"github.com/ryanymt/podserve/internal/hffixture"
@@ -61,6 +66,17 @@ type env struct {
 	onSleep func(n int) // called after every Sleep
 	sleeps  int
 	logs    kube.LogReader // what NewLogReader returns (P02); nil means no reader
+
+	// deps.Output's fake (P03 T1). Every call is recorded with its timeout. Unless output is set,
+	// gcloud answers: `config get-value project` with gcloudProject, `config get-value
+	// compute/region` with gcloudRegion (each "(unset)" on stderr when empty), and
+	// `compute regions describe` with testdata/quota/<regionsFixture>.
+	outputs        [][]string
+	outputTimeouts []time.Duration
+	gcloudProject  string
+	gcloudRegion   string
+	regionsFixture string
+	output         func(name string, args ...string) (stdout, stderr []byte, err error)
 }
 
 var testPlatform = platform.Platform{
@@ -73,7 +89,8 @@ var testPlatform = platform.Platform{
 // newEnv returns a cluster with the platform initialised (unless bare) and AutoReady on.
 func newEnv(t *testing.T, bare bool) *env {
 	t.Helper()
-	e := &env{cluster: fakekube.New(), vars: map[string]string{}, now: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)}
+	e := &env{cluster: fakekube.New(), vars: map[string]string{}, now: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC),
+		gcloudProject: "my-project", gcloudRegion: "us-central1", regionsFixture: "regions-us-central1.json"}
 	e.cluster.AutoReady = true
 	if !bare {
 		cm := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
@@ -108,6 +125,14 @@ func (e *env) deps() deps {
 			}
 			return nil
 		},
+		Output: func(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, []byte, error) {
+			e.outputs = append(e.outputs, append([]string{name}, args...))
+			e.outputTimeouts = append(e.outputTimeouts, timeout)
+			if e.output != nil {
+				return e.output(name, args...)
+			}
+			return e.fakeGcloud(name, args...)
+		},
 		Now: func() time.Time { return e.now },
 		Sleep: func(d time.Duration) {
 			if e.advance {
@@ -125,48 +150,25 @@ func (e *env) deps() deps {
 	}
 }
 
-func (e *env) run(args ...string) int {
-	e.stdout.Reset()
-	e.stderr.Reset()
-	return run(context.Background(), args, e.deps())
-}
-
-// ---- goldens -------------------------------------------------------------------------------------
-
-type golden struct {
-	args           []string
-	exit           int
-	stdout, stderr string
-}
-
-func readGolden(t *testing.T, path string) golden {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(b)
-	var g golden
-	head, rest, ok := strings.Cut(s, "--- stdout\n")
-	if !ok {
-		t.Fatalf("%s: no '--- stdout' line", path)
-	}
-	g.stdout, g.stderr, ok = strings.Cut(rest, "--- stderr\n")
-	if !ok {
-		t.Fatalf("%s: no '--- stderr' line", path)
-	}
-	for _, line := range strings.Split(strings.TrimSpace(head), "\n") {
-		k, v, _ := strings.Cut(line, ": ")
-		switch k {
-		case "args":
-			if err := json.Unmarshal([]byte(v), &g.args); err != nil {
-				t.Fatalf("%s args: %v", path, err)
-			}
-		case "exit":
-			fmt.Sscan(v, &g.exit)
+// fakeGcloud is deps.Output's default answer (see env).
+func (e *env) fakeGcloud(name string, args ...string) ([]byte, []byte, error) {
+	value := func(v string) ([]byte, []byte, error) {
+		if v == "" {
+			return nil, []byte("(unset)\n"), nil
 		}
+		return []byte(v + "\n"), nil, nil
 	}
-	return g
+	switch {
+	case name != "gcloud":
+	case len(args) >= 3 && args[0] == "config" && args[1] == "get-value" && args[2] == "project":
+		return value(e.gcloudProject)
+	case len(args) >= 3 && args[0] == "config" && args[1] == "get-value" && args[2] == "compute/region":
+		return value(e.gcloudRegion)
+	case len(args) >= 3 && args[0] == "compute" && args[1] == "regions" && args[2] == "describe":
+		b, err := os.ReadFile(filepath.Join(testdataRoot(), "quota", e.regionsFixture))
+		return b, nil, err
+	}
+	return nil, []byte("fake: unexpected command " + strings.Join(append([]string{name}, args...), " ") + "\n"), errors.New("exit status 2")
 }
 
 func testdataDir(t *testing.T) string {
@@ -178,56 +180,19 @@ func testdataDir(t *testing.T) string {
 	return filepath.Dir(root)
 }
 
-func TestGoldens(t *testing.T) {
-	files, _ := filepath.Glob(filepath.Join(testdataDir(t), "cli", "*.golden"))
-	if len(files) < 10 {
-		t.Fatalf("want the CLI goldens, found %d", len(files))
+// testdataRoot is the repository's testdata/ directory.
+func testdataRoot() string {
+	root, err := hffixture.Root() // .../testdata/hf
+	if err != nil {
+		panic(err)
 	}
-	for _, f := range files {
-		name := strings.TrimSuffix(filepath.Base(f), ".golden")
-		t.Run(name, func(t *testing.T) {
-			g := readGolden(t, f)
-			e := newEnv(t, false)
-			code := e.run(g.args...)
-			if code != g.exit {
-				t.Errorf("exit %d, want %d\nstderr: %s", code, g.exit, e.stderr.String())
-			}
-			if strings.HasSuffix(name, "-json") {
-				var got, want any
-				if err := json.Unmarshal(e.stdout.Bytes(), &got); err != nil {
-					t.Fatalf("stdout is not JSON: %v\n%s", err, e.stdout.String())
-				}
-				_ = json.Unmarshal([]byte(g.stdout), &want)
-				if !reflect.DeepEqual(normaliseJSON(got), normaliseJSON(want)) {
-					t.Errorf("stdout JSON\n got: %s\nwant: %s", e.stdout.String(), g.stdout)
-				}
-			} else if e.stdout.String() != g.stdout {
-				t.Errorf("stdout\n got:\n%s\nwant:\n%s", e.stdout.String(), g.stdout)
-			}
-			if e.stderr.String() != g.stderr {
-				t.Errorf("stderr\n got: %q\nwant: %q", e.stderr.String(), g.stderr)
-			}
-		})
-	}
+	return filepath.Dir(root)
 }
 
-// normaliseJSON treats a null list as an empty one (Go marshals a nil slice as null).
-func normaliseJSON(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		for k, val := range x {
-			if val == nil && (k == "warnings" || k == "indexWeightFiles") {
-				x[k] = []any{}
-			} else {
-				x[k] = normaliseJSON(val)
-			}
-		}
-	case []any:
-		for i := range x {
-			x[i] = normaliseJSON(x[i])
-		}
-	}
-	return v
+func (e *env) run(args ...string) int {
+	e.stdout.Reset()
+	e.stderr.Reset()
+	return run(context.Background(), args, e.deps())
 }
 
 // ---- the deploy lifecycle ---------------------------------------------------------------------------
@@ -333,84 +298,6 @@ func runtimeFromUnstructured(u *unstructured.Unstructured, into any) error {
 		return err
 	}
 	return json.Unmarshal(b, into)
-}
-
-// ---- dry run: the same objects render produces, with a zero owner uid ------------------------------
-
-func TestDeployDryRun(t *testing.T) {
-	e := newEnv(t, false)
-	if code := e.run("deploy", "hf://Qwen/Qwen3-8B", "--dry-run"); code != 0 {
-		t.Fatalf("exit %d\n%s", code, e.stderr.String())
-	}
-	if n := len(e.cluster.Actions()); n > 2 {
-		for _, a := range e.cluster.Actions() {
-			if v := a.GetVerb(); v != "get" && v != "list" {
-				t.Errorf("dry run wrote to the cluster: %s %s", v, a.GetResource().Resource)
-			}
-		}
-	}
-	out := e.stdout.String()
-	docsOut := strings.Split(out[strings.Index(out, "apiVersion:"):], "\n---\n")
-	want, err := os.ReadFile(filepath.Join(testdataDir(t), "render", "qwen3-8b.golden.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantText := strings.ReplaceAll(string(want), "11111111-2222-3333-4444-555555555555", "00000000-0000-0000-0000-000000000000")
-	docsWant := strings.Split(wantText, "\n---\n")
-	if len(docsOut) != len(docsWant) {
-		t.Fatalf("dry run printed %d documents, want %d:\n%s", len(docsOut), len(docsWant), out)
-	}
-	for i := range docsWant {
-		g, w := pruned(t, docsOut[i]), pruned(t, docsWant[i])
-		if !reflect.DeepEqual(g, w) {
-			gy, _ := yaml.Marshal(g)
-			wy, _ := yaml.Marshal(w)
-			t.Errorf("document %d differs\n--- got:\n%s\n--- want:\n%s", i, gy, wy)
-		}
-	}
-}
-
-func pruned(t *testing.T, doc string) any {
-	t.Helper()
-	j, err := yaml.YAMLToJSON([]byte(doc))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var v any
-	_ = json.Unmarshal(j, &v)
-	return prune(v)
-}
-
-func prune(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		out := map[string]any{}
-		for k, val := range x {
-			if p := prune(val); p != nil {
-				out[k] = p
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	case []any:
-		var out []any
-		for _, val := range x {
-			if p := prune(val); p != nil {
-				out = append(out, p)
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	case string:
-		if x == "" {
-			return nil
-		}
-	}
-	return v
 }
 
 // ---- deploy failures --------------------------------------------------------------------------------

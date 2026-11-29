@@ -39,6 +39,11 @@ type deps struct {
 	NewLogReader func() (kube.LogReader, error)
 	// Exec runs an external command (gcloud, kubectl) with the given stdio and returns its error.
 	Exec func(ctx context.Context, stdout, stderr io.Writer, name string, args ...string) error
+	// Output runs an external command with stdin closed, killed after timeout, and returns what it
+	// wrote to stdout and stderr (P03 T1, for the quota check's gcloud runs: D3 says they can never
+	// prompt or hang). The error is nil on exit 0; it wraps context.DeadlineExceeded when the
+	// timeout killed the command, and exec.ErrNotFound when the command isn't installed.
+	Output func(ctx context.Context, timeout time.Duration, name string, args ...string) (stdout, stderr []byte, err error)
 	// Clock for waits and timing.
 	Now   func() time.Time
 	Sleep func(time.Duration)

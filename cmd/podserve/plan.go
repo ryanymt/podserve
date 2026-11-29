@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ryanymt/podserve/pkg/profile"
+	"github.com/ryanymt/podserve/pkg/quota"
 )
 
 func planCmd(d deps) *cobra.Command {
@@ -16,6 +17,9 @@ func planCmd(d deps) *cobra.Command {
 		gpus        int
 		maxModelLen int
 		gpuMemPct   int
+		spot        bool
+		project     string
+		region      string
 		output      string
 	)
 	cmd := &cobra.Command{
@@ -23,6 +27,9 @@ func planCmd(d deps) *cobra.Command {
 		Short: "Plan the GPU profile for a Hugging Face model",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkOutput(output); err != nil {
+				return err
+			}
 			src, err := parseModelSource(args[0])
 			if err != nil {
 				return err
@@ -45,14 +52,34 @@ func planCmd(d deps) *cobra.Command {
 			}
 			if ref != nil {
 				if output == "json" {
-					return printPlanJSON(d.Stdout, m, nil, ref)
+					return printPlanJSON(d.Stdout, m, nil, ref, nil)
 				}
 				return ref.error(src.repo)
 			}
-			if output == "json" {
-				return printPlanJSON(d.Stdout, m, &res, nil)
+			// The quota line (docs/design/cli.md, plan "Quota"): what the planned GPUs count
+			// against. It never fails plan, and a refusal (above) runs no gcloud.
+			cat, _, err := loadCatalog()
+			if err != nil {
+				return err
 			}
-			printPlanText(d.Stdout, m, res)
+			capacity := quota.CapacityOf(spot)
+			req := quota.Request{
+				Capacity: capacity,
+				Metric:   quota.MetricFor(cat, res.GPUType, capacity),
+				Need:     int64(res.GPUCount),
+			}
+			project, region, why := resolveQuotaPlace(cmd.Context(), d, project, region)
+			req.Project, req.Region = project, region
+			var check quota.Check
+			if why != "" {
+				check = req.NotChecked(why)
+			} else {
+				check = quotaCheck(cmd.Context(), d, req)
+			}
+			if output == "json" {
+				return printPlanJSON(d.Stdout, m, &res, nil, &check)
+			}
+			printPlanText(d.Stdout, m, res, &check)
 			return nil
 		},
 	}
@@ -62,6 +89,9 @@ func planCmd(d deps) *cobra.Command {
 	cmd.Flags().IntVar(&maxModelLen, "max-model-len", 0, "context length cap in tokens (0 = choose)")
 	cmd.Flags().IntVar(&gpuMemPct, "gpu-memory-percent", profile.DefaultGPUMemoryPercent,
 		"share of each GPU's memory vLLM may use")
+	cmd.Flags().BoolVar(&spot, "spot", true, "which quota to show: spot (true) or on-demand (false)")
+	cmd.Flags().StringVar(&project, "project", "", "project for the quota line (default: gcloud config)")
+	cmd.Flags().StringVar(&region, "region", "", "region for the quota line (default: gcloud config)")
 	cmd.Flags().StringVarP(&output, "output", "o", "text", "output format: text or json")
 	return cmd
 }

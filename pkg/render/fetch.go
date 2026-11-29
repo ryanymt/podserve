@@ -71,6 +71,7 @@ func FetchJob(in Input) (*batchv1.Job, error) {
 							{Name: "PODSERVE_DEST", Value: "gs://" + in.Platform.Bucket + "/" + platform.ModelPrefix(in.Repo, in.Revision)},
 							{Name: "PODSERVE_HF_TOKEN_SECRET", Value: in.Platform.HFTokenSecret},
 							{Name: "PODSERVE_SCRATCH", Value: "/scratch"},
+							{Name: "PODSERVE_VERSION", Value: in.Version},
 							{Name: "HF_HUB_DISABLE_PROGRESS_BARS", Value: "1"},
 						},
 						Resources: corev1.ResourceRequirements{

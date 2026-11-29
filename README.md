@@ -33,7 +33,7 @@ v0.1 delivered the single-model, one-command end-to-end foundation on GKE Autopi
 it (see [CHANGELOG.md](CHANGELOG.md)):
 
 - **Terraform platform ([`deploy/terraform`](deploy/terraform)):** provisions a VPC and private subnet with Cloud NAT, a private regional GKE Autopilot cluster, a Cloud Storage model-cache bucket, an Artifact Registry Docker Hub mirror + custom image repository, a Secret Manager slot for optional Hugging Face tokens, Workload Identity Federation bindings (no service-account keys), and a Cloud Monitoring dashboard.
-- **Zero-GPU planner (`podserve plan`):** fetches `config.json` from Hugging Face, validates vLLM `v0.32.0` architecture support, and calculates GPU count, tensor parallelism, maximum context length, and KV cache capacity against [`catalog/gpus.yaml`](catalog/gpus.yaml)—or explains clearly why a model cannot be served.
+- **Zero-GPU planner (`podserve plan`):** fetches `config.json` from Hugging Face, validates vLLM `v0.32.0` architecture support, calculates GPU count, tensor parallelism, maximum context length, and KV cache capacity against [`catalog/gpus.yaml`](catalog/gpus.yaml)—and checks regional GPU quota when `--project` and `--region` are passed (`deploy` preflights the same quota before creating cluster resources).
 - **CLI lifecycle (`podserve init`, `deploy`, `list`, `status`, `delete`, `port-forward`):** records a `ModelService` custom resource (`podserve.dev/v1alpha1`), runs an isolated CPU fetch Job (`images/fetch/`) to cache `.safetensors` weights into GCS pinned by commit SHA, launches a spot or on-demand NVIDIA L4 vLLM Deployment streaming directly from GCS (`runai_streamer`, `HF_HUB_OFFLINE=1`), and tears down GPU nodes cleanly on `delete`.
 - **Fail fast, say why (v0.1.1):** when a model can't start (a crash loop, an image that can't be pulled), `deploy` stops at once, prints Kubernetes' reason and the last lines of vLLM's log, exits 7, and scales the model to zero so the GPU node is released. While it waits it prints Autopilot's reasons (a node being added, a spot stockout, a reclaimed spot node). `podserve status NAME` shows a model's phase, stage and reason at any time.
 - **Observability ([`dashboards/model-service.json`](dashboards/model-service.json)):** Managed Prometheus `PodMonitoring` and a pre-built Cloud Monitoring dashboard filtered by `model_name` (TTFT, inter-token latency, end-to-end latency, request/token throughput, running vs. waiting queue, KV cache usage, prefix-cache hits, and preemptions).
@@ -87,7 +87,7 @@ gcloud container clusters get-credentials podserve --region $REGION --project $P
 
 ```bash
 # Serve a model (~16 min the first time, mostly copying 16 GB from the Hub)
-./podserve plan hf://Qwen/Qwen3-8B
+./podserve plan hf://Qwen/Qwen3-8B --project $PROJECT --region $REGION
 ./podserve deploy hf://Qwen/Qwen3-8B
 ```
 

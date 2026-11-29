@@ -1,24 +1,17 @@
 package render_test
 
-// Spine test (P01 T2), parked under testdata/spine/render/. T6 moves it to pkg/render/ with
-// `git mv`, unchanged. Each case renders the five objects and compares them with
-// testdata/render/<case>.golden.yaml as parsed objects (null, empty-map, empty-list and empty-string
-// values pruned on both sides), so serializer noise like `creationTimestamp: null` can't fail it but
-// every real field, including false and 0, must match.
+// Spine test (P01 T2). The cases and helpers the render tests share. The golden comparison itself,
+// TestRenderMatchesGoldens, is in render_golden_test.go: P03 T1 parked it under testdata/spine/render/
+// with the fetch Job's new PODSERVE_VERSION, and T5 moves it back with `git mv`, unchanged.
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/yaml"
 
-	"github.com/ryanymt/podserve/internal/hffixture"
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/platform"
 	"github.com/ryanymt/podserve/pkg/profile"
@@ -74,7 +67,7 @@ func cases() []cas {
 			owner:  owner("qwen3-8b", "11111111-2222-3333-4444-555555555555"),
 			in: render.Input{
 				Service: ms8, Repo: "Qwen/Qwen3-8B", Revision: "b968826d9c46dd6066d109eabc6255188de91218",
-				Platform: plat, LargestFetchFileBytes: 3996250744,
+				Platform: plat, LargestFetchFileBytes: 3996250744, Version: "v0.1.0-test",
 				Profile: profile.Result{
 					GPUType: "nvidia-l4", GPUCount: 1, TensorParallelSize: 1, Dtype: "bfloat16",
 					Shape:       profile.Shape{GPUs: 1, MachineType: "g2-standard-8", CPU: "6", Memory: "24Gi"},
@@ -87,7 +80,7 @@ func cases() []cas {
 			owner:  owner("qwen3-14b", "66666666-7777-8888-9999-000000000000"),
 			in: render.Input{
 				Service: ms14, Repo: "Qwen/Qwen3-14B", Revision: "40c069824f4251a91eefaf281ebe4c544efd3e18",
-				Platform: plat, LargestFetchFileBytes: 16_000_000_000,
+				Platform: plat, LargestFetchFileBytes: 16_000_000_000, Version: "v0.1.0-test",
 				Profile: profile.Result{
 					GPUType: "nvidia-l4", GPUCount: 2, TensorParallelSize: 2, Dtype: "bfloat16",
 					Shape:       profile.Shape{GPUs: 2, MachineType: "g2-standard-24", CPU: "20", Memory: "80Gi"},
@@ -143,74 +136,6 @@ func toGeneric(t *testing.T, obj any) any {
 		t.Fatal(err)
 	}
 	return prune(v)
-}
-
-func goldenDocs(t *testing.T, name string) []any {
-	t.Helper()
-	root, err := hffixture.Root() // .../testdata/hf
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(root), "render", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var docs []any
-	for _, d := range strings.Split(string(b), "\n---\n") {
-		j, err := yaml.YAMLToJSON([]byte(d))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		var v any
-		if err := json.Unmarshal(j, &v); err != nil {
-			t.Fatal(err)
-		}
-		docs = append(docs, prune(v))
-	}
-	if len(docs) != 5 {
-		t.Fatalf("%s: want 5 documents, have %d", name, len(docs))
-	}
-	return docs
-}
-
-func diff(t *testing.T, what string, got, want any) {
-	t.Helper()
-	if !reflect.DeepEqual(got, want) {
-		g, _ := yaml.Marshal(got)
-		w, _ := yaml.Marshal(want)
-		t.Errorf("%s differs from the golden\n--- got:\n%s\n--- want:\n%s", what, g, w)
-	}
-}
-
-func TestRenderMatchesGoldens(t *testing.T) {
-	for _, c := range cases() {
-		t.Run(c.golden, func(t *testing.T) {
-			want := goldenDocs(t, c.golden)
-
-			rec, err := render.Record(c.in)
-			if err != nil {
-				t.Fatalf("Record: %v", err)
-			}
-			diff(t, "Record", toGeneric(t, rec), want[0])
-
-			job, err := render.FetchJob(c.in)
-			if err != nil {
-				t.Fatalf("FetchJob: %v", err)
-			}
-			diff(t, "FetchJob", toGeneric(t, job), want[1])
-			if job.Name != platform.FetchJobName(c.in.Repo, c.in.Revision) {
-				t.Errorf("fetch Job name %q, want %q", job.Name, platform.FetchJobName(c.in.Repo, c.in.Revision))
-			}
-
-			dep, svc, pm, err := render.Serving(c.in, c.owner)
-			if err != nil {
-				t.Fatalf("Serving: %v", err)
-			}
-			diff(t, "Deployment", toGeneric(t, dep), want[2])
-			diff(t, "Service", toGeneric(t, svc), want[3])
-			diff(t, "PodMonitoring", toGeneric(t, pm), want[4])
-		})
-	}
 }
 
 func TestRenderDoesNotMutateInput(t *testing.T) {

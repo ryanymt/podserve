@@ -12,6 +12,11 @@ resource "google_container_cluster" "podserve" {
   enable_autopilot    = true
   deletion_protection = false
 
+  # GKE cost allocation (P03 D5): billing can break the cluster's cost down by namespace and label.
+  cost_management_config {
+    enabled = true
+  }
+
   ip_allocation_policy {
     cluster_secondary_range_name  = "pods"
     services_secondary_range_name = "services"

@@ -5,6 +5,12 @@
 provider "google" {
   project = var.project_id
   region  = var.region
+
+  # Label everything that takes labels, so podserve's spend is readable on its own (P03 D5).
+  default_labels = {
+    "managed-by"       = "podserve"
+    "podserve-install" = var.name
+  }
 }
 
 # The project number, needed to spell the Workload Identity Federation principals (D-013).

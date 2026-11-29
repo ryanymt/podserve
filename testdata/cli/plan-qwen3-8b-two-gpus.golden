@@ -9,4 +9,5 @@ Parallelism:  tensor-parallel 2
 Context:      40960 tokens (model maximum 40960)
 KV cache:     20.2 GiB, 147323 tokens, 3 sequence(s) at full context
 Deployable:   yes
+Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 2
 --- stderr

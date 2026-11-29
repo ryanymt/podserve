@@ -56,6 +56,7 @@ spec:
         - {name: PODSERVE_DEST, value: gs://my-project-podserve-models/models/hf/Qwen/Qwen3-14B/40c069824f4251a91eefaf281ebe4c544efd3e18}
         - {name: PODSERVE_HF_TOKEN_SECRET, value: projects/my-project/secrets/podserve-hf-token}
         - {name: PODSERVE_SCRATCH, value: /scratch}
+        - {name: PODSERVE_VERSION, value: v0.1.0-test}
         - {name: HF_HUB_DISABLE_PROGRESS_BARS, value: "1"}
         resources:
           requests: {cpu: "2", memory: 8Gi}

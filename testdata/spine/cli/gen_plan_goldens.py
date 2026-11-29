@@ -2,8 +2,13 @@
 (spine tool, P01 T2). Independent of the Go code: it reads the recorded fixtures and the expected
 profiles (testdata/profile/expected.json, itself generated from docs/design/profile.md).
 
-Usage: python3 -I testdata/spine/cli/gen_plan_goldens.py   (from the repo root)
-Run it again whenever expected.json changes; review the diff; commit.
+Usage: python3 -I testdata/spine/cli/gen_plan_goldens.py [--out DIR]   (from the repo root)
+Run it again whenever expected.json changes; review the diff; commit. DIR defaults to testdata/cli.
+
+P03 T1 added the quota line and JSON object (docs/design/cli.md, plan "Quota"), computed here from
+testdata/quota/regions-us-central1.json and the catalogue's metrics, as the CLI test harness's gcloud
+fake answers: project my-project, region us-central1, spot. tests/docs.test.sh imports text() to
+check cli.md's plan example.
 """
 import json
 import math
@@ -43,6 +48,40 @@ def plan(repo, request):
         return None, r
 
 
+PROJECT, REGION = "my-project", "us-central1"
+
+
+def quota(result, spot=True):
+    """The quota check for a profile, as quota.Check's JSON object."""
+    catalog = yaml.safe_load(open(os.path.join(ROOT, "catalog", "gpus.yaml")))["gpus"]
+    gpu = next(g for g in catalog if g["type"] == result["gpuType"])
+    metric = gpu["quota"]["spot" if spot else "onDemand"]
+    region = json.load(open(os.path.join(ROOT, "testdata", "quota", "regions-us-central1.json")))
+    check = {"verdict": "", "project": PROJECT, "region": REGION, "capacity": "spot" if spot else "on-demand",
+             "metric": metric, "need": result["gpuCount"], "limit": 0, "usage": 0, "free": 0, "why": ""}
+    entry = next((q for q in region["quotas"] if q["metric"] == metric), None)
+    if entry is None:
+        check.update(verdict="not-checked", why=f"{REGION} lists no {metric} quota")
+        return check
+    limit, usage = math.floor(entry["limit"] + 0.5), math.floor(entry["usage"] + 0.5)
+    free = max(0, limit - usage)
+    verdict = "zero" if limit == 0 else "short" if free < check["need"] else "enough"
+    check.update(verdict=verdict, limit=limit, usage=usage, free=free)
+    return check
+
+
+def quota_text(c):
+    if c["verdict"] == "not-checked":
+        return f"not checked ({c['why']})"
+    t = (f"{c['capacity']} {c['metric']} in {c['region']}, project {c['project']}: "
+         f"limit {c['limit']}, in use {c['usage']}, free {c['free']}, need {c['need']}")
+    if c["verdict"] == "short":
+        t += f" (short by {c['need'] - c['free']})"
+    elif c["verdict"] == "zero":
+        t += " (no quota)"
+    return t
+
+
 def text(repo, request):
     info, raw = fixture(repo)
     result, refusal = plan(repo, request)
@@ -63,6 +102,7 @@ def text(repo, request):
         f"Context:      {r['maxModelLen']} tokens (model maximum {cfg['maxPositionEmbeddings']})",
         f"KV cache:     {gib1(r['kvCacheBytes'])} GiB, {r['tokenCapacity']} tokens, {r['seqsAtMaxLen']} sequence(s) at full context",
         f"Deployable:   {dep}",
+        f"Quota:        {quota_text(quota(r))}",
     ] + [f"warning: {w}" for w in r["warnings"]]
     return 0, "\n".join(lines) + "\n", ""
 
@@ -75,11 +115,11 @@ def as_json(repo, request):
              "gated": info.get("gated") in ("auto", "manual")}
     if refusal:
         return 3, json.dumps({"model": model, "refusal": {"code": refusal.code, "message": refusal.message}}, indent=2) + "\n", ""
-    return 0, json.dumps({"model": model, "profile": result}, indent=2) + "\n", ""
+    return 0, json.dumps({"model": model, "profile": result, "quota": quota(result)}, indent=2) + "\n", ""
 
 
-def write(name, args, code, out, err):
-    path = os.path.join(ROOT, "testdata", "cli", name + ".golden")
+def write(outdir, name, args, code, out, err):
+    path = os.path.join(outdir, name + ".golden")
     with open(path, "w") as f:
         f.write(f"args: {json.dumps(args)}\nexit: {code}\n--- stdout\n{out}--- stderr\n{err}")
 
@@ -99,7 +139,10 @@ CASES = [
 ]
 
 if __name__ == "__main__":
-    os.makedirs(os.path.join(ROOT, "testdata", "cli"), exist_ok=True)
+    outdir = os.path.join(ROOT, "testdata", "cli")
+    if sys.argv[1:2] == ["--out"]:
+        outdir = sys.argv[2]
+    os.makedirs(outdir, exist_ok=True)
     for name, args, repo, request, fn in CASES:
-        write(name, args, *fn(repo, request))
-    print(f"wrote {len(CASES)} plan goldens")
+        write(outdir, name, args, *fn(repo, request))
+    print(f"wrote {len(CASES)} plan goldens to {outdir}")

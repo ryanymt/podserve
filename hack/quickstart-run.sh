@@ -18,8 +18,9 @@
 # `./podserve port-forward` runs in the background, standing in for the "second terminal".
 #
 # Extras, each printed as a [run ...] line so the transcript shows what wasn't the quickstart:
-#   - LOADTEST=1 (default): before `podserve delete`, run deploy/examples/loadtest-job.yaml so the
-#     dashboard has data (AC6).
+#   - LOADTEST=1 (default): before `podserve delete`, run the load-test Job so the dashboard has
+#     data (AC6). Its image comes from the platform's podserve-platform ConfigMap (vllmImage), so
+#     the load test works in any project and region, not just the one the example was written for.
 #   - PAUSE_MIN=N: before `terraform destroy`, wait up to N minutes for "$WORK/continue" to exist
 #     (time for a dashboard screenshot).
 #   - Afterwards: hack/leftovers.sh.
@@ -80,7 +81,8 @@ while IFS= read -r line <&3; do
     if [ -n "$PF" ]; then stop_pf; note "stopped the port-forward"; fi
     if [ "$LOADTEST" = 1 ]; then
       note "EXTRA (not a quickstart step): load test, so the dashboard has data"
-      kubectl apply -f deploy/examples/loadtest-job.yaml 2>&1 | grep -v warnings.go
+      img=$(kubectl -n podserve get configmap podserve-platform -o jsonpath='{.data.vllmImage}')
+      sed -E "s|^( *image: ).*|\1$img|" deploy/examples/loadtest-job.yaml | kubectl apply -f - 2>&1 | grep -v warnings.go
       kubectl -n podserve wait --for=condition=complete job/loadtest-qwen3-8b --timeout=20m 2>&1 | grep -v warnings.go
       kubectl -n podserve logs job/loadtest-qwen3-8b 2>/dev/null | sed -n '/Serving Benchmark Result/,$p'
       kubectl -n podserve delete job loadtest-qwen3-8b 2>&1 | grep -v warnings.go

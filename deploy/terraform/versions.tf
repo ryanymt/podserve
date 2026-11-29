@@ -1,5 +1,4 @@
-# Spine file (P01 T1): providers and versions are pinned here and in .terraform.lock.hcl. Build tasks
-# must not edit this file or add providers or registry modules (workers have no network access).
+# Terraform version and provider constraints (pinned in .terraform.lock.hcl).
 
 terraform {
   required_version = ">= 1.14.0"

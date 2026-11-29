@@ -24,6 +24,9 @@ type Input struct {
 	Platform platform.Platform
 	// LargestFetchFileBytes sizes the fetch Job's volume (hf.LargestFetchFile).
 	LargestFetchFileBytes int64
+	// Version is the CLI's version (`podserve version`). The fetch Job passes it as
+	// PODSERVE_VERSION, which the completion marker records (P03 T1, validation finding F3).
+	Version string
 }
 
 // Fetch Job sizing (docs/design/platform.md): the volume holds one file at a time.

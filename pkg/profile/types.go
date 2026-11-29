@@ -35,10 +35,18 @@ type Catalog struct {
 
 // GPU is one accelerator type.
 type GPU struct {
-	Type       string  `json:"type"`
-	Deployable bool    `json:"deployable"`
-	UsableMiB  int64   `json:"usableMiB"`
-	Shapes     []Shape `json:"shapes"`
+	Type       string   `json:"type"`
+	Deployable bool     `json:"deployable"`
+	UsableMiB  int64    `json:"usableMiB"`
+	Quota      GPUQuota `json:"quota"`
+	Shapes     []Shape  `json:"shapes"`
+}
+
+// GPUQuota names the regional Compute Engine quota metrics a node of the type counts against
+// (P03 D2): on demand, and on spot. pkg/quota checks them; the settings engine ignores them.
+type GPUQuota struct {
+	OnDemand string `json:"onDemand"` // e.g. NVIDIA_L4_GPUS
+	Spot     string `json:"spot"`     // e.g. PREEMPTIBLE_NVIDIA_L4_GPUS
 }
 
 // Shape is the machine for a GPU count, and the pod's CPU and memory requests on it.

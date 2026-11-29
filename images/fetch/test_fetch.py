@@ -132,7 +132,8 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(ENV["PODSERVE_REPO"], "Qwen/Qwen3-8B")
         self.assertEqual(ENV["PODSERVE_DEST"], f"gs://{BUCKET}/{PREFIX}")
         self.assertEqual(set(ENV), {"PODSERVE_REPO", "PODSERVE_REVISION", "PODSERVE_DEST",
-                                    "PODSERVE_HF_TOKEN_SECRET", "PODSERVE_SCRATCH", "HF_HUB_DISABLE_PROGRESS_BARS"})
+                                    "PODSERVE_HF_TOKEN_SECRET", "PODSERVE_SCRATCH", "PODSERVE_VERSION",
+                                    "HF_HUB_DISABLE_PROGRESS_BARS"})
 
     def test_cached_marker_short_circuits(self):
         store = FakeStore({(BUCKET, PREFIX + "/_PODSERVE_COMPLETE"): "{}"})
@@ -157,7 +158,8 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(marker["repo"], "Qwen/Qwen3-8B")
         self.assertEqual(marker["revision"], ENV["PODSERVE_REVISION"])
         self.assertEqual(marker["files"], [{"name": n, "size": dict(FILES)[n]} for n in ALLOWED])
-        self.assertIn("podserve", marker)
+        # The CLI's version, from the Job's PODSERVE_VERSION (P03 T1, validation finding F3).
+        self.assertEqual(marker["podserve"], ENV["PODSERVE_VERSION"])
         file_events = [e for e in events if e["event"] == "file"]
         self.assertEqual([e["name"] for e in file_events], ALLOWED)
         self.assertEqual([e["bytes"] for e in file_events], [dict(FILES)[n] for n in ALLOWED])

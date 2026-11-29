@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,10 +46,28 @@ func defaultDeps() deps {
 			cmd.Stdout, cmd.Stderr, cmd.Stdin = stdout, stderr, os.Stdin
 			return cmd.Run()
 		},
+		Output:  runOutput,
 		Now:     time.Now,
 		Sleep:   time.Sleep,
 		Version: version,
 	}
+}
+
+// runOutput is deps.Output for real (P03 T1): stdin is the null device, so a prompt reads EOF at
+// once; the command is killed when timeout passes, and WaitDelay stops a grandchild that kept its
+// output pipes open from holding the call past the kill.
+func runOutput(ctx context.Context, timeout time.Duration, name string, args ...string) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, &stdout, &stderr
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("%s: %w", name, context.DeadlineExceeded)
+	}
+	return stdout.Bytes(), stderr.Bytes(), err
 }
 
 // restConfig is the client config for the current kubeconfig context, shared by the dynamic client

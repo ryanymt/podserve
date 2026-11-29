@@ -26,7 +26,7 @@ spec:
       containers:
       - name: bench
         # the same vLLM image the model runs (it carries the benchmark client), through the mirror;
-        # replace my-gcp-project with your project ID (podserve's vllmImage in podserve/podserve-platform)
+        # replace the project ID and the region with yours (podserve's vllmImage in podserve/podserve-platform)
         image: us-central1-docker.pkg.dev/my-gcp-project/podserve-dockerhub/vllm/vllm-openai@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
         command: ["vllm", "bench", "serve"]
         args:

@@ -9,5 +9,6 @@ Parallelism:  tensor-parallel 1
 Context:      19456 tokens (model maximum 32768)
 KV cache:     2.8 GiB, 20433 tokens, 1 sequence(s) at full context
 Deployable:   yes
+Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1
 warning: model has no pipeline_tag; treating it as text-generation because its architecture is MistralForCausalLM
 --- stderr

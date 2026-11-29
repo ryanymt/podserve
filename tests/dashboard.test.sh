@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Spine check (P01 T2), parked as testdata/spine/dashboard/dashboard_check.sh. T9 moves it to
-# tests/dashboard.test.sh with `git mv`, unchanged; tests/run.sh then runs it.
-#
 # It checks dashboards/model-service.json (a Cloud Monitoring dashboard, PromQL over vLLM metrics):
 #   1. it is JSON with a displayName, a mosaicLayout of tiles and a model_name dashboard filter;
 #   2. every vllm:* metric any query names is one vLLM v0.32.0 exposes

@@ -38,6 +38,9 @@ func listCmd(d deps) *cobra.Command {
 		Use:   "list",
 		Short: "List the deployed models",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := checkOutput(output); err != nil {
+				return err
+			}
 			kc, err := clusterClient(d, 0, nil)
 			if err != nil {
 				return err

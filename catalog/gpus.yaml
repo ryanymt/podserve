@@ -11,10 +11,15 @@
 #               On Autopilot the machine follows from the GPU count plus these requests, so they
 #               must fit that machine's allocatable resources. Memory covers vLLM's CPU-side use,
 #               the /dev/shm volume and the Run:ai streamer's buffer.
+# - quota:      the regional Compute Engine quota metrics a node of this type counts against, on
+#               demand and on spot (P03 D2). `podserve plan` and `deploy` read them from
+#               `gcloud compute regions describe`; testdata/quota/NOTES.md records how they were
+#               settled (2026-11-29). No project-wide GPU metric is checked.
 gpus:
   - type: nvidia-l4
     deployable: true
     usableMiB: 23034
+    quota: {onDemand: NVIDIA_L4_GPUS, spot: PREEMPTIBLE_NVIDIA_L4_GPUS}
     shapes:
       - {gpus: 1, machineType: g2-standard-8, cpu: "6", memory: 24Gi}
       - {gpus: 2, machineType: g2-standard-24, cpu: "20", memory: 80Gi}
@@ -23,6 +28,7 @@ gpus:
   - type: nvidia-tesla-a100
     deployable: false
     usableMiB: 40326
+    quota: {onDemand: NVIDIA_A100_GPUS, spot: PREEMPTIBLE_NVIDIA_A100_GPUS}
     shapes:
       - {gpus: 1, machineType: a2-highgpu-1g, cpu: "10", memory: 76Gi}
       - {gpus: 2, machineType: a2-highgpu-2g, cpu: "22", memory: 150Gi}
@@ -31,6 +37,7 @@ gpus:
   - type: nvidia-a100-80gb
     deployable: false
     usableMiB: 81051
+    quota: {onDemand: NVIDIA_A100_80GB_GPUS, spot: PREEMPTIBLE_NVIDIA_A100_80GB_GPUS}
     shapes:
       - {gpus: 1, machineType: a2-ultragpu-1g, cpu: "10", memory: 150Gi}
       - {gpus: 2, machineType: a2-ultragpu-2g, cpu: "22", memory: 300Gi}
@@ -39,6 +46,7 @@ gpus:
   - type: nvidia-h100-80gb
     deployable: false
     usableMiB: 81079
+    quota: {onDemand: NVIDIA_H100_GPUS, spot: PREEMPTIBLE_NVIDIA_H100_GPUS}
     shapes:
       - {gpus: 1, machineType: a3-highgpu-1g, cpu: "24", memory: 200Gi}
       - {gpus: 2, machineType: a3-highgpu-2g, cpu: "48", memory: 400Gi}

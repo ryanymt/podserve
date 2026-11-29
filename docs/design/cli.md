@@ -1,6 +1,6 @@
 # The `podserve` CLI
 
-Core document (SYSTEM.md). It defines every command, flag, output line and exit code. T10b implements
+It defines every command, flag, output line and exit code. T10b implements
 it, and `testdata/cli/*.golden` pins it. Placeholders are in `<ANGLE>` brackets; everything else is
 literal. Normal output goes to stdout; errors go to stderr, prefixed `podserve: `.
 
@@ -11,11 +11,19 @@ literal. Normal output goes to stdout; errors go to stderr, prefixed `podserve: 
 | 0 | success |
 | 1 | unexpected error (a bug, or an unclassified API error) |
 | 2 | usage: bad arguments or flags, or an invalid spec |
-| 3 | refused: the settings engine won't serve this model here (any refusal code, or `NOT_DEPLOYABLE`) |
+| 3 | refused: the settings engine won't serve this model here (any refusal code, or `NOT_DEPLOYABLE`), or there's no GPU quota for it (`NO_GPU_QUOTA`) |
 | 4 | not found or unreachable: no such model on the Hub, no such ModelService, platform not initialised, cluster unreachable |
 | 5 | timed out waiting |
 | 6 | the fetch Job failed (`GATED_NO_TOKEN`, `NO_SAFETENSORS`, size mismatch, other) |
 | 7 | the model failed to start (`deploy`: a crash loop, an image that can't be pulled, a container that can't be created; D-028) |
+
+## Output formats
+
+`plan`, `list` and `status` take `-o text` (the default) or `-o json`. Any other value is a usage
+error, reported before anything else runs (no Hub, `gcloud` or cluster call), and exits 2:
+```
+podserve: unknown output format <VALUE>; want text or json
+```
 
 ## Model sources
 
@@ -38,7 +46,8 @@ Prints `podserve <VERSION>` and exits 0.
 
 ## `podserve plan SOURCE [flags]`
 
-Needs no cluster. Uses `HF_TOKEN` from the environment if it's set.
+Needs no cluster. Uses `HF_TOKEN` from the environment if it's set. It runs `gcloud` for the quota
+line (below), and works the same without it.
 
 | Flag | Default | Spec field |
 |---|---|---|
@@ -47,6 +56,9 @@ Needs no cluster. Uses `HF_TOKEN` from the environment if it's set.
 | `--gpus N` | `0` (choose) | `spec.accelerator.count` |
 | `--max-model-len N` | `0` (choose) | `spec.engine.maxModelLen` |
 | `--gpu-memory-percent P` | `90` | `spec.engine.gpuMemoryPercent` |
+| `--spot BOOL` | `true` | `spec.accelerator.spot` (which quota the line shows) |
+| `--project ID` | gcloud's: `gcloud config get-value project` | (the quota line) |
+| `--region R` | gcloud's: `gcloud config get-value compute/region` | (the quota line) |
 | `-o, --output text\|json` | `text` | |
 
 Text output for a profile. Labels are padded to 14 columns, sizes are GiB to 1 decimal place, and
@@ -58,21 +70,84 @@ Weights:      15.3 GiB, served as bfloat16
 GPU:          1x nvidia-l4 on g2-standard-8 (6 CPU, 24Gi)
 Parallelism:  tensor-parallel 1
 Context:      17408 tokens (model maximum 40960)
-KV cache:     2.5 GiB, 18110 tokens, 1 sequence(s) at full context
+KV cache:     2.5 GiB, 18114 tokens, 1 sequence(s) at full context
 Deployable:   yes
+Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1
 ```
 - **No pipeline tag:** the Model line shows `(no pipeline tag, <LICENSE>)`.
 - **Missing licence:** shown as `unknown licence`.
-- **Not deployable:** the last line is
+- **Not deployable:** the `Deployable` line is
   `Deployable:   no (podserve v0.1 deploys nvidia-l4 only)`. Exit 0, since `plan` succeeded.
-- **Warnings:** each `Result.Warnings` entry follows as `warning: <TEXT>`.
+- **Quota:** the line after `Deployable`; see "Quota" below.
+- **Warnings:** each `Result.Warnings` entry follows, last, as `warning: <TEXT>`.
 
 JSON output is one object, indented by two spaces:
-- for a profile: `{"model": {...}, "profile": {...}}`
+- for a profile: `{"model": {...}, "profile": {...}, "quota": {...}}`
 - for a refusal: `{"model": {...}, "refusal": {"code": ..., "message": ...}}`
 
 `model` holds `repo`, `revision` (full SHA), `pipelineTag`, `license` and `gated`. `profile` is
-`profile.Result` with its JSON tags. With `-o json`, a refusal also exits 3.
+`profile.Result` with its JSON tags. `quota` is `quota.Check` with its JSON tags, every key always
+present: `verdict` (`enough`, `short`, `zero` or `not-checked`), `project`, `region`, `capacity`
+(`spot` or `on-demand`), `metric`, `need`, `limit`, `usage` and `free` (numbers), and `why` (`""`
+unless not checked). A value the check didn't reach is `""` or `0`. With `-o json`, a refusal also
+exits 3.
+
+### Quota
+
+For a profile, `plan` shows the regional GPU quota the planned GPUs count against (D1–D3). It never
+fails on it: `plan` prints the line and exits as it would without it. A refusal prints no quota line
+and runs no `gcloud`.
+
+- **The project and region:** `--project` and `--region`, or else gcloud's defaults. Each default
+  is read with its own run, the project first; when the project has no answer, the region isn't
+  read:
+  ```
+  gcloud config get-value project --quiet
+  gcloud config get-value compute/region --quiet
+  ```
+  The value is the run's stdout, trimmed; empty or `(unset)` means none.
+- **The quota:** the catalogue's metric for the profile's GPU type (`catalog/gpus.yaml`, `quota`):
+  `spot` with `--spot` (the default), `onDemand` with `--spot=false`. For L4 they are
+  `PREEMPTIBLE_NVIDIA_L4_GPUS` and `NVIDIA_L4_GPUS`.
+- **The numbers** come from one run:
+  ```
+  gcloud compute regions describe <REGION> --project <PROJECT> --format=json --quiet
+  ```
+  The metric's entry in its `quotas` list gives `limit` and `usage`, printed as integers. `free` is
+  `limit` − `usage`, never below 0. `need` is the profile's GPU count.
+- **How `gcloud` runs:** every run has stdin closed and is killed after 10 seconds (`deps.Output`,
+  `quota.Timeout`), so it can't prompt or hang `plan`. Its output never reaches the terminal.
+- **The line,** by case: enough room, short (`free` < `need`, with `limit` > 0), no quota (`limit` 0),
+  and not checked:
+  ```
+  Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1
+  Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 15, free 1, need 2 (short by 1)
+  Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 0, in use 0, free 0, need 1 (no quota)
+  Quota:        not checked (<WHY>)
+  ```
+  The general form is `<CAPACITY> <METRIC> in <REGION>, project <PROJECT>: limit <L>, in use <U>,
+  free <F>, need <N>`, where `<CAPACITY>` is `spot` or `on-demand`.
+- **Not checked,** `<WHY>`:
+
+  | Case | `<WHY>` |
+  |---|---|
+  | no project | `no project: pass --project, or run gcloud config set project PROJECT` |
+  | no region | `no region: pass --region, or run gcloud config set compute/region REGION` |
+  | `gcloud` isn't installed | `gcloud not found` |
+  | a run took 10 seconds | `gcloud timed out after 10s` |
+  | a run failed | `gcloud: <ERROR>` (below) |
+  | its output isn't JSON | `unreadable gcloud output: <PARSE ERROR>` |
+  | the region doesn't list the metric | `<REGION> lists no <METRIC> quota` (H100 in us-central1, for one) |
+
+  `<ERROR>` is the run's stderr: each line trimmed, empty lines dropped, joined with one space,
+  without the leading `ERROR: (gcloud.<COMMAND>) `, and cut like a reason line (more than 200
+  characters keeps the first 199 and ends with `…`). With nothing on stderr, it is the exit status
+  (`exit status 1`). For example:
+  `Quota:        not checked (gcloud: Could not fetch resource: - The resource 'projects/nope' was not found)`.
+- **What isn't checked** (P03 T1 recorded why, in `testdata/quota/NOTES.md`): zonal limits (none for
+  L4); the project-wide `GPUS_ALL_REGIONS`, which `project-info describe` doesn't list; and
+  machine-family CPU quota (g2 has none). Quota is not capacity: room in the quota doesn't promise a
+  spot node.
 
 ### Refusals
 
@@ -93,6 +168,7 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 | `UNKNOWN_GPU_TYPE` | `unknown GPU type <TYPE>; known types: <T1>, <T2>, ...` (catalogue order) |
 | `DOES_NOT_FIT` | `needs about <W> GiB for weights; the largest option tried (<N>x <TYPE>) has room for <R> GiB`, or, when no shape suits the attention heads, `needs about <W> GiB for weights; no catalogued GPU shape suits its <H> attention heads` |
 | `NOT_DEPLOYABLE` | (CLI only) `it needs <N>x <TYPE>, which podserve v0.1 does not deploy (v0.1 deploys nvidia-l4 only)` |
+| `NO_GPU_QUOTA` | (`deploy` only) `project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try …`: see `deploy`, "Quota preflight" |
 
 `<DETAIL>` for `INVALID_CONFIG`:
 
@@ -158,13 +234,20 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 | `--dry-run` | | |
 
 - **Derived name:** the model part of the repo, lowercased. Characters outside `[a-z0-9-]` become `-`,
-  repeated `-` collapse, and the result is trimmed of `-` and cut to 40 characters. If it doesn't
-  start with a letter, it gets the prefix `m-`. So `Qwen/Qwen3-8B` becomes `qwen3-8b`.
+  and repeated `-` collapse into one. Then, in this order:
+  1. trim `-` from both ends;
+  2. if the result is empty or doesn't start with a letter, prefix `m-`;
+  3. cut to 40 characters;
+  4. trim `-` from the end again.
+
+  So the name always fits `metadata.name` (at most 40 characters, starting with a letter, not
+  ending in `-`). `Qwen/Qwen3-8B` becomes `qwen3-8b`, `org/3B-model` becomes `m-3b-model`, and a
+  model part of only invalid characters becomes `m`.
 - **`-f FILE`** loads a ModelService (YAML). Combining `-f` with `SOURCE` or with spec flags is a
   usage error.
 
 **Order.** Parse, default and validate the spec, then read the platform ConfigMap, then plan, then
-(unless `--dry-run`) touch the cluster.
+(unless `--dry-run`) check the quota, then touch the cluster.
 
 **Validation.** Defaulted, then validated (`modelservice.md`). Each problem prints
 `podserve: invalid spec: <PATH>: <MESSAGE>`, then the command exits 2.
@@ -176,6 +259,31 @@ fetch Job. Without the local one, deploy refuses with `GATED_NO_TOKEN`. A refusa
 ```
 Planned: <N>x <TYPE>, tensor-parallel <N>, context <LEN> (<ORG/MODEL> @ <SHA12>)
 ```
+
+**Quota preflight** (D3). After the `Planned:` line, and before anything is created, `deploy` runs
+`plan`'s quota check (see `plan`, "Quota"), with:
+- the project and region from the platform ConfigMap (`project`, `region`), never from gcloud's
+  config, so it runs one `gcloud compute regions describe` and no `gcloud config`;
+- the capacity from `spec.accelerator.spot`;
+- `need` = the profile's GPU count × `spec.replicas`.
+
+What it prints, by case:
+- **Enough room:** nothing.
+- **Short, or not checked:** a warning on stdout, `warning: quota: ` followed by what `plan` prints
+  after `Quota:`, and the deploy goes on:
+  ```
+  warning: quota: spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 15, free 1, need 2 (short by 1)
+  warning: quota: not checked (gcloud timed out after 10s)
+  ```
+- **No quota** (`limit` 0): a refusal, exit 3, and nothing is created:
+  ```
+  podserve: cannot serve <ORG/MODEL>: project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try on-demand with --spot=false (NO_GPU_QUOTA)
+  ```
+  For on-demand, the end reads `or try spot with --spot=true (NO_GPU_QUOTA)`.
+
+`usage` counts every GPU in use in the region, this model's own included. The Deployment's
+`Recreate` strategy frees them before its new pods start, so redeploying a running model can warn
+when it needn't. `--dry-run` skips the preflight.
 
 **`--dry-run`** prints the rendered objects as YAML documents separated by `---`: the ModelService,
 the fetch Job, the Deployment, the Service, the PodMonitoring. Owner references carry uid
@@ -300,6 +408,7 @@ The `; last reason: …` part is left out when no reason was seen.
 
 | Case | stderr | Exit |
 |---|---|---|
+| No GPU quota | as above (Quota preflight) | 3 |
 | Fetch Job failed | `podserve: fetching <ORG/MODEL> failed: <CODE>` plus a hint for `GATED_NO_TOKEN`: `add a token with: gcloud secrets versions add <SECRET_NAME> --data-file=-` | 6 |
 | The model can't start | as above | 7 |
 | Timeout | as above | 5 |
@@ -338,13 +447,17 @@ Endpoint:  http://qwen3-8b.podserve.svc:8000/v1
   read from pods:
   - `Stage` is `stopped (replicas 0)`, or `-` when there's no Deployment;
   - `Reason` is `status.message`.
+- **A model being fetched** (validation finding F1). If its phase is `Pending` or `Caching`, nothing
+  is read from pods either, whether or not a Deployment exists (a redeploy's old one may):
+  - `Stage` is `fetch`;
+  - `Reason` is `status.message`, or `-` when it is empty.
 - **Otherwise** `Stage`, `Reason` and the message come from the same diagnosis as `deploy`
   (`kube.Diagnose`, D-025). For a ready model, `Stage` is `ready` and `Reason` is `-`.
 - **`-o json`** prints one object: `{"name", "source", "revision", "gpuType", "gpuCount", "spot",
   "phase", "stage", "reason", "message", "endpoint"}`.
-  - `stage` is one of `node`, `image`, `loading`, `ready`, `stopped`, or `""`.
-  - `reason` is the reason code, `""` for none; `message` is its message. For a stopped model,
-    `reason` is `""` and `message` is `status.message`.
+  - `stage` is one of `fetch`, `node`, `image`, `loading`, `ready`, `stopped`, or `""`.
+  - `reason` is the reason code, `""` for none; `message` is its message. For a stopped model, or
+    one being fetched, `reason` is `""` and `message` is `status.message`.
   - `gpuCount` is a number, and `spot` is a boolean.
 
 | Case | stderr | Exit |

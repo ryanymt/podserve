@@ -11,7 +11,8 @@ your project, answering OpenAI-compatible requests. Then you'll remove all of it
 - **A GCP project with billing linked.** Terraform enables the APIs it needs.
 - **GPU quota.**
   - Spot ("preemptible") NVIDIA L4 GPUs in your region: at least 1 for Qwen3-8B, 2 for Qwen3-14B.
-  - Check it in the console under *IAM & Admin → Quotas*, searching for "Preemptible NVIDIA L4 GPUs".
+  - `podserve plan` shows it (step 7), and `deploy` refuses when the limit is 0. You can also check
+    it in the console under *IAM & Admin → Quotas*, searching for "Preemptible NVIDIA L4 GPUs".
 - **Tools:**
   - [gcloud](https://cloud.google.com/sdk/docs/install).
   - Terraform ≥ 1.14.
@@ -87,7 +88,7 @@ It creates:
   models.
 - **Identity:** permissions for the two workloads, as Workload Identity principals, so there are no
   service-account keys. Plus a node service account and a Cloud Build service account.
-- **Monitoring:** the Cloud Monitoring dashboard "podserve: model service".
+- **Monitoring:** the Cloud Monitoring dashboard "podserve - model service".
 
 It creates **no GPU capacity.** Autopilot adds a GPU machine when a model's pod asks for one, and
 removes it when the pod goes.
@@ -117,12 +118,13 @@ podserve is ready. Next: podserve deploy hf://Qwen/Qwen3-8B
 ## 7. Serve a model
 
 ```bash
-./podserve plan hf://Qwen/Qwen3-8B
+./podserve plan hf://Qwen/Qwen3-8B --project $PROJECT --region $REGION
 ./podserve deploy hf://Qwen/Qwen3-8B
 ```
 
 `plan` reads the model's `config.json` from the Hub and shows what `deploy` would do. It needs no
-GPU and doesn't touch the cluster:
+GPU and doesn't touch the cluster. Its last line is your project's spot L4 quota in the region: the
+limit, how many are in use, and how many are free for this model:
 
 ```text
 Model:        Qwen/Qwen3-8B @ b968826d9c46 (text-generation, apache-2.0)
@@ -133,9 +135,12 @@ Parallelism:  tensor-parallel 1
 Context:      17408 tokens (model maximum 40960)
 KV cache:     2.5 GiB, 18114 tokens, 1 sequence(s) at full context
 Deployable:   yes
+Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-gcp-project: limit 16, in use 0, free 16, need 1
 ```
 
-`deploy` prints each stage as it happens. Measured, the first time:
+`deploy` checks the same quota before it creates anything (from the project and region `init`
+saved). With a limit of 0 it refuses and exits 3; when fewer are free than it needs, it warns and
+goes on, since quota in use can free up. `deploy` prints each stage as it happens. Measured, the first time:
 
 | Stage | Took | What's happening |
 |---|---|---|

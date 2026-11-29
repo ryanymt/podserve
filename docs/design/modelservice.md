@@ -1,6 +1,6 @@
 # ModelService v1alpha1
 
-Core document (SYSTEM.md). `ModelService` (group `podserve.dev`, version `v1alpha1`) is what a user
+`ModelService` (group `podserve.dev`, version `v1alpha1`) is what a user
 asks podserve to serve. The v0.2 operator takes it over unchanged (P01 Goal).
 
 - **Source of truth:** `pkg/api/v1alpha1/types.go`, with kubebuilder markers (D-019).

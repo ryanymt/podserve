@@ -1,6 +1,6 @@
 # Platform contract
 
-Core document (SYSTEM.md). It fixes the names, layouts and interfaces that tie together Terraform
+It fixes the names, layouts and interfaces that tie together Terraform
 (`deploy/terraform/`), the CLI (`cmd/podserve`), the fetch job (`images/fetch/`) and the serving pods.
 `pkg/platform/platform.go` is its code; the two must agree.
 
@@ -64,8 +64,9 @@ workloads:
 Without it vLLM crash-loops with a 403 (discovered during live cluster testing).
 
 Two Google service accounts exist for infrastructure only:
-- **The node service account:** `roles/container.defaultNodeServiceAccount`, plus
-  `roles/artifactregistry.reader` on the two repositories.
+- **The node service account:** on the project, `roles/container.defaultNodeServiceAccount`,
+  `roles/logging.logWriter`, `roles/monitoring.metricWriter`, `roles/monitoring.viewer` and
+  `roles/autoscaling.metricsWriter`; plus `roles/artifactregistry.reader` on the two repositories.
 - **The Cloud Build service account** (D-023): `roles/artifactregistry.writer` on the images repo,
   `roles/logging.logWriter`, and `roles/storage.objectAdmin` and `roles/storage.legacyBucketReader`
   on the model bucket for the staging prefix `_build/`. `gcloud builds submit` needs
@@ -95,6 +96,24 @@ below.
 | `app.kubernetes.io/component` | Deployment and its pods: `server`; fetch Job and its pod: `fetch` | |
 | `podserve.dev/fetch` | fetch Job and its pod | `FetchHash(repo, sha)` |
 
+### GCP labels (P03 D5)
+
+So podserve's spend can be read on its own in a shared project, Terraform labels every resource it
+creates that takes labels, through the google provider's `default_labels`:
+
+| Label | Value |
+|---|---|
+| `managed-by` | `podserve` |
+| `podserve-install` | the platform name, `var.name` (`podserve` by default) |
+
+- **Labelled:** the cluster, the model bucket, both Artifact Registry repositories and the HF-token
+  secret: every resource in `deploy/terraform/` whose type takes labels in provider 8.8.1.
+- **Not labelled, since they take none:** the network, subnet, router, Cloud NAT, IAM grants,
+  service accounts, the dashboard, and the load balancers GKE creates. Their cost is read from
+  their SKUs.
+- **GKE cost allocation** is on (`cost_management_config`), so billing can break the cluster's cost
+  down by namespace and by Kubernetes label (`podserve.dev/model`).
+
 ## The fetch Job interface (T6 renders it, T7 implements it)
 
 **Name:** `podserve-fetch-HASH`, where HASH = the first 12 hex characters of
@@ -117,6 +136,7 @@ sha256("ORG/MODEL@SHA"). The Job has the annotation `podserve.dev/repo: ORG/MODE
 | `PODSERVE_DEST` | `gs://BUCKET/models/hf/Qwen/Qwen3-8B/SHA` (no trailing slash) |
 | `PODSERVE_HF_TOKEN_SECRET` | `projects/P/secrets/S` |
 | `PODSERVE_SCRATCH` | `/scratch` |
+| `PODSERVE_VERSION` | `v0.1.2`: the CLI's version (`podserve version`), from `render.Input.Version`; the marker records it |
 | `HF_HUB_DISABLE_PROGRESS_BARS` | `1` |
 
 **Behaviour:**
@@ -171,13 +191,15 @@ secrets.latest(secret_name) -> str, or None when the secret has no (enabled) ver
 
 ## Token sources
 
-| Command | Token |
+| Who | Token |
 |---|---|
-| `podserve plan` | `HF_TOKEN` from the local environment (needed to read a gated model's config) |
-| `podserve deploy` | doesn't need a local token. The fetch Job reads Secret Manager. |
+| `podserve plan` | `HF_TOKEN` from the local environment, to read a gated model's `config.json` |
+| `podserve deploy` | `HF_TOKEN` from the local environment, to plan, as `plan` does. Without it, a gated model is refused with `GATED_NO_TOKEN` before anything is created |
+| the fetch Job | the platform's secret (`hfTokenSecret`, `podserve-hf-token`) in Secret Manager, to copy the weights |
 
-A deploy of a gated model with no secret version fails in the fetch Job with `GATED_NO_TOKEN`, and the
-CLI shows that message.
+So a gated model needs the token in both places. A deploy whose secret has no version fails in the
+fetch Job with `GATED_NO_TOKEN`, and the CLI shows that message with the `gcloud secrets versions
+add` hint.
 
 ## Data files and how they're regenerated
 

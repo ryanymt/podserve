@@ -1,5 +1,4 @@
-# Spine test (P01 T2), parked under testdata/spine/terraform/. T8 moves it to
-# deploy/terraform/tests/platform.tftest.hcl with `git mv`, unchanged. It plans the platform against
+# Offline Terraform test: plans the platform against
 # a mock google provider (offline; tests/terraform.test.sh) and pins the settings `terraform fmt` and
 # `validate` can't see: teardown flags, Private Google Access, Autopilot and private nodes, and the
 # exact Workload Identity principals and roles (docs/design/platform.md "IAM").

@@ -1,6 +1,6 @@
 // Command specfields prints ModelService's spec fields as the generated CRD defines them: one
 // markdown table row per leaf field, with its path, type and default. It is the code side of the
-// SYSTEM.md design-vs-code pair for docs/design/modelservice.md (whose field table must list the
+// design-vs-code check for docs/design/modelservice.md (whose field table must list the
 // same paths, types and defaults). Run: go run ./hack/specfields
 package main
 

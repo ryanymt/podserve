@@ -29,6 +29,18 @@ exit: 0
     "tokenCapacity": 18114,
     "seqsAtMaxLen": 1,
     "warnings": []
+  },
+  "quota": {
+    "verdict": "enough",
+    "project": "my-project",
+    "region": "us-central1",
+    "capacity": "spot",
+    "metric": "PREEMPTIBLE_NVIDIA_L4_GPUS",
+    "need": 1,
+    "limit": 16,
+    "usage": 0,
+    "free": 16,
+    "why": ""
   }
 }
 --- stderr

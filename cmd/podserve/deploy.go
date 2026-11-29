@@ -20,6 +20,7 @@ import (
 	"github.com/ryanymt/podserve/pkg/kube"
 	"github.com/ryanymt/podserve/pkg/platform"
 	"github.com/ryanymt/podserve/pkg/profile"
+	"github.com/ryanymt/podserve/pkg/quota"
 	"github.com/ryanymt/podserve/pkg/render"
 )
 
@@ -218,6 +219,31 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	fmt.Fprintf(d.Stdout, "Planned: %dx %s, tensor-parallel %d, context %d (%s @ %s)\n",
 		res.GPUCount, res.GPUType, res.TensorParallelSize, res.MaxModelLen, src.repo, shortSHA(m.Revision))
 
+	// The quota preflight (D3): before anything is created, the GPUs this deploy needs count
+	// against the platform's own project and region — never gcloud's config, so it runs one
+	// `gcloud compute regions describe` and no `gcloud config`. A limit of 0 refuses the deploy
+	// (exit 3); too little room, or no answer, only warns; --dry-run skips the check entirely.
+	if !o.dryRun {
+		cat, _, err := loadCatalog()
+		if err != nil {
+			return err
+		}
+		capacity := quota.CapacityOf(*ms.Spec.Accelerator.Spot)
+		check := quotaCheck(ctx, d, quota.Request{
+			Project:  plat.Project,
+			Region:   plat.Region,
+			Capacity: capacity,
+			Metric:   quota.MetricFor(cat, res.GPUType, capacity),
+			Need:     int64(res.GPUCount) * int64(*ms.Spec.Replicas),
+		})
+		if msg := check.RefusalMessage(); msg != "" {
+			return refusal{code: quota.RefusalCode, message: msg}.error(src.repo)
+		}
+		if w := check.Warning(); w != "" {
+			fmt.Fprintln(d.Stdout, w)
+		}
+	}
+
 	in := render.Input{
 		Service:               ms,
 		Repo:                  src.repo,
@@ -225,6 +251,7 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		Profile:               *res,
 		Platform:              plat,
 		LargestFetchFileBytes: hf.LargestFetchFile(m),
+		Version:               d.Version,
 	}
 	if o.dryRun {
 		rec, err := render.Record(in)

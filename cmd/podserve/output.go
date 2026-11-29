@@ -18,6 +18,7 @@ import (
 	"github.com/ryanymt/podserve/catalog"
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/profile"
+	"github.com/ryanymt/podserve/pkg/quota"
 )
 
 // ---- plan -----------------------------------------------------------------------------------------
@@ -37,22 +38,25 @@ type refusalJSON struct {
 	Message string `json:"message"`
 }
 
-// planJSON is the -o json document: a model with either its profile or its refusal.
+// planJSON is the -o json document: a model with either its profile or its refusal. A profile
+// carries the quota check (docs/design/cli.md); a refusal runs no gcloud and has none.
 type planJSON struct {
 	Model   modelJSON       `json:"model"`
 	Profile *profile.Result `json:"profile,omitempty"`
 	Refusal *refusalJSON    `json:"refusal,omitempty"`
+	Quota   *quota.Check    `json:"quota,omitempty"`
 }
 
 // printPlanJSON writes plan's JSON document, indented by two spaces. A refusal also exits 3, with
 // nothing on stderr (docs/design/cli.md).
-func printPlanJSON(out io.Writer, m profile.Model, res *profile.Result, ref *refusal) error {
+func printPlanJSON(out io.Writer, m profile.Model, res *profile.Result, ref *refusal, q *quota.Check) error {
 	doc := planJSON{
 		Model: modelJSON{
 			Repo: m.Repo, Revision: m.Revision, PipelineTag: m.PipelineTag,
 			License: m.License, Gated: m.Gated,
 		},
 		Profile: res,
+		Quota:   q,
 	}
 	if ref != nil {
 		doc.Profile = nil
@@ -70,8 +74,8 @@ func printPlanJSON(out io.Writer, m profile.Model, res *profile.Result, ref *ref
 }
 
 // printPlanText writes plan's text document (docs/design/cli.md): labels padded to 14 columns, GiB
-// sizes to one decimal, then each warning.
-func printPlanText(out io.Writer, m profile.Model, res profile.Result) {
+// sizes to one decimal, the quota line after Deployable, then each warning.
+func printPlanText(out io.Writer, m profile.Model, res profile.Result, q *quota.Check) {
 	tag := m.PipelineTag
 	if tag == "" {
 		tag = "no pipeline tag"
@@ -98,6 +102,7 @@ func printPlanText(out io.Writer, m profile.Model, res profile.Result) {
 	} else {
 		fmt.Fprintf(out, "%-14sno (podserve v0.1 deploys nvidia-l4 only)\n", "Deployable:")
 	}
+	fmt.Fprintf(out, "%-14s%s\n", "Quota:", q.Text())
 	for _, w := range res.Warnings {
 		fmt.Fprintf(out, "warning: %s\n", w)
 	}
@@ -234,9 +239,21 @@ func dryRunOwner(name string) metav1.OwnerReference {
 
 // ---- names ----------------------------------------------------------------------------------------
 
+// checkOutput is the usage error for an -o/--output value other than exactly text or json (case
+// sensitive: JSON is unknown), reported before any Hub, gcloud or cluster call runs
+// (docs/design/cli.md, Output formats).
+func checkOutput(value string) error {
+	if value != "text" && value != "json" {
+		return failf(exitUsage, "unknown output format %s; want text or json", value)
+	}
+	return nil
+}
+
 // derivedName is deploy's default ModelService name (docs/design/cli.md): the model part of the
-// repo, lowercased, reduced to [a-z0-9-], trimmed of '-', cut to 40 characters, and prefixed m-
-// when it doesn't start with a letter. Qwen/Qwen3-8B -> qwen3-8b.
+// repo, lowercased, reduced to [a-z0-9-] with repeated '-' collapsed; then, in this order, trimmed
+// of '-', given an m- prefix when it doesn't start with a letter, cut to 40 characters, and trimmed
+// of '-' again — so the name always fits metadata.name (at most 40 characters, starting with a
+// letter, not ending in '-'). Qwen/Qwen3-8B -> qwen3-8b, org/3B-model -> m-3b-model.
 func derivedName(repo string) string {
 	_, model, _ := strings.Cut(repo, "/")
 	var b strings.Builder
@@ -252,11 +269,11 @@ func derivedName(repo string) string {
 		s = strings.ReplaceAll(s, "--", "-")
 	}
 	s = strings.Trim(s, "-")
-	if len(s) > 40 {
-		s = s[:40]
-	}
 	if s == "" || s[0] < 'a' || s[0] > 'z' {
 		s = "m-" + s
 	}
-	return s
+	if len(s) > 40 {
+		s = s[:40]
+	}
+	return strings.TrimRight(s, "-")
 }

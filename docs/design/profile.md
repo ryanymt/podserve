@@ -1,6 +1,6 @@
 # The settings engine (`pkg/profile`)
 
-Core document (SYSTEM.md). `profile.Plan(model, request, catalog, architectures)` picks the GPU type
+`profile.Plan(model, request, catalog, architectures)` picks the GPU type
 and count, tensor-parallel size, dtype and context length for one model revision, or refuses with a
 code.
 - **Pure:** no network, no cluster, no clock.
@@ -23,7 +23,12 @@ unless stated.
   - `MaxModelLen`: 0 = choose.
   - `GPUMemoryPercent`: 0 = 90.
   - `HasToken`.
-- **`Catalog`:** `catalog/gpus.yaml`, in preference order.
+- **`Catalog`:** `catalog/gpus.yaml`, in preference order. Each GPU type has `type`, `deployable`,
+  `usableMiB`, `shapes` (per GPU count: machine type, CPU and memory requests) and `quota`: the
+  regional Compute Engine quota metrics a node of the type counts against, `onDemand` and `spot`
+  (P03 D2; e.g. `NVIDIA_L4_GPUS` and `PREEMPTIBLE_NVIDIA_L4_GPUS`). The settings engine ignores
+  `quota`; the quota check in `podserve plan` and `deploy` reads it (`pkg/quota`, `cli.md`).
+  `testdata/quota/NOTES.md` records how the metric names were settled.
 - **`Architectures`:** `catalog/vllm-v0.32.0-architectures.txt`. That's vLLM's `_TEXT_GENERATION_MODELS`
   table only, extracted by `hack/vllm-archs.py` (see `platform.md`).
 
