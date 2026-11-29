@@ -14,6 +14,7 @@ Parallelism:  tensor-parallel 2
 Context:      40960 tokens (model maximum 40960)
 KV cache:     8.0 GiB, 52298 tokens, 1 sequence(s) at full context
 Deployable:   yes
+Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-gcp-project: limit 16, in use 0, free 16, need 2
 
 $ podserve deploy hf://Qwen/Qwen3-14B
 Planned: 2x nvidia-l4, tensor-parallel 2, context 40960 (Qwen/Qwen3-14B @ 40c069824f42)
@@ -27,18 +28,21 @@ Planned: 2x nvidia-l4, tensor-parallel 2, context 40960 (Qwen/Qwen3-14B @ 40c069
 Endpoint (in cluster): http://qwen3-14b.podserve.svc:8000/v1
 ```
 
-## What is included in v0.1.1
+## What is included in v0.1.2
 
 v0.1 delivered the single-model, one-command end-to-end foundation on GKE Autopilot; v0.1.1 hardens
-it (see [CHANGELOG.md](CHANGELOG.md)):
+it; v0.1.2 checks GPU quota before deploying and labels everything for cost attribution (see
+[CHANGELOG.md](CHANGELOG.md)):
 
 - **Terraform platform ([`deploy/terraform`](deploy/terraform)):** provisions a VPC and private subnet with Cloud NAT, a private regional GKE Autopilot cluster, a Cloud Storage model-cache bucket, an Artifact Registry Docker Hub mirror + custom image repository, a Secret Manager slot for optional Hugging Face tokens, Workload Identity Federation bindings (no service-account keys), and a Cloud Monitoring dashboard.
-- **Zero-GPU planner (`podserve plan`):** fetches `config.json` from Hugging Face, validates vLLM `v0.32.0` architecture support, calculates GPU count, tensor parallelism, maximum context length, and KV cache capacity against [`catalog/gpus.yaml`](catalog/gpus.yaml)—and checks regional GPU quota when `--project` and `--region` are passed (`deploy` preflights the same quota before creating cluster resources).
+- **Cost attribution (v0.1.2):** every resource Terraform creates that takes labels carries `managed-by=podserve` and `podserve-install=<name>`, and GKE cost allocation is on, so podserve's spend can be read on its own in a shared project.
+- **Zero-GPU planner (`podserve plan`):** fetches `config.json` from Hugging Face, validates vLLM `v0.32.0` architecture support, and calculates GPU count, tensor parallelism, maximum context length, and KV cache capacity against [`catalog/gpus.yaml`](catalog/gpus.yaml)—or explains clearly why a model cannot be served.
+- **GPU quota check (v0.1.2):** `podserve plan` shows the regional quota the planned GPUs need (spot or on-demand, limit, in use, free), and `podserve deploy` refuses before creating anything when the limit is 0 (`NO_GPU_QUOTA`, exit 3) and warns when the room is short.
 - **CLI lifecycle (`podserve init`, `deploy`, `list`, `status`, `delete`, `port-forward`):** records a `ModelService` custom resource (`podserve.dev/v1alpha1`), runs an isolated CPU fetch Job (`images/fetch/`) to cache `.safetensors` weights into GCS pinned by commit SHA, launches a spot or on-demand NVIDIA L4 vLLM Deployment streaming directly from GCS (`runai_streamer`, `HF_HUB_OFFLINE=1`), and tears down GPU nodes cleanly on `delete`.
 - **Fail fast, say why (v0.1.1):** when a model can't start (a crash loop, an image that can't be pulled), `deploy` stops at once, prints Kubernetes' reason and the last lines of vLLM's log, exits 7, and scales the model to zero so the GPU node is released. While it waits it prints Autopilot's reasons (a node being added, a spot stockout, a reclaimed spot node). `podserve status NAME` shows a model's phase, stage and reason at any time.
 - **Observability ([`dashboards/model-service.json`](dashboards/model-service.json)):** Managed Prometheus `PodMonitoring` and a pre-built Cloud Monitoring dashboard filtered by `model_name` (TTFT, inter-token latency, end-to-end latency, request/token throughput, running vs. waiting queue, KV cache usage, prefix-cache hits, and preemptions).
 
-### Not yet in v0.1.1
+### Not yet in v0.1.2
 
 - **Endpoint exposure & auth:** services are ClusterIP-only inside the cluster (reached locally via `podserve port-forward`); GKE Inference Gateway routing, API keys, and external ingress arrive in later releases.
 - **Single replica, CLI-driven reconciliation:** no autoscaling, scale-to-zero, or in-cluster operator yet (the v0.2 operator adopts the v0.1 `ModelService` CRD unchanged).
@@ -187,11 +191,11 @@ Load test (`deploy/examples/loadtest-job.yaml`, Qwen3-8B on 1x L4, 200 prompts o
 - **Inter-token latency:** p50 `66 ms`
 - **Throughput:** `105` output tok/s
 
-v0.1.1's live run measured Qwen3-8B again: first deploy `16:16`, a cached redeploy `3:40`, and the same load test at `105` output tok/s with a median TTFT of `988 ms`.
+v0.1.1's live run measured Qwen3-8B again: first deploy `16:16`, a cached redeploy `3:40`, and the same load test at `105` output tok/s with a median TTFT of `988 ms`. v0.1.2's: first deploy `19:48` (`7:50` of it waiting for a spot node through a stockout), and the load test at `105.6` output tok/s with a median TTFT of `955 ms`.
 
 ## Supported models and GPUs
 
-In v0.1.1, `podserve deploy` accepts a Hugging Face model when:
+In v0.1.2, `podserve deploy` accepts a Hugging Face model when:
 - Its Hub pipeline tag is `text-generation`.
 - Its architecture is natively supported by vLLM `v0.32.0` ([`catalog/vllm-v0.32.0-architectures.txt`](catalog/vllm-v0.32.0-architectures.txt)).
 - It ships `.safetensors` weights (pickle `.bin` checkpoints are refused).
@@ -206,12 +210,14 @@ The long-term goal is a complete, self-hosted GCP model-serving platform from si
 | Release | Scope |
 |---|---|
 | v0.1 | One model, one command: Terraform platform, CLI planner & deployer, text models on spot L4, Cloud Monitoring dashboard |
-| **v0.1.1** | Hardening: `deploy` fails fast and says why, `podserve status`, `go install` from the tag |
-| **v0.2** | Kubernetes operator (`ModelCache` / `ModelService`), GKE Inference Gateway for multi-model routing, autoscaling & scale-to-zero, faster cold starts |
-| **v0.3** | Multimodal vision, embeddings, rerankers, quantized weights, tool calling, LoRA adapters, and compatibility support matrix |
-| **v0.4** | Multi-tenancy & GPU quotas, API keys & rate limits, weight supply-chain security, Model Armor integration |
-| **v0.5** | Web console: model catalogue, deploy wizard, and interactive playground |
-| **v0.6** | Canary rollouts, automated benchmarking, latency SLOs, alerts, and cost attribution |
+| v0.1.1 | Hardening: `deploy` fails fast and says why, `podserve status`, `go install` from the tag |
+| **v0.1.2** | GPU quota check in `plan` and `deploy`, cost-attribution labels, fixes from public validation |
+| **v0.2** | Kubernetes operator reconciling `ModelService`, GKE Inference Gateway: many models behind one endpoint inside the VPC |
+| **v0.3** | Autoscaling & scale-to-zero, fast loading (`ModelCache`, snapshots, prewarm), cold-start and capacity dashboards |
+| **v0.4** | Multimodal vision, embeddings, rerankers, quantized weights, tool calling, LoRA adapters, and compatibility support matrix |
+| **v0.5** | Multi-tenancy & GPU quotas, API keys & rate limits, model governance, Model Armor integration |
+| **v0.6** | Web console: model catalogue, deploy wizard, and interactive playground |
+| **v0.7** | Canary rollouts, automated benchmarking, latency SLOs, alerts, and cost dashboard |
 | **v1.0** | General availability: upgrade path, end-to-end CI, signed releases, security hardening |
 | **v1.1** | Cloud TPU serving, unified GPU and TPU fleet behind one endpoint |
 | **v1.2** | Multi-cluster & multi-region routing, multi-host models, disaggregated prefill/decode |
