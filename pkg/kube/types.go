@@ -30,7 +30,74 @@ var (
 	ServiceAccts   = schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}
 	PodMonitorings = schema.GroupVersionResource{Group: "monitoring.googleapis.com", Version: "v1", Resource: "podmonitorings"}
 	CRDs           = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+
+	// v0.2: the gateway, the operator's install and its RBAC (docs/design/platform.md).
+	Roles                = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}
+	RoleBindings         = schema.GroupVersionResource{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}
+	Gateways             = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
+	HTTPRoutes           = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+	InferencePools       = schema.GroupVersionResource{Group: "inference.networking.k8s.io", Version: "v1", Resource: "inferencepools"}
+	GCPRoutingExtensions = schema.GroupVersionResource{Group: "networking.gke.io", Version: "v1", Resource: "gcproutingextensions"}
+	HealthCheckPolicies  = schema.GroupVersionResource{Group: "networking.gke.io", Version: "v1", Resource: "healthcheckpolicies"}
+	GCPBackendPolicies   = schema.GroupVersionResource{Group: "networking.gke.io", Version: "v1", Resource: "gcpbackendpolicies"}
 )
+
+// ResourceFor maps the kind of an object podserve applies to its resource: the serving objects, the
+// gateway's and the operator's install objects (v0.2). ApplyChildren and Install use it.
+func ResourceFor(kind string) (schema.GroupVersionResource, bool) {
+	switch kind {
+	case "Deployment":
+		return Deployments, true
+	case "Service":
+		return Services, true
+	case "PodMonitoring":
+		return PodMonitorings, true
+	case "ConfigMap":
+		return ConfigMaps, true
+	case "ServiceAccount":
+		return ServiceAccts, true
+	case "Role":
+		return Roles, true
+	case "RoleBinding":
+		return RoleBindings, true
+	case "Gateway":
+		return Gateways, true
+	case "HTTPRoute":
+		return HTTPRoutes, true
+	case "InferencePool":
+		return InferencePools, true
+	case "GCPRoutingExtension":
+		return GCPRoutingExtensions, true
+	case "HealthCheckPolicy":
+		return HealthCheckPolicies, true
+	case "GCPBackendPolicy":
+		return GCPBackendPolicies, true
+	}
+	return schema.GroupVersionResource{}, false
+}
+
+// JobPhase says where a fetch Job is (FetchJobState). A Job without status yet counts as running.
+type JobPhase string
+
+const (
+	JobRunning  JobPhase = "running"
+	JobComplete JobPhase = "complete"
+	JobFailed   JobPhase = "failed"
+)
+
+// FetchJobState is a fetch Job as one read sees it: the operator's poll (docs/design/operator.md,
+// step 6), which never waits.
+type FetchJobState struct {
+	Exists bool     // false: no Job with that name
+	Phase  JobPhase // when Exists
+	// Outcome is FetchCached or FetchCopied for a complete Job, from its pod's termination message
+	// ({"event":"cached"} -> cached, anything else -> copied).
+	Outcome FetchOutcome
+	// Code is a failed Job's code from its pod's termination message, "UNKNOWN" when there is none.
+	Code string
+	// FailedAt is a failed Job's Failed condition's lastTransitionTime (zero when unknown).
+	FailedAt time.Time
+}
 
 // Stage is a step of `podserve deploy`'s wait, printed as it is reached (docs/design/cli.md).
 type Stage string

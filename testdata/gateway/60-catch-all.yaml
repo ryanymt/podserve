@@ -1,0 +1,61 @@
+# the catch-all route to a stand-in for the operator's HTTP responder. agnhost's
+# netexec answers every path; `/header?key=X` echoes request header X, which shows whether the
+# router set X-Gateway-Model-Name on a request that fell through.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spike-responder
+  namespace: podserve
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spike-responder
+  template:
+    metadata:
+      labels:
+        app: spike-responder
+    spec:
+      containers:
+      - name: netexec
+        image: registry.k8s.io/e2e-test-images/agnhost@sha256:dfdb3dcb0e7e6194b4df12ba3cfdd2ac77ec6260e9f966546ecee7ec2ce0b068 # 2.67.0
+        args: ["netexec", "--http-port=8080"]
+        ports:
+        - containerPort: 8080
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spike-responder
+  namespace: podserve
+spec:
+  selector:
+    app: spike-responder
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+  type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: catch-all
+  namespace: podserve
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: podserve-gateway
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+    backendRefs:
+    - name: spike-responder
+      port: 8080

@@ -91,17 +91,25 @@ func (c *Client) Delete(ctx context.Context, name string) error {
 		return err
 	}
 
-	// The Deployment, Service, PodMonitoring and pods go with it through owner references: wait
-	// until the garbage collector has taken the pods.
+	// The children and their pods go with it through owner references: wait until the garbage
+	// collector has taken the model's pods and, from v0.2, its endpoint picker's (D11).
 	clk, poll, timeout := c.waitParams()
-	selector := platform.ModelLabel + "=" + name
+	selectors := []string{platform.ModelLabel + "=" + name, platform.EndpointPickerLabel + "=" + name}
 	start := clk.Now()
 	for {
-		pods, err := c.pods().List(ctx, metav1.ListOptions{LabelSelector: selector})
+		left, err := 0, error(nil)
+		for _, sel := range selectors {
+			pods, lerr := c.pods().List(ctx, metav1.ListOptions{LabelSelector: sel})
+			if lerr != nil {
+				err = lerr
+				break
+			}
+			left += len(pods.Items)
+		}
 		if err != nil && !transient(err) {
 			return err
 		}
-		if err == nil && len(pods.Items) == 0 {
+		if err == nil && left == 0 {
 			break
 		}
 		if clk.Now().Sub(start) >= timeout {

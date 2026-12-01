@@ -1,0 +1,174 @@
+package operator
+
+// responder.go is the HTTP responder behind the Gateway's catch-all route (D19,
+// docs/design/operator.md "The responder"): every request that reaches the operator pod instead of a
+// model is answered here, word for word as the table in operator.md says, so `podserve deploy`
+// prints the same lines a client hitting the public Gateway sees before its model is routed.
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
+	"github.com/ryanymt/podserve/pkg/platform"
+)
+
+// responderRetryAfter is the Retry-After of a deployed model that isn't routed yet. A stopped model
+// gets none: retrying won't help until it is deployed again.
+const responderRetryAfter = "30"
+
+// maxResponderBody bounds the request body the responder reads for its model field.
+const maxResponderBody = 1 << 20
+
+// The answers' JSON, keys in the order operator.md's table shows. param is null for the answers
+// that aren't about a model.
+type responderError struct {
+	Error responderErrorDetail `json:"error"`
+}
+
+type responderErrorDetail struct {
+	Message string  `json:"message"`
+	Type    string  `json:"type"`
+	Param   *string `json:"param"`
+	Code    string  `json:"code"`
+}
+
+type responderModelList struct {
+	Object string           `json:"object"`
+	Data   []responderModel `json:"data"`
+}
+
+type responderModel struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	OwnedBy string `json:"owned_by"`
+}
+
+// requestBody is the part of a request body the responder reads: the model the router didn't put in
+// the header.
+type requestBody struct {
+	Model string `json:"model"`
+}
+
+// Responder is the HTTP handler behind the catch-all route: its answers are operator.md's table,
+// word for word, each with ResponderHeader. models() lists the ModelServices it knows.
+func Responder(models func() []Model) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(platform.ResponderHeader, "true")
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/":
+			// GKE's default health check (T9).
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+			return
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
+			respondJSON(w, http.StatusOK, listResponse(models()))
+			return
+		}
+
+		// The model: the header the body-based router sets (it sets it even when no rule matched),
+		// else the body's model field. Without either — a request that isn't from a client of a
+		// model at all, empty body included — it is not one of the model answers.
+		name := r.Header.Get(platform.ModelHeader)
+		if name == "" {
+			body, _ := io.ReadAll(io.LimitReader(r.Body, maxResponderBody))
+			if len(bytes.TrimSpace(body)) == 0 {
+				respondJSON(w, http.StatusNotFound, errorResponse(nil,
+					"Unknown request: "+r.Method+" "+r.URL.Path+".", "NotFoundError", "not_found"))
+				return
+			}
+			var req requestBody
+			if json.Unmarshal(body, &req) != nil || req.Model == "" {
+				respondJSON(w, http.StatusBadRequest, errorResponse(paramPtr("model"),
+					"The request names no model.", "BadRequestError", "model_required"))
+				return
+			}
+			name = req.Model
+		}
+
+		known := models()
+		switch m, ok := findModel(known, name); {
+		case !ok:
+			respondJSON(w, http.StatusNotFound, errorResponse(paramPtr("model"),
+				notFoundMessage(name, known), "NotFoundError", "model_not_found"))
+		case m.Phase == v1alpha1.PhaseFailed:
+			// The answer never carries status.message (master review of T10).
+			respondJSON(w, http.StatusServiceUnavailable, errorResponse(paramPtr("model"),
+				"The model '"+name+"' has stopped; deploy it again to serve it.",
+				"ServiceUnavailableError", "model_stopped"))
+		default:
+			phase := string(m.Phase)
+			if phase == "" {
+				phase = string(v1alpha1.PhasePending)
+			}
+			w.Header().Set("Retry-After", responderRetryAfter)
+			respondJSON(w, http.StatusServiceUnavailable, errorResponse(paramPtr("model"),
+				"The model '"+name+"' is deployed but not routed yet (phase "+phase+"); retry in a moment.",
+				"ServiceUnavailableError", "model_not_ready"))
+		}
+	})
+}
+
+// listResponse is GET /v1/models: every ModelService, sorted by served name.
+func listResponse(models []Model) responderModelList {
+	sorted := make([]Model, len(models))
+	copy(sorted, models)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ServedName < sorted[j].ServedName })
+	list := responderModelList{Object: "list", Data: []responderModel{}}
+	for _, m := range sorted {
+		list.Data = append(list.Data, responderModel{
+			ID:      m.ServedName,
+			Object:  "model",
+			Created: m.Created.Unix(),
+			OwnedBy: "podserve",
+		})
+	}
+	return list
+}
+
+// findModel is the model whose served name equals name (the spec's, or its default).
+func findModel(models []Model, name string) (Model, bool) {
+	for _, m := range models {
+		if m.ServedName == name {
+			return m, true
+		}
+	}
+	return Model{}, false
+}
+
+// notFoundMessage names the deployed models for a 404, sorted and joined by ", ".
+func notFoundMessage(name string, models []Model) string {
+	names := make([]string, 0, len(models))
+	for _, m := range models {
+		names = append(names, m.ServedName)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return "The model '" + name + "' does not exist. No models are deployed."
+	}
+	return "The model '" + name + "' does not exist. Deployed models: " + strings.Join(names, ", ") + "."
+}
+
+// errorResponse is one of the error bodies; param is nil when it isn't about a model.
+func errorResponse(param *string, message, typ, code string) responderError {
+	return responderError{Error: responderErrorDetail{Message: message, Type: typ, Param: param, Code: code}}
+}
+
+func paramPtr(s string) *string { return &s }
+
+// respondJSON writes one compact JSON answer with a trailing newline (encoding/json's encoder adds
+// it), without HTML escaping.
+func respondJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(body)
+}

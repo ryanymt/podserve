@@ -1,0 +1,553 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-operator
+  namespace: podserve
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-operator
+  namespace: podserve
+rules:
+- apiGroups:
+  - podserve.dev
+  resources:
+  - modelservices
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - podserve.dev
+  resources:
+  - modelservices/status
+  verbs:
+  - get
+  - update
+  - patch
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - services
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - replicasets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - delete
+- apiGroups:
+  - monitoring.googleapis.com
+  resources:
+  - podmonitorings
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+- apiGroups:
+  - inference.networking.k8s.io
+  resources:
+  - inferencepools
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+- apiGroups:
+  - gateway.networking.k8s.io
+  resources:
+  - httproutes
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+- apiGroups:
+  - gateway.networking.k8s.io
+  resources:
+  - gateways
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - networking.gke.io
+  resources:
+  - healthcheckpolicies
+  - gcpbackendpolicies
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-operator
+  namespace: podserve
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podserve-operator
+subjects:
+- kind: ServiceAccount
+  name: podserve-operator
+  namespace: podserve
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-operator
+  namespace: podserve
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: operator
+      app.kubernetes.io/managed-by: podserve
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: operator
+        app.kubernetes.io/managed-by: podserve
+    spec:
+      containers:
+      - image: us-central1-docker.pkg.dev/my-project/podserve/operator@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 8081
+        name: operator
+        ports:
+        - containerPort: 8080
+          name: forward
+        - containerPort: 8081
+          name: respond
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 8081
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+      serviceAccountName: podserve-operator
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-gateway-proxy
+  namespace: podserve
+spec:
+  ports:
+  - name: forward
+    port: 8080
+    protocol: TCP
+    targetPort: 8080
+  selector:
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: podserve
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-responder
+  namespace: podserve
+spec:
+  ports:
+  - name: respond
+    port: 8081
+    protocol: TCP
+    targetPort: 8081
+  selector:
+    app.kubernetes.io/component: operator
+    app.kubernetes.io/managed-by: podserve
+  type: ClusterIP
+---
+apiVersion: v1
+data:
+  plugins.yaml: |
+    apiVersion: llm-d.ai/v1
+    kind: EndpointPickerConfig
+    plugins:
+    - type: queue-scorer
+    - type: kv-cache-utilization-scorer
+    - type: prefix-cache-scorer
+    - type: metrics-data-source
+      parameters: {scheme: http, path: /metrics, insecureSkipVerify: true}
+    - type: core-metrics-extractor
+    schedulingProfiles:
+    - name: default
+      plugins:
+      - {pluginRef: queue-scorer, weight: 2}
+      - {pluginRef: kv-cache-utilization-scorer, weight: 2}
+      - {pluginRef: prefix-cache-scorer, weight: 3}
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-epp
+  namespace: podserve
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-epp
+  namespace: podserve
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-epp
+  namespace: podserve
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - inference.networking.k8s.io
+  resources:
+  - inferencepools
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - llm-d.ai
+  resources:
+  - inferenceobjectives
+  - inferencemodelrewrites
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-epp
+  namespace: podserve
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podserve-epp
+subjects:
+- kind: ServiceAccount
+  name: podserve-epp
+  namespace: podserve
+---
+apiVersion: v1
+data:
+  config.yaml: |
+    apiVersion: llm-d.ai/v1alpha1
+    kind: PayloadProcessorConfig
+    plugins:
+    - type: body-field-to-header
+      parameters: {fieldName: model, headerName: X-Gateway-Model-Name}
+    - type: base-model-to-header
+    profiles:
+    - name: default
+      plugins:
+        request:
+        - pluginRef: body-field-to-header
+        - pluginRef: base-model-to-header
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podserve-router
+subjects:
+- kind: ServiceAccount
+  name: podserve-router
+  namespace: podserve
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: router
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+spec:
+  minReadySeconds: 180
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: router
+      app.kubernetes.io/managed-by: podserve
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: router
+        app.kubernetes.io/managed-by: podserve
+    spec:
+      containers:
+      - args:
+        - --config-file
+        - /config/config.yaml
+        - --v=2
+        - --tracing=false
+        env:
+        - name: NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        image: ghcr.io/llm-d/llm-d-inference-payload-processor@sha256:96e88e235f5388020c934f52e8385cce3f085fb0903a7ae8ce8c94b748273a88
+        name: router
+        ports:
+        - containerPort: 9004
+          name: ext-proc
+        - containerPort: 9005
+          name: health
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        volumeMounts:
+        - mountPath: /config
+          name: config
+      serviceAccountName: podserve-router
+      volumes:
+      - configMap:
+          name: podserve-router
+        name: config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+spec:
+  ports:
+  - appProtocol: HTTP2
+    name: ext-proc
+    port: 9004
+    protocol: TCP
+    targetPort: 9004
+  selector:
+    app.kubernetes.io/component: router
+    app.kubernetes.io/managed-by: podserve
+  type: ClusterIP
+---
+apiVersion: networking.gke.io/v1
+kind: HealthCheckPolicy
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+spec:
+  default:
+    config:
+      grpcHealthCheck:
+        port: 9005
+        portSpecification: USE_FIXED_PORT
+      type: GRPC
+    logConfig:
+      enabled: true
+  targetRef:
+    group: ""
+    kind: Service
+    name: podserve-router
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-gateway
+  namespace: podserve
+spec:
+  gatewayClassName: gke-l7-rilb
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+---
+apiVersion: networking.gke.io/v1
+kind: GCPRoutingExtension
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-router
+  namespace: podserve
+spec:
+  extensionChains:
+  - extensions:
+    - authority: myext.com
+      backendRef:
+        group: ""
+        kind: Service
+        name: podserve-router
+        port: 9004
+      name: ext1
+      requestBodySendMode: FullDuplexStreamed
+      supportedEvents:
+      - RequestHeaders
+      - RequestBody
+      - RequestTrailers
+      timeout: 1s
+    name: chain1
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: podserve-gateway
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-catch-all
+  namespace: podserve
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: podserve-gateway
+  rules:
+  - backendRefs:
+    - name: podserve-responder
+      port: 8081
+    matches:
+    - path:
+        type: PathPrefix
+        value: /

@@ -200,7 +200,9 @@ func containerStatuses(p *unstructured.Unstructured) []map[string]any {
 
 // containerFailure reads one live pod's containers. A container waiting on a reason that fails the
 // deploy gives its Diagnosis (done with Failed); an image pull still inside ImagePullGrace gives
-// the ErrImagePull waiting reason (done without Failed); anything else is not done.
+// the ErrImagePull waiting reason (done without Failed); a container crashed twice or more with a
+// non-zero last exit and a BackOff event fails even while running between crashes (D15); anything
+// else is not done.
 func containerFailure(p *unstructured.Unstructured, stage Stage, events []unstructured.Unstructured,
 	now time.Time,
 ) (d Diagnosis, done bool) {
@@ -230,6 +232,35 @@ func containerFailure(p *unstructured.Unstructured, stage Stage, events []unstru
 		case "ErrImagePull", "ImagePullBackOff":
 			return imagePull(p, msg, stage, eventsAbout(events, p.GetName()), now), true
 		}
+	}
+	// D15's earlier catch: a container that has crashed twice or more, whose last run failed, and
+	// whose pod has a BackOff event, is a CrashLoopBackOff even while it runs between crashes (GKE
+	// first shows the waiting reason at the third back-off). A container already waiting above
+	// keeps that result.
+	for _, cs := range containerStatuses(p) {
+		term, ran, _ := unstructured.NestedMap(cs, "lastState", "terminated")
+		if !ran {
+			continue
+		}
+		restarts, _, _ := unstructured.NestedInt64(cs, "restartCount")
+		code, ok := intValue(term["exitCode"])
+		if restarts < 2 || !ok || code == 0 {
+			continue
+		}
+		ev := latestEvent(eventsAbout(events, p.GetName()), func(o map[string]any) bool {
+			return o["reason"] == "BackOff"
+		})
+		if ev == nil {
+			continue
+		}
+		d = Diagnosis{Stage: stage, Failed: true, Reason: ReasonCrashLoop,
+			Message: collapse(firstString(ev.Object, "message")), Pod: p.GetName()}
+		t := Termination{Reason: firstString(term, "reason")}
+		if code, ok := intValue(term["exitCode"]); ok {
+			t.ExitCode = int32(code)
+		}
+		d.Last = &t
+		return d, true
 	}
 	return Diagnosis{}, false
 }

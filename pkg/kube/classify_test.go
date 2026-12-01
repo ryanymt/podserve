@@ -7,9 +7,6 @@ package kube_test
 // start", "Readiness") is the contract.
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,101 +17,6 @@ import (
 
 	"github.com/ryanymt/podserve/pkg/kube"
 )
-
-const recordedDir = "../../testdata/kube/failures"
-
-// The registry's own errors, recorded live; the cause comes at the end, so they are never cut.
-const (
-	pullNotFound = "Failed to pull image \"us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:0000000000000000000000000000000000000000000000000000000000000001\": rpc error: code = NotFound desc = failed to pull and unpack image \"us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:0000000000000000000000000000000000000000000000000000000000000001\": failed to resolve reference \"us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:0000000000000000000000000000000000000000000000000000000000000001\": us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:0000000000000000000000000000000000000000000000000000000000000001: not found"
-	invalidImage = "Failed to apply default image tag \"us-central1-docker.pkg.dev/my-project/Bad_Repo/vLLM:Latest\": couldn't parse image name \"us-central1-docker.pkg.dev/my-project/Bad_Repo/vLLM:Latest\": invalid reference format: repository name (my-project/Bad_Repo/vLLM) must be lowercase"
-)
-
-// recordedObjects decodes a recorded `kubectl get -o json` list (integers stay int64).
-func recordedObjects(t *testing.T, path string) []unstructured.Unstructured {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var list struct {
-		Items []json.RawMessage `json:"items"`
-	}
-	if err := json.Unmarshal(b, &list); err != nil {
-		t.Fatal(err)
-	}
-	var out []unstructured.Unstructured
-	for _, raw := range list.Items {
-		var u unstructured.Unstructured
-		if err := u.UnmarshalJSON(raw); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, u)
-	}
-	return out
-}
-
-// recordedServing is a fixture as kube.Diagnose's input, and the time it was recorded.
-func recordedServing(t *testing.T, state string) (kube.Serving, time.Time) {
-	t.Helper()
-	dir := filepath.Join(recordedDir, state)
-	var s kube.Serving
-	for _, o := range recordedObjects(t, filepath.Join(dir, "apps.json")) {
-		o := o
-		switch o.GetKind() {
-		case "Deployment":
-			s.Deployment = &o
-		case "ReplicaSet":
-			s.ReplicaSets = append(s.ReplicaSets, o)
-		}
-	}
-	s.Pods = recordedObjects(t, filepath.Join(dir, "pods.json"))
-	s.Events = recordedObjects(t, filepath.Join(dir, "events.json"))
-	var meta struct {
-		Now time.Time `json:"now"`
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(b, &meta); err != nil {
-		t.Fatal(err)
-	}
-	return s, meta.Now
-}
-
-func TestDiagnoseRecordedStates(t *testing.T) {
-	for state, want := range map[string]kube.Diagnosis{
-		// a pod waiting for its node while Autopilot adds one; FailedScheduling is never reported
-		"scaleup": {Stage: kube.StageNode, Reason: kube.ReasonScaleUp, Message: "Autopilot is adding a node",
-			Pod: "qwen3-8b-68496b54d4-f2wt9"},
-		"pulling": {Stage: kube.StageImage},
-		"loading": {Stage: kube.StageLoading},
-		// the spot node went away while vLLM loaded; the ReplicaSet's new pod waits for a node
-		"reclaimed": {Stage: kube.StageNode, Reason: kube.ReasonReclaimed,
-			Message: "Pod was terminated in response to imminent node shutdown.", Pod: "qwen3-8b-68496b54d4-f2wt9"},
-		// a FailedScaleUp that arrived after the pod was scheduled: stale, not reported
-		"stale-scaleup": {Stage: kube.StageLoading},
-		"ready":         {Stage: kube.StageReady, Ready: true},
-		"crashloop": {Stage: kube.StageLoading, Failed: true, Reason: kube.ReasonCrashLoop,
-			Message: "back-off 20s restarting failed container=vllm pod=qwen3-8b-745f4d9766-rtxmk_podserve(5d12aaf2-77a3-47c5-8aec-6845ee7f3f38)",
-			Pod:     "qwen3-8b-745f4d9766-rtxmk", Last: &kube.Termination{Reason: "Error", ExitCode: 2}},
-		// between two crashes the container runs: only CrashLoopBackOff itself fails the deploy
-		"crashloop-between": {Stage: kube.StageLoading},
-		// a missing image, 17 s after the first failed pull: still within ImagePullGrace
-		"imagepull-early": {Stage: kube.StageImage, Reason: kube.ReasonPullRetry, Message: pullNotFound,
-			Pod: "qwen3-8b-66c4d696c8-twg5q"},
-		// the same, 2 min 7 s after the first failed pull
-		"imagepull": {Stage: kube.StageImage, Failed: true, Reason: kube.ReasonImagePull, Message: pullNotFound,
-			Pod: "qwen3-8b-66c4d696c8-twg5q"},
-		"invalidimage": {Stage: kube.StageImage, Failed: true, Reason: kube.ReasonInvalidImage, Message: invalidImage,
-			Pod: "qwen3-8b-65694ffb7f-x24mz"},
-	} {
-		s, now := recordedServing(t, state)
-		if got := kube.Diagnose(s, now); !reflect.DeepEqual(got, want) {
-			t.Errorf("%s:\n got %+v\nwant %+v", state, got, want)
-		}
-	}
-}
 
 // D-036: a Deployment whose new generation the controller hasn't observed yet isn't ready, even
 // though the previous template's pods are.

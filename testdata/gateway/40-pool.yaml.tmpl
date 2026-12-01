@@ -1,0 +1,169 @@
+# one model's InferencePool, endpoint picker and health check, rendered by hand from the
+# upstream chart gateway-api-inference-extension v1.5.0 (config/charts/inferencepool + epplib,
+# provider gke), the chart GKE's "Deploy GKE Inference Gateway" guide installs.
+# __NAME__ is the ModelService name (the model label's value), e.g. qwen3-8b.
+# Changes from the chart:
+#   - the image is pinned by digest;
+#   - requests are 500m / 1Gi, not 4 CPU / 8Gi (to be checked against the picker's use in the spike);
+#   - the picker's pods carry podserve.dev/endpoint-picker-for, never the model label;
+#   - the shared service account podserve-epp (30-epp-shared.yaml) replaces the per-pool RBAC;
+#   - --v 4 (chart: 1) so the log shows what the picker reads from vLLM; /metrics without auth;
+#   - no GCPBackendPolicy here: 45-backend-timeout.yaml.tmpl adds it later.
+apiVersion: inference.networking.k8s.io/v1
+kind: InferencePool
+metadata:
+  name: __NAME__
+  namespace: podserve
+spec:
+  targetPorts:
+  - number: 8000
+  appProtocol: http
+  selector:
+    matchLabels:
+      podserve.dev/model: "__NAME__"
+  endpointPickerRef:
+    name: __NAME__-epp
+    port:
+      number: 9002
+    failureMode: FailOpen
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: __NAME__-epp
+  namespace: podserve
+data:
+  default-plugins.yaml: |
+    apiVersion: inference.networking.x-k8s.io/v1alpha1
+    kind: EndpointPickerConfig
+    plugins:
+    - type: queue-scorer
+    - type: kv-cache-utilization-scorer
+    - type: prefix-cache-scorer
+    - type: metrics-data-source
+      parameters:
+        scheme: "http"
+        path: "/metrics"
+        insecureSkipVerify: true
+    - type: core-metrics-extractor
+    schedulingProfiles:
+    - name: default
+      plugins:
+      - pluginRef: queue-scorer
+        weight: 2
+      - pluginRef: kv-cache-utilization-scorer
+        weight: 2
+      - pluginRef: prefix-cache-scorer
+        weight: 3
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: __NAME__-epp
+  namespace: podserve
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      podserve.dev/endpoint-picker-for: "__NAME__"
+  template:
+    metadata:
+      labels:
+        podserve.dev/endpoint-picker-for: "__NAME__"
+    spec:
+      serviceAccountName: podserve-epp
+      terminationGracePeriodSeconds: 130
+      containers:
+      - name: epp
+        image: registry.k8s.io/gateway-api-inference-extension/epp@sha256:86c679b057298e68c6e65ff5603e92066d432e77b11f1f81f0a06399694810bc # v1.5.0
+        args:
+        - --pool-name
+        - "__NAME__"
+        - --pool-namespace
+        - podserve
+        - --pool-group
+        - inference.networking.k8s.io
+        - --zap-encoder
+        - json
+        - --config-file
+        - /config/default-plugins.yaml
+        - --v
+        - "4"
+        - --tracing=false
+        - --metrics-endpoint-auth=false
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        ports:
+        - name: grpc
+          containerPort: 9002
+        - name: grpc-health
+          containerPort: 9003
+        - name: metrics
+          containerPort: 9090
+        livenessProbe:
+          grpc:
+            port: 9003
+            service: inference-extension
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        readinessProbe:
+          grpc:
+            port: 9003
+            service: inference-extension
+          periodSeconds: 2
+        env:
+        - name: NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        volumeMounts:
+        - name: plugins-config-volume
+          mountPath: /config
+      volumes:
+      - name: plugins-config-volume
+        configMap:
+          name: __NAME__-epp
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: __NAME__-epp
+  namespace: podserve
+spec:
+  selector:
+    podserve.dev/endpoint-picker-for: "__NAME__"
+  ports:
+  - name: grpc-ext-proc
+    protocol: TCP
+    port: 9002
+  - name: http-metrics
+    protocol: TCP
+    port: 9090
+  type: ClusterIP
+---
+kind: HealthCheckPolicy
+apiVersion: networking.gke.io/v1
+metadata:
+  name: __NAME__
+  namespace: podserve
+spec:
+  targetRef:
+    group: inference.networking.k8s.io
+    kind: InferencePool
+    name: __NAME__
+  default:
+    timeoutSec: 2
+    checkIntervalSec: 2
+    config:
+      type: HTTP
+      httpHealthCheck:
+        requestPath: /health
+        port: 8000

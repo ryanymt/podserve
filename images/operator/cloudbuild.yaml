@@ -1,0 +1,10 @@
+# The operator image's Cloud Build (P03 T15, D10): `podserve init` runs
+# `gcloud builds submit . --config images/operator/cloudbuild.yaml --substitutions _IMAGE=<REPO>/operator:<TAG>,_VERSION=<VERSION>`
+# from the repository root (docs/design/platform.md "The operator's install"). The context is the
+# whole repository, filtered by .gcloudignore; the Dockerfile lives in images/operator/.
+steps:
+- name: gcr.io/cloud-builders/docker
+  args: ['build', '-f', 'images/operator/Dockerfile', '--build-arg', 'VERSION=${_VERSION}', '-t', '${_IMAGE}', '.']
+images: ['${_IMAGE}']
+options:
+  logging: GCS_ONLY

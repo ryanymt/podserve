@@ -1,7 +1,8 @@
 package main
 
-// init.go is `podserve init --config FILE`: read the Terraform outputs, build the fetch image with
-// Cloud Build (unless --fetch-image), and install the platform on the cluster (docs/design/cli.md).
+// init.go is `podserve init --config FILE`: read the Terraform outputs, build the fetch and operator
+// images with Cloud Build (unless --fetch-image / --operator-image), and install the platform, the
+// operator and the gateway on the cluster (docs/design/cli.md).
 
 import (
 	"context"
@@ -10,11 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ryanymt/podserve/config/crd"
+	"github.com/ryanymt/podserve/pkg/operator"
 	"github.com/ryanymt/podserve/pkg/platform"
+	"github.com/ryanymt/podserve/pkg/render"
 )
 
 // initOutputs are the Terraform outputs `podserve init --config` needs, in docs/design/platform.md's
@@ -26,24 +30,26 @@ var initOutputs = []string{
 
 func initCmd(d deps) *cobra.Command {
 	var (
-		config     string
-		fetchImage string
+		config        string
+		fetchImage    string
+		operatorImage string
 	)
 	cmd := &cobra.Command{
 		Use:   "init --config FILE",
 		Short: "Install the podserve platform on the cluster",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runInit(cmd.Context(), d, config, fetchImage)
+			return runInit(cmd.Context(), d, config, fetchImage, operatorImage)
 		},
 	}
 	cmd.Flags().StringVar(&config, "config", "", "path of a `terraform output -json` file")
 	_ = cmd.MarkFlagRequired("config")
 	cmd.Flags().StringVar(&fetchImage, "fetch-image", "", "use this fetch image instead of building one")
+	cmd.Flags().StringVar(&operatorImage, "operator-image", "", "use this operator image instead of building one")
 	return cmd
 }
 
-// runInit installs the platform (docs/design/cli.md, init).
-func runInit(ctx context.Context, d deps, configFile, fetchImageFlag string) error {
+// runInit installs the platform, the operator and the gateway (docs/design/cli.md, init).
+func runInit(ctx context.Context, d deps, configFile, fetchImageFlag, operatorImageFlag string) error {
 	b, err := os.ReadFile(configFile)
 	if err != nil {
 		return failf(exitUsage, "%s", err)
@@ -53,6 +59,19 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag string) err
 		return err
 	}
 	get := func(name string) string { return out[name].Value }
+
+	// Both image directories are checked before either build runs, the fetch image's first
+	// (docs/design/cli.md).
+	if fetchImageFlag == "" {
+		if _, err := os.Stat(filepath.Join("images", "fetch", "Dockerfile")); err != nil {
+			return failf(exitUsage, "images/fetch not found; run init from the podserve repository root or pass --fetch-image")
+		}
+	}
+	if operatorImageFlag == "" {
+		if _, err := os.Stat(filepath.Join("images", "operator", "Dockerfile")); err != nil {
+			return failf(exitUsage, "images/operator not found; run init from the podserve repository root or pass --operator-image")
+		}
+	}
 
 	fetchImage := fetchImageFlag
 	if fetchImage != "" {
@@ -66,6 +85,18 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag string) err
 		fmt.Fprintf(d.Stdout, "Fetch image: %s\n", fetchImage)
 	}
 
+	operatorImage := operatorImageFlag
+	if operatorImage != "" {
+		fmt.Fprintf(d.Stdout, "Operator image: %s (given)\n", operatorImage)
+	} else {
+		ref, err := buildOperatorImage(ctx, d, get, d.Version)
+		if err != nil {
+			return err
+		}
+		operatorImage = ref
+		fmt.Fprintf(d.Stdout, "Operator image: %s\n", operatorImage)
+	}
+
 	kc, err := clusterClient(d, 0, nil)
 	if err != nil {
 		return err
@@ -77,14 +108,45 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag string) err
 		VLLMImage:     platform.VLLMImageRef(get("dockerhub_mirror")),
 		FetchImage:    fetchImage,
 		HFTokenSecret: get("hf_token_secret"),
+		OperatorImage: operatorImage,
 	}
-	if err := kc.Install(ctx, crd.ModelServicesYAML, plat.Data()); err != nil {
+	objs, err := render.Install(operatorImage, operator.Rules)
+	if err != nil {
+		return failf(exitUnexpected, "%s", err)
+	}
+	if err := kc.Install(ctx, crd.ModelServicesYAML, plat.Data(), objs...); err != nil {
 		return failf(exitUnexpected, "%s", err)
 	}
 	fmt.Fprintln(d.Stdout, "Installed CRD modelservices.podserve.dev")
 	fmt.Fprintf(d.Stdout, "Created namespace %s and service accounts %s, %s\n",
 		platform.Namespace, platform.FetchSA, platform.ModelSA)
 	fmt.Fprintf(d.Stdout, "Saved platform settings to %s/%s\n", platform.Namespace, platform.ConfigMapName)
+	fmt.Fprintf(d.Stdout, "Installed the operator (%s/%s)\n", platform.Namespace, platform.OperatorName)
+	fmt.Fprintf(d.Stdout, "Installed the gateway (%s/%s); GKE gives it an address in about 10 minutes\n",
+		platform.Namespace, platform.GatewayName)
+
+	// Wait for the operator's Deployment to run a Ready pod (docs/design/cli.md, "Waits for the
+	// operator"): on a new Autopilot cluster the pod waits about 90 s for the cluster's first node,
+	// and deploy, run right after init, gives up after its 60 s. The first read is at once, then
+	// one every 5 s, for at most 10 minutes.
+	start := d.Now()
+	ready, err := kc.OperatorReady(ctx)
+	if err != nil {
+		return failf(exitUnexpected, "%s", err)
+	}
+	if !ready {
+		fmt.Fprintln(d.Stdout, "Waiting for the operator to start (on a new cluster, Autopilot adds a node first: about 2 minutes)...")
+	}
+	for !ready {
+		if d.Now().Sub(start) >= 10*time.Minute {
+			return failf(exitNoOperator,
+				"the operator isn't running after 10m0s; check it with: kubectl -n podserve get deploy podserve-operator")
+		}
+		d.Sleep(5 * time.Second)
+		if ready, err = kc.OperatorReady(ctx); err != nil {
+			return failf(exitUnexpected, "%s", err)
+		}
+	}
 	fmt.Fprintln(d.Stdout, "podserve is ready. Next: podserve deploy hf://Qwen/Qwen3-8B")
 	return nil
 }
@@ -108,12 +170,9 @@ func readTerraformOutputs(configFile string, b []byte) (map[string]terraformOutp
 	return out, nil
 }
 
-// buildFetchImage checks the repository root and runs the two gcloud commands of docs/design/cli.md,
-// returning <IMAGES_REPO>/fetch@<DIGEST>.
+// buildFetchImage runs the two gcloud commands of docs/design/cli.md, returning
+// <IMAGES_REPO>/fetch@<DIGEST>. The repository root is checked in runInit, before either build.
 func buildFetchImage(ctx context.Context, d deps, get func(string) string, version string) (string, error) {
-	if _, err := os.Stat(filepath.Join("images", "fetch", "Dockerfile")); err != nil {
-		return "", failf(exitUsage, "images/fetch not found; run init from the podserve repository root or pass --fetch-image")
-	}
 	fmt.Fprintln(d.Stdout, "Building the fetch image with Cloud Build...")
 	tag := fmt.Sprintf("%s/fetch:%s", get("images_repo"), imageTag(version))
 	if err := d.Exec(ctx, d.Stderr, d.Stderr, "gcloud", "builds", "submit", "images/fetch",
@@ -138,6 +197,37 @@ func buildFetchImage(ctx context.Context, d deps, get func(string) string, versi
 		return "", failf(exitUnexpected, "gcloud reported no digest for %s", tag)
 	}
 	return fmt.Sprintf("%s/fetch@%s", get("images_repo"), ref), nil
+}
+
+// buildOperatorImage runs the two gcloud commands of docs/design/cli.md, returning
+// <IMAGES_REPO>/operator@<DIGEST>, the image saved as the platform ConfigMap's operatorImage.
+// The repository root is checked in runInit, before either build.
+func buildOperatorImage(ctx context.Context, d deps, get func(string) string, version string) (string, error) {
+	fmt.Fprintln(d.Stdout, "Building the operator image with Cloud Build...")
+	tag := fmt.Sprintf("%s/operator:%s", get("images_repo"), imageTag(version))
+	if err := d.Exec(ctx, d.Stderr, d.Stderr, "gcloud", "builds", "submit", ".",
+		"--project", get("project_id"),
+		"--region", get("region"),
+		"--config", "images/operator/cloudbuild.yaml",
+		"--substitutions", "_IMAGE="+tag+",_VERSION="+version,
+		"--service-account", "projects/"+get("project_id")+"/serviceAccounts/"+get("build_service_account"),
+		"--gcs-source-staging-dir", "gs://"+get("model_bucket")+"/_build/source",
+		"--gcs-log-dir", "gs://"+get("model_bucket")+"/_build/logs",
+	); err != nil {
+		return "", failf(exitUnexpected, "%s", err)
+	}
+	var digest strings.Builder
+	if err := d.Exec(ctx, &digest, d.Stderr, "gcloud", "artifacts", "docker", "images", "describe", tag,
+		"--project", get("project_id"),
+		"--format", "value(image_summary.digest)",
+	); err != nil {
+		return "", failf(exitUnexpected, "%s", err)
+	}
+	ref := strings.TrimSpace(digest.String())
+	if ref == "" {
+		return "", failf(exitUnexpected, "gcloud reported no digest for %s", tag)
+	}
+	return fmt.Sprintf("%s/operator@%s", get("images_repo"), ref), nil
 }
 
 // imageTag turns a version into a Docker tag (D-030). Tags allow only [A-Za-z0-9_.-], and Go adds

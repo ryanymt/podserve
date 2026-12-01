@@ -4,6 +4,7 @@ package kube
 
 import (
 	"context"
+	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,8 +16,11 @@ import (
 )
 
 // Install server-side applies, in order: the CRD (crdYAML), the podserve namespace, the
-// podserve-fetch and podserve-model service accounts, and the podserve-platform ConfigMap with data.
-func (c *Client) Install(ctx context.Context, crdYAML []byte, data map[string]string) error {
+// podserve-fetch and podserve-model service accounts, the podserve-platform ConfigMap with data, and
+// then objs in order (v0.2: the operator's, the pickers', the router's and the Gateway's install
+// objects, rendered by pkg/render; docs/design/platform.md). Each of objs must be a kind ResourceFor
+// knows, in the podserve namespace.
+func (c *Client) Install(ctx context.Context, crdYAML []byte, data map[string]string, objs ...*unstructured.Unstructured) error {
 	crd := &unstructured.Unstructured{}
 	if err := yaml.Unmarshal(crdYAML, &crd.Object); err != nil {
 		return err
@@ -39,6 +43,15 @@ func (c *Client) Install(ctx context.Context, crdYAML []byte, data map[string]st
 	if _, err := c.apply(ctx, ConfigMaps, platform.Namespace, cm); err != nil {
 		return err
 	}
+	for _, u := range objs {
+		gvr, ok := ResourceFor(u.GetKind())
+		if !ok {
+			return fmt.Errorf("kube: podserve does not install kind %q", u.GetKind())
+		}
+		if _, err := c.apply(ctx, gvr, platform.Namespace, u); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -57,6 +70,25 @@ func coreObject(apiVersion, kind, name, ns string) *unstructured.Unstructured {
 		u.SetNamespace(ns)
 	}
 	return u
+}
+
+// OperatorReady reports whether the operator's Deployment (podserve/podserve-operator) runs a
+// Ready pod of its current template: status.observedGeneration >= metadata.generation, and
+// status.updatedReplicas and status.readyReplicas both >= 1. A missing Deployment is not ready
+// (false, nil); any other read error is returned.
+func (c *Client) OperatorReady(ctx context.Context) (bool, error) {
+	dep, err := c.deployments().Get(ctx, platform.OperatorName, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	generation, _, _ := unstructured.NestedInt64(dep.Object, "metadata", "generation")
+	observed, _, _ := unstructured.NestedInt64(dep.Object, "status", "observedGeneration")
+	updated, _, _ := unstructured.NestedInt64(dep.Object, "status", "updatedReplicas")
+	ready, _, _ := unstructured.NestedInt64(dep.Object, "status", "readyReplicas")
+	return observed >= generation && updated >= 1 && ready >= 1, nil
 }
 
 // PlatformData returns the podserve/podserve-platform ConfigMap's data, or

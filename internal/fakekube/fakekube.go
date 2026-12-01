@@ -59,6 +59,15 @@ var Resources = map[schema.GroupVersionResource]string{
 	{Version: "v1", Resource: "serviceaccounts"}:                                          "ServiceAccountList",
 	{Group: "monitoring.googleapis.com", Version: "v1", Resource: "podmonitorings"}:       "PodMonitoringList",
 	{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}: "CustomResourceDefinitionList",
+	// v0.2 (P03 T10): the gateway, the operator's install and its RBAC.
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "roles"}:            "RoleList",
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Resource: "rolebindings"}:     "RoleBindingList",
+	{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}:         "GatewayList",
+	{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}:       "HTTPRouteList",
+	{Group: "inference.networking.k8s.io", Version: "v1", Resource: "inferencepools"}: "InferencePoolList",
+	{Group: "networking.gke.io", Version: "v1", Resource: "gcproutingextensions"}:     "GCPRoutingExtensionList",
+	{Group: "networking.gke.io", Version: "v1", Resource: "healthcheckpolicies"}:      "HealthCheckPolicyList",
+	{Group: "networking.gke.io", Version: "v1", Resource: "gcpbackendpolicies"}:       "GCPBackendPolicyList",
 }
 
 var (
@@ -701,6 +710,34 @@ func (c *Cluster) AddList(path string) error {
 		}
 	}
 	return nil
+}
+
+// SetGatewayAddress gives the Gateway ns/name (created if missing, class gke-l7-rilb) the status
+// address addr, as GKE does minutes after the Gateway is created; "" clears it (v0.2, D11, D12).
+func (c *Cluster) SetGatewayAddress(ns, name, addr string) error {
+	gvr := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}
+	gw, err := c.get(gvr, ns, name)
+	if apierrors.IsNotFound(err) {
+		gw = &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1",
+			"kind":       "Gateway",
+			"metadata":   map[string]any{"name": name, "namespace": ns},
+			"spec":       map[string]any{"gatewayClassName": "gke-l7-rilb"},
+		}}
+		c.stamp(gw)
+		if err := c.Tracker().Create(gvr, gw, ns); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	next := gw.DeepCopy()
+	if addr == "" {
+		unstructured.RemoveNestedField(next.Object, "status", "addresses")
+	} else if err := unstructured.SetNestedSlice(next.Object, []any{map[string]any{"type": "IPAddress", "value": addr}}, "status", "addresses"); err != nil {
+		return err
+	}
+	return c.Tracker().Update(gvr, next, ns)
 }
 
 // resourceFor maps an object's apiVersion and kind to a resource the fake knows.

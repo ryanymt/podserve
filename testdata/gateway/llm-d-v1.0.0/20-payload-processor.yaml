@@ -1,0 +1,67 @@
+# the body router swapped to llm-d-inference-payload-processor v1.0.0, behind the same
+# Service (body-based-router:9004) and GCPRoutingExtension (rendered from config/charts/payload-processor).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payload-processor
+  namespace: podserve
+data:
+  default-ipp-config.yaml: |
+    apiVersion: llm-d.ai/v1alpha1
+    kind: PayloadProcessorConfig
+    plugins:
+    - type: body-field-to-header
+      parameters:
+        fieldName: model
+        headerName: X-Gateway-Model-Name
+    - type: base-model-to-header
+    profiles:
+    - name: default
+      plugins:
+        request:
+        - pluginRef: body-field-to-header
+        - pluginRef: base-model-to-header
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: body-based-router
+  namespace: podserve
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: body-based-router
+  template:
+    metadata:
+      labels:
+        app: body-based-router
+    spec:
+      serviceAccountName: body-based-router
+      containers:
+      - name: bbr
+        image: ghcr.io/llm-d/llm-d-inference-payload-processor@sha256:96e88e235f5388020c934f52e8385cce3f085fb0903a7ae8ce8c94b748273a88 # v1.0.0
+        args:
+        - --config-file
+        - /config/default-ipp-config.yaml
+        - --v=3
+        - --tracing=false
+        env:
+        - name: NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        ports:
+        - containerPort: 9004
+        - containerPort: 9005
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+        volumeMounts:
+        - name: config-volume
+          mountPath: /config
+      volumes:
+      - name: config-volume
+        configMap:
+          name: payload-processor

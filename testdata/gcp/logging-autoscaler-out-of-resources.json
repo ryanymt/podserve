@@ -1,0 +1,2327 @@
+{
+  "entries": [
+    {
+      "insertId": "1492d35b-9286-46db-b940-d0e17bf0ae5c@a1",
+      "jsonPayload": {
+        "decision": {
+          "eventId": "a3c64c0b-1a75-4359-9a7c-950abfdc4afd",
+          "scaleUp": {
+            "triggeringPods": [
+              {
+                "name": "podserve-fetch-93b36b699f72-8xv6w",
+                "controller": {
+                  "name": "podserve-fetch-93b36b699f72",
+                  "apiVersion": "batch/v1",
+                  "kind": "Job"
+                },
+                "namespace": "podserve"
+              },
+              {
+                "namespace": "kube-system",
+                "name": "kube-dns-666f5756f9-56b8t",
+                "controller": {
+                  "name": "kube-dns-666f5756f9",
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet"
+                }
+              },
+              {
+                "namespace": "gke-managed-cim",
+                "controller": {
+                  "kind": "StatefulSet",
+                  "apiVersion": "apps/v1",
+                  "name": "kube-state-metrics"
+                },
+                "name": "kube-state-metrics-0"
+              },
+              {
+                "namespace": "kube-system",
+                "controller": {
+                  "name": "metrics-server-v1.36.0-6c7fccc99f",
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet"
+                },
+                "name": "metrics-server-v1.36.0-6c7fccc99f-5mkqr"
+              },
+              {
+                "controller": {
+                  "apiVersion": "apps/v1",
+                  "name": "konnectivity-agent-7f585cfbf5",
+                  "kind": "ReplicaSet"
+                },
+                "namespace": "kube-system",
+                "name": "konnectivity-agent-7f585cfbf5-k8bqr"
+              },
+              {
+                "namespace": "kube-system",
+                "name": "event-exporter-gke-5b789c76cc-d6cjv",
+                "controller": {
+                  "name": "event-exporter-gke-5b789c76cc",
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1"
+                }
+              },
+              {
+                "controller": {
+                  "kind": "ReplicaSet",
+                  "name": "kube-dns-autoscaler-b66d9cc47",
+                  "apiVersion": "apps/v1"
+                },
+                "name": "kube-dns-autoscaler-b66d9cc47-bttxb",
+                "namespace": "kube-system"
+              },
+              {
+                "namespace": "kube-system",
+                "name": "filestore-lock-release-controller-69d977dd84-4r7w8",
+                "controller": {
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet",
+                  "name": "filestore-lock-release-controller-69d977dd84"
+                }
+              },
+              {
+                "namespace": "kube-system",
+                "name": "l7-default-backend-585f468ff6-bhfkm",
+                "controller": {
+                  "name": "l7-default-backend-585f468ff6",
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1"
+                }
+              },
+              {
+                "controller": {
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1",
+                  "name": "konnectivity-agent-autoscaler-86c4d7cc95"
+                },
+                "name": "konnectivity-agent-autoscaler-86c4d7cc95-zrq9f",
+                "namespace": "kube-system"
+              },
+              {
+                "namespace": "kube-system",
+                "controller": {
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1",
+                  "name": "antrea-controller-horizontal-autoscaler-55696dfcfd"
+                },
+                "name": "antrea-controller-horizontal-autoscaler-55696dfcfd-bqktm"
+              },
+              {
+                "namespace": "gke-gmp-system",
+                "name": "alertmanager-0",
+                "controller": {
+                  "name": "alertmanager",
+                  "apiVersion": "apps/v1",
+                  "kind": "StatefulSet"
+                }
+              },
+              {
+                "name": "rule-evaluator-8b8dc59d8-5h27h",
+                "controller": {
+                  "name": "rule-evaluator-8b8dc59d8",
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet"
+                },
+                "namespace": "gke-gmp-system"
+              },
+              {
+                "name": "gmp-operator-57c547fccf-rrrkq",
+                "namespace": "gke-gmp-system",
+                "controller": {
+                  "apiVersion": "apps/v1",
+                  "name": "gmp-operator-57c547fccf",
+                  "kind": "ReplicaSet"
+                }
+              },
+              {
+                "namespace": "kube-system",
+                "name": "metrics-server-v1.36.0-75c54f76c9-hqlsd",
+                "controller": {
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1",
+                  "name": "metrics-server-v1.36.0-75c54f76c9"
+                }
+              },
+              {
+                "name": "egress-nat-controller-869dfbc6bd-2tdtf",
+                "namespace": "kube-system",
+                "controller": {
+                  "apiVersion": "apps/v1",
+                  "name": "egress-nat-controller-869dfbc6bd",
+                  "kind": "ReplicaSet"
+                }
+              }
+            ],
+            "triggeringPodsTotalCount": 16,
+            "increasedMigs": [
+              {
+                "mig": {
+                  "zone": "us-central1-f",
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                  "nodepool": "nap-11hbqw9r"
+                },
+                "requestedNodes": 1
+              }
+            ]
+          },
+          "decideTime": "1795959491"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:38:11.924049054Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:38:12.153084605Z"
+    },
+    {
+      "insertId": "c031abcf-b8a2-4950-a103-22dd2f82d189@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795959491",
+          "nodePoolCreated": {
+            "triggeringScaleUpId": "a3c64c0b-1a75-4359-9a7c-950abfdc4afd",
+            "nodePools": [
+              {
+                "migs": [
+                  {
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f"
+                  },
+                  {
+                    "zone": "us-central1-a",
+                    "name": "gk3-podserve-nap-11hbqw9r-0b80dcfa-grp",
+                    "nodepool": "nap-11hbqw9r"
+                  },
+                  {
+                    "name": "gk3-podserve-nap-11hbqw9r-aa2da674-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-b"
+                  },
+                  {
+                    "nodepool": "nap-11hbqw9r",
+                    "name": "gk3-podserve-nap-11hbqw9r-b89b66f7-grp",
+                    "zone": "us-central1-c"
+                  }
+                ],
+                "name": "nap-11hbqw9r"
+              }
+            ]
+          },
+          "eventId": "19367188-8f44-45cb-b261-5771846c942b"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:38:11.928361077Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:38:12.082758031Z"
+    },
+    {
+      "insertId": "36a15367-ac7f-4634-91c2-8506e38a4719@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesTarget": 1,
+          "autoscaledNodesCount": 0,
+          "measureTime": "1795959494"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:38:15.205295159Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:38:15.590498107Z"
+    },
+    {
+      "insertId": "122bc4dd-9051-48d4-8c56-c16f79f36f61@a1",
+      "jsonPayload": {
+        "decision": {
+          "eventId": "b103a295-d3a5-42b0-a4b8-e0cd7e55c2d6",
+          "scaleUp": {
+            "increasedMigs": [
+              {
+                "requestedNodes": 1,
+                "mig": {
+                  "zone": "us-central1-a",
+                  "nodepool": "nap-11hbqw9r",
+                  "name": "gk3-podserve-nap-11hbqw9r-0b80dcfa-grp"
+                }
+              }
+            ],
+            "triggeringPodsTotalCount": 4,
+            "triggeringPods": [
+              {
+                "controller": {
+                  "name": "kube-state-metrics",
+                  "apiVersion": "apps/v1",
+                  "kind": "StatefulSet"
+                },
+                "namespace": "gke-managed-cim",
+                "name": "kube-state-metrics-0"
+              },
+              {
+                "name": "l7-default-backend-585f468ff6-bhfkm",
+                "namespace": "kube-system",
+                "controller": {
+                  "name": "l7-default-backend-585f468ff6",
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet"
+                }
+              },
+              {
+                "controller": {
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1",
+                  "name": "antrea-controller-horizontal-autoscaler-55696dfcfd"
+                },
+                "namespace": "kube-system",
+                "name": "antrea-controller-horizontal-autoscaler-55696dfcfd-bqktm"
+              },
+              {
+                "controller": {
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet",
+                  "name": "egress-nat-controller-869dfbc6bd"
+                },
+                "namespace": "kube-system",
+                "name": "egress-nat-controller-869dfbc6bd-2tdtf"
+              }
+            ]
+          },
+          "decideTime": "1795959523"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:38:43.344361148Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:38:43.563821227Z"
+    },
+    {
+      "insertId": "dbb6a076-6c84-4381-a95b-72f930eee743@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959523",
+          "noScaleDown": {
+            "nodesTotalCount": 1,
+            "nodes": [
+              {
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "kube-dns-autoscaler-b66d9cc47-bttxb"
+                  ]
+                },
+                "node": {
+                  "memRatio": 32,
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "mig": {
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f"
+                  },
+                  "cpuRatio": 30
+                }
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:38:43.389465430Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:38:43.686531704Z"
+    },
+    {
+      "insertId": "85d135ed-fe2d-45ba-97ea-9ca6575823d6@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesTarget": 2,
+          "autoscaledNodesCount": 1,
+          "measureTime": "1795959521"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:38:43.414204492Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:38:43.836880060Z"
+    },
+    {
+      "insertId": "5a91d662-300f-4cb6-b276-c693dd07ab1b@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "results": [
+            {
+              "eventId": "a3c64c0b-1a75-4359-9a7c-950abfdc4afd"
+            }
+          ],
+          "measureTime": "1795959521"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:38:43.438399796Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:38:43.563821227Z"
+    },
+    {
+      "insertId": "172c15f9-992e-4933-8e87-18b977917075@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesTarget": 2,
+          "measureTime": "1795959588",
+          "autoscaledNodesCount": 2
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:39:49.386546103Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:39:49.797361693Z"
+    },
+    {
+      "insertId": "25ddf35d-436c-4c9d-8cf2-eb88d5d06b21@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "results": [
+            {
+              "eventId": "b103a295-d3a5-42b0-a4b8-e0cd7e55c2d6"
+            }
+          ],
+          "measureTime": "1795959588"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:39:49.409541363Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:39:49.543707725Z"
+    },
+    {
+      "insertId": "ccefcc32-7074-4233-862d-dec6511ed6c1@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959677",
+          "noScaleDown": {
+            "nodesTotalCount": 1,
+            "nodes": [
+              {
+                "reason": {
+                  "parameters": [
+                    "lookahead-virtual-pod-default-1"
+                  ],
+                  "messageId": "no.scale.down.node.pod.not.backed.by.controller"
+                },
+                "node": {
+                  "mig": {
+                    "zone": "us-central1-a",
+                    "name": "gk3-podserve-nap-11hbqw9r-0b80dcfa-grp",
+                    "nodepool": "nap-11hbqw9r"
+                  },
+                  "memRatio": 67,
+                  "name": "gk3-podserve-nap-11hbqw9r-0b80dcfa-x69j",
+                  "cpuRatio": 68
+                }
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:41:17.755942327Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:41:18.568606053Z"
+    },
+    {
+      "insertId": "0f590d04-94a4-4416-9214-13b76ba4c98d@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesCount": 2,
+          "autoscaledNodesTarget": 3,
+          "measureTime": "1795959675"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:41:17.781022960Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:41:18.421471434Z"
+    },
+    {
+      "insertId": "b4d9a443-e7f4-4e54-abaa-dfc7d1597e6d@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959678",
+          "noScaleDown": {
+            "nodes": [
+              {
+                "node": {
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "mig": {
+                    "zone": "us-central1-f",
+                    "nodepool": "nap-11hbqw9r",
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp"
+                  },
+                  "memRatio": 79,
+                  "cpuRatio": 72
+                },
+                "reason": {
+                  "parameters": [
+                    "egress-nat-controller-869dfbc6bd-2tdtf"
+                  ],
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable"
+                }
+              }
+            ],
+            "nodesTotalCount": 1
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:41:18.363544354Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:41:19.194387005Z"
+    },
+    {
+      "insertId": "86181fe9-429c-4fdb-bdf2-8ca3844221ff@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959700",
+          "noScaleDown": {
+            "nodes": [
+              {
+                "node": {
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "memRatio": 79,
+                  "cpuRatio": 72,
+                  "mig": {
+                    "zone": "us-central1-f",
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r"
+                  }
+                },
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "l7-default-backend-585f468ff6-bhfkm"
+                  ]
+                }
+              }
+            ],
+            "nodesTotalCount": 1
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:41:40.579199388Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:41:41.028584920Z"
+    },
+    {
+      "insertId": "09e66add-f4ab-4f9d-a54c-5ccafb74169b@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "noScaleDown": {
+            "nodes": [
+              {
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "kube-dns-666f5756f9-56b8t"
+                  ]
+                },
+                "node": {
+                  "memRatio": 79,
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "cpuRatio": 72,
+                  "mig": {
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f",
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp"
+                  }
+                }
+              }
+            ],
+            "nodesTotalCount": 1
+          },
+          "measureTime": "1795959724"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:42:04.077746379Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:42:04.195360497Z"
+    },
+    {
+      "insertId": "eff5a5cb-77fe-44c7-ad34-0c50ef84badf@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesCount": 3,
+          "autoscaledNodesTarget": 3,
+          "measureTime": "1795959729"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:42:09.675608675Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:42:10.105439108Z"
+    },
+    {
+      "insertId": "097d0728-ecc1-4a7a-8050-ffeb2d29233c@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "noScaleDown": {
+            "nodesTotalCount": 1,
+            "nodes": [
+              {
+                "node": {
+                  "cpuRatio": 72,
+                  "mig": {
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f"
+                  },
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "memRatio": 79
+                },
+                "reason": {
+                  "parameters": [
+                    "metrics-server-v1.36.0-6c7fccc99f-5mkqr"
+                  ],
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable"
+                }
+              }
+            ]
+          },
+          "measureTime": "1795959746"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:42:26.642202197Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:42:26.822947666Z"
+    },
+    {
+      "insertId": "e7fca151-fd28-4ebb-96bf-d58828930425@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959791",
+          "noScaleDown": {
+            "nodesTotalCount": 1,
+            "nodes": [
+              {
+                "node": {
+                  "mig": {
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f"
+                  },
+                  "memRatio": 79,
+                  "cpuRatio": 72,
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw"
+                },
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "antrea-controller-horizontal-autoscaler-55696dfcfd-bqktm"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:43:11.365410213Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:43:12.049448349Z"
+    },
+    {
+      "insertId": "2e7b1ca8-a3f1-4d25-9aed-2f28996b68cf@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "noScaleDown": {
+            "nodesTotalCount": 1,
+            "nodes": [
+              {
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.not.backed.by.controller",
+                  "parameters": [
+                    "lookahead-virtual-pod-default-2"
+                  ]
+                },
+                "node": {
+                  "memRatio": 57,
+                  "name": "gk3-podserve-nap-11hbqw9r-aa2da674-8jrb",
+                  "cpuRatio": 62,
+                  "mig": {
+                    "zone": "us-central1-b",
+                    "nodepool": "nap-11hbqw9r",
+                    "name": "gk3-podserve-nap-11hbqw9r-aa2da674-grp"
+                  }
+                }
+              }
+            ]
+          },
+          "measureTime": "1795959808"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:43:28.608406804Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:43:28.889837502Z"
+    },
+    {
+      "insertId": "29f76524-0e27-4f50-a03e-e05c22eab227@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795959860",
+          "eventId": "59a96240-ce4f-4481-ba2e-0010ad8f822a",
+          "scaleUp": {
+            "increasedMigs": [
+              {
+                "mig": {
+                  "name": "nap-zit20yod-temporary-mig-1bnkyhky-async-2",
+                  "nodepool": "nap-zit20yod",
+                  "zone": "us-central1-c"
+                },
+                "requestedNodes": 1
+              }
+            ],
+            "triggeringPodsTotalCount": 1,
+            "triggeringPods": [
+              {
+                "namespace": "podserve",
+                "controller": {
+                  "apiVersion": "apps/v1",
+                  "name": "qwen3-8b-598cd857fb",
+                  "kind": "ReplicaSet"
+                },
+                "name": "qwen3-8b-598cd857fb-5ws2p"
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:20.380128979Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:21.119815968Z"
+    },
+    {
+      "insertId": "a0a43a55-89c2-49ca-a30a-0b64e223c9fe@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795959860",
+          "eventId": "b006cd2b-4172-4730-ab2c-ecb711b51eed",
+          "nodePoolCreated": {
+            "nodePools": [
+              {
+                "migs": [
+                  {
+                    "nodepool": "nap-zit20yod",
+                    "name": "nap-zit20yod-temporary-mig-1bnkyhky-async-2",
+                    "zone": "us-central1-c"
+                  },
+                  {
+                    "zone": "us-central1-a",
+                    "name": "nap-zit20yod-temporary-mig-1bnkyhky-async-0",
+                    "nodepool": "nap-zit20yod"
+                  },
+                  {
+                    "name": "nap-zit20yod-temporary-mig-1bnkyhky-async-1",
+                    "zone": "us-central1-b",
+                    "nodepool": "nap-zit20yod"
+                  }
+                ],
+                "name": "nap-zit20yod"
+              }
+            ],
+            "triggeringScaleUpId": "59a96240-ce4f-4481-ba2e-0010ad8f822a"
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:20.409398908Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:21.121139403Z"
+    },
+    {
+      "insertId": "3a1c4093-c3a8-47ba-b4c6-796533a4d9bf@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "results": [
+            {
+              "eventId": "59a96240-ce4f-4481-ba2e-0010ad8f822a"
+            }
+          ],
+          "measureTime": "1795959856"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:20.465768216Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:21.216420312Z"
+    },
+    {
+      "insertId": "b0690feb-c29d-40c7-aa2d-11d9d611e990@a1",
+      "jsonPayload": {
+        "decision": {
+          "scaleUp": {
+            "triggeringPods": [
+              {
+                "controller": {
+                  "name": "qwen3-8b-598cd857fb",
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet"
+                },
+                "namespace": "podserve",
+                "name": "qwen3-8b-598cd857fb-5ws2p"
+              }
+            ],
+            "triggeringPodsTotalCount": 1,
+            "increasedMigs": [
+              {
+                "requestedNodes": 1,
+                "mig": {
+                  "name": "gk3-podserve-nap-zit20yod-5ef6f5fe-grp",
+                  "nodepool": "nap-zit20yod",
+                  "zone": "us-central1-c"
+                }
+              }
+            ]
+          },
+          "eventId": "1d65fa60-1a17-45d6-b61f-170ebadaca30",
+          "decideTime": "1795959885"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:45.607190115Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:46.507531698Z"
+    },
+    {
+      "insertId": "239aaeef-44ef-4e07-ab37-2e5510c2788a@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795959885",
+          "eventId": "639178ca-89a6-4d06-bc16-a3407bccb8ad",
+          "nodePoolCreated": {
+            "nodePools": [
+              {
+                "name": "nap-zit20yod",
+                "migs": [
+                  {
+                    "zone": "us-central1-c",
+                    "nodepool": "nap-zit20yod",
+                    "name": "gk3-podserve-nap-zit20yod-5ef6f5fe-grp"
+                  },
+                  {
+                    "name": "gk3-podserve-nap-zit20yod-740d4868-grp",
+                    "nodepool": "nap-zit20yod",
+                    "zone": "us-central1-a"
+                  },
+                  {
+                    "name": "gk3-podserve-nap-zit20yod-7ce89044-grp",
+                    "zone": "us-central1-b",
+                    "nodepool": "nap-zit20yod"
+                  }
+                ]
+              }
+            ],
+            "triggeringScaleUpId": "1d65fa60-1a17-45d6-b61f-170ebadaca30"
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:45.632205241Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:45.792477250Z"
+    },
+    {
+      "insertId": "1852c904-90bd-47fa-b342-ea344cfc9626@a1",
+      "jsonPayload": {
+        "decision": {
+          "eventId": "cf52fb1f-541b-4bea-9c48-160e708fcbad",
+          "scaleUp": {
+            "increasedMigs": [
+              {
+                "requestedNodes": 1,
+                "mig": {
+                  "zone": "us-central1-a",
+                  "nodepool": "nap-zit20yod",
+                  "name": "gk3-podserve-nap-zit20yod-740d4868-grp"
+                }
+              }
+            ],
+            "triggeringPodsTotalCount": 1,
+            "triggeringPods": [
+              {
+                "controller": {
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet",
+                  "name": "qwen3-8b-598cd857fb"
+                },
+                "name": "qwen3-8b-598cd857fb-5ws2p",
+                "namespace": "podserve"
+              }
+            ]
+          },
+          "decideTime": "1795959896"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:56.215559327Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:56.533751736Z"
+    },
+    {
+      "insertId": "748e3656-955c-42da-84b1-c1b883e22548@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesCount": 3,
+          "measureTime": "1795959889",
+          "autoscaledNodesTarget": 4
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:56.251129140Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:56.925216656Z"
+    },
+    {
+      "insertId": "869c2cec-b808-4780-b598-92e7abc6beaf@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "results": [
+            {
+              "errorMsg": {
+                "messageId": "scale.up.error.out.of.resources",
+                "parameters": [
+                  "https://www.googleapis.com/compute/v1/projects/my-gcp-project/zones/us-central1-c/instanceGroups/gk3-podserve-nap-zit20yod-5ef6f5fe-grp"
+                ]
+              },
+              "eventId": "1d65fa60-1a17-45d6-b61f-170ebadaca30"
+            }
+          ],
+          "measureTime": "1795959889"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:44:56.255893660Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:44:56.925216656Z"
+    },
+    {
+      "insertId": "84675c49-291b-4488-9b1c-ae3325614844@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "noScaleDown": {
+            "nodes": [
+              {
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "kube-dns-666f5756f9-j78zq"
+                  ]
+                },
+                "node": {
+                  "cpuRatio": 13,
+                  "memRatio": 6,
+                  "mig": {
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f"
+                  },
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw"
+                }
+              }
+            ],
+            "nodesTotalCount": 1
+          },
+          "measureTime": "1795959902"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:02.650716785Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:02.845031111Z"
+    },
+    {
+      "insertId": "51a6b9d4-9e13-4caf-8231-5731f30128d1@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795959911",
+          "scaleUp": {
+            "triggeringPodsTotalCount": 1,
+            "increasedMigs": [
+              {
+                "requestedNodes": 1,
+                "mig": {
+                  "nodepool": "nap-zit20yod",
+                  "name": "gk3-podserve-nap-zit20yod-7ce89044-grp",
+                  "zone": "us-central1-b"
+                }
+              }
+            ],
+            "triggeringPods": [
+              {
+                "namespace": "podserve",
+                "controller": {
+                  "name": "qwen3-8b-598cd857fb",
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1"
+                },
+                "name": "qwen3-8b-598cd857fb-5ws2p"
+              }
+            ]
+          },
+          "eventId": "a23ba28f-757d-43e7-b625-cb7b301e2d7c"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:11.282116669Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:12.062319618Z"
+    },
+    {
+      "insertId": "edee80de-8b6d-4cb1-8353-ed6c798845b2@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "measureTime": "1795959907",
+          "results": [
+            {
+              "errorMsg": {
+                "messageId": "scale.up.error.out.of.resources",
+                "parameters": [
+                  "https://www.googleapis.com/compute/v1/projects/my-gcp-project/zones/us-central1-a/instanceGroups/gk3-podserve-nap-zit20yod-740d4868-grp"
+                ]
+              },
+              "eventId": "cf52fb1f-541b-4bea-9c48-160e708fcbad"
+            }
+          ]
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:11.313546536Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:11.979812507Z"
+    },
+    {
+      "insertId": "33156e73-2552-48d5-b28b-a2c8a930f220@a1",
+      "jsonPayload": {
+        "decision": {
+          "eventId": "44b31147-1666-41b7-a7a4-0f75bb6121eb",
+          "decideTime": "1795959917",
+          "scaleDown": {
+            "nodesToBeRemoved": [
+              {
+                "evictedPods": [
+                  {
+                    "controller": {
+                      "apiVersion": "apps/v1",
+                      "kind": "ReplicaSet",
+                      "name": "konnectivity-agent-7f585cfbf5"
+                    },
+                    "namespace": "kube-system",
+                    "name": "konnectivity-agent-7f585cfbf5-44nkl"
+                  },
+                  {
+                    "controller": {
+                      "name": "konnectivity-agent-7f585cfbf5",
+                      "apiVersion": "apps/v1",
+                      "kind": "ReplicaSet"
+                    },
+                    "namespace": "kube-system",
+                    "name": "konnectivity-agent-7f585cfbf5-k7p7x"
+                  }
+                ],
+                "node": {
+                  "memRatio": 1,
+                  "mig": {
+                    "zone": "us-central1-a",
+                    "nodepool": "nap-11hbqw9r",
+                    "name": "gk3-podserve-nap-11hbqw9r-0b80dcfa-grp"
+                  },
+                  "name": "gk3-podserve-nap-11hbqw9r-0b80dcfa-x69j"
+                },
+                "evictedPodsTotalCount": 2
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:17.946575701Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:18.184108859Z"
+    },
+    {
+      "insertId": "c628c711-5cd7-4010-ae9d-e804da5e20f7@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959925",
+          "noScaleUp": {
+            "skippedMigs": [
+              {
+                "reason": {
+                  "parameters": [
+                    "in backoff after failed scale-up"
+                  ],
+                  "messageId": "no.scale.up.mig.skipped"
+                },
+                "mig": {
+                  "nodepool": "nap-zit20yod",
+                  "name": "gk3-podserve-nap-zit20yod-5ef6f5fe-grp",
+                  "zone": "us-central1-c"
+                }
+              },
+              {
+                "mig": {
+                  "zone": "us-central1-a",
+                  "nodepool": "nap-zit20yod",
+                  "name": "gk3-podserve-nap-zit20yod-740d4868-grp"
+                },
+                "reason": {
+                  "parameters": [
+                    "in backoff after failed scale-up"
+                  ],
+                  "messageId": "no.scale.up.mig.skipped"
+                }
+              },
+              {
+                "reason": {
+                  "parameters": [
+                    "in backoff after failed scale-up"
+                  ],
+                  "messageId": "no.scale.up.mig.skipped"
+                },
+                "mig": {
+                  "zone": "us-central1-b",
+                  "nodepool": "nap-zit20yod",
+                  "name": "gk3-podserve-nap-zit20yod-7ce89044-grp"
+                }
+              }
+            ],
+            "unhandledPodGroupsTotalCount": 1,
+            "unhandledPodGroups": [
+              {
+                "podGroup": {
+                  "totalPodCount": 1,
+                  "samplePod": {
+                    "name": "qwen3-8b-598cd857fb-5ws2p",
+                    "controller": {
+                      "name": "qwen3-8b-598cd857fb",
+                      "kind": "ReplicaSet",
+                      "apiVersion": "apps/v1"
+                    },
+                    "namespace": "podserve"
+                  }
+                },
+                "napFailureReasons": [
+                  {
+                    "parameters": [
+                      "us-central1-a",
+                      "node(s) didn't match Pod's node affinity/selector"
+                    ],
+                    "messageId": "no.scale.up.nap.pod.zonal.failing.predicates"
+                  },
+                  {
+                    "messageId": "no.scale.up.nap.pod.zonal.failing.predicates",
+                    "parameters": [
+                      "us-central1-b",
+                      "node(s) didn't match Pod's node affinity/selector"
+                    ]
+                  },
+                  {
+                    "messageId": "no.scale.up.nap.pod.zonal.failing.predicates",
+                    "parameters": [
+                      "us-central1-c",
+                      "node(s) didn't match Pod's node affinity/selector"
+                    ]
+                  }
+                ],
+                "rejectedMigs": [
+                  {
+                    "mig": {
+                      "nodepool": "nap-11hbqw9r",
+                      "name": "gk3-podserve-nap-11hbqw9r-b89b66f7-grp",
+                      "zone": "us-central1-c"
+                    },
+                    "reason": {
+                      "messageId": "no.scale.up.mig.failing.predicate",
+                      "parameters": [
+                        "NodeAffinity",
+                        "node(s) didn't match Pod's node affinity/selector"
+                      ]
+                    }
+                  },
+                  {
+                    "reason": {
+                      "parameters": [
+                        "NodeAffinity",
+                        "node(s) didn't match Pod's node affinity/selector"
+                      ],
+                      "messageId": "no.scale.up.mig.failing.predicate"
+                    },
+                    "mig": {
+                      "nodepool": "nap-11hbqw9r",
+                      "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                      "zone": "us-central1-f"
+                    }
+                  },
+                  {
+                    "reason": {
+                      "messageId": "no.scale.up.mig.failing.predicate",
+                      "parameters": [
+                        "NodeAffinity",
+                        "node(s) didn't match Pod's node affinity/selector"
+                      ]
+                    },
+                    "mig": {
+                      "name": "gk3-podserve-nap-11hbqw9r-aa2da674-grp",
+                      "nodepool": "nap-11hbqw9r",
+                      "zone": "us-central1-b"
+                    }
+                  },
+                  {
+                    "mig": {
+                      "zone": "us-central1-a",
+                      "nodepool": "nap-11hbqw9r",
+                      "name": "gk3-podserve-nap-11hbqw9r-0b80dcfa-grp"
+                    },
+                    "reason": {
+                      "parameters": [
+                        "NodeAffinity",
+                        "node(s) didn't match Pod's node affinity/selector"
+                      ],
+                      "messageId": "no.scale.up.mig.failing.predicate"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:25.218585295Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:25.647718423Z"
+    },
+    {
+      "insertId": "c4282cf9-ef07-4b8f-bd8f-e37ab6e3b260@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesTarget": 3,
+          "measureTime": "1795959923",
+          "autoscaledNodesCount": 3
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:25.255118358Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:25.970449363Z"
+    },
+    {
+      "insertId": "e7e4ce7b-5e55-4daf-aa0f-e41daaf03958@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "measureTime": "1795959923",
+          "results": [
+            {
+              "errorMsg": {
+                "parameters": [
+                  "https://www.googleapis.com/compute/v1/projects/my-gcp-project/zones/us-central1-b/instanceGroups/gk3-podserve-nap-zit20yod-7ce89044-grp"
+                ],
+                "messageId": "scale.up.error.out.of.resources"
+              },
+              "eventId": "a23ba28f-757d-43e7-b625-cb7b301e2d7c"
+            }
+          ]
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:25.260298402Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:25.841951133Z"
+    },
+    {
+      "insertId": "08db6dfc-f009-49a7-a718-4b6139607d5c@a1",
+      "jsonPayload": {
+        "decision": {
+          "scaleDown": {
+            "nodesToBeRemoved": [
+              {
+                "node": {
+                  "mig": {
+                    "zone": "us-central1-b",
+                    "nodepool": "nap-11hbqw9r",
+                    "name": "gk3-podserve-nap-11hbqw9r-aa2da674-grp"
+                  },
+                  "name": "gk3-podserve-nap-11hbqw9r-aa2da674-8jrb"
+                }
+              }
+            ]
+          },
+          "decideTime": "1795959942",
+          "eventId": "201ee988-b921-471f-963f-6f4a2cfb2f37"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:42.348589092Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:42.654085478Z"
+    },
+    {
+      "insertId": "dd52c150-cefe-4ab1-844f-c4aa1368f13f@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959948",
+          "noScaleUp": {
+            "unhandledPodGroupsTotalCount": 1,
+            "unhandledPodGroups": [
+              {
+                "napFailureReasons": [
+                  {
+                    "messageId": "no.scale.up.nap.pod.zonal.resources.exceeded",
+                    "parameters": [
+                      "us-central1-c"
+                    ]
+                  }
+                ],
+                "podGroup": {
+                  "samplePod": {
+                    "name": "qwen3-8b-598cd857fb-5ws2p",
+                    "namespace": "podserve",
+                    "controller": {
+                      "name": "qwen3-8b-598cd857fb",
+                      "kind": "ReplicaSet",
+                      "apiVersion": "apps/v1"
+                    }
+                  },
+                  "totalPodCount": 1
+                }
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:48.724850954Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:48.805086645Z"
+    },
+    {
+      "insertId": "f77ec9bc-f39f-4f97-afb6-11f9e989524c@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesTarget": 2,
+          "autoscaledNodesCount": 3,
+          "measureTime": "1795959948"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:45:48.757286677Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:45:49.146374622Z"
+    },
+    {
+      "insertId": "2ad6fcd6-dc9d-4c75-a85c-3026cdc7596f@a1",
+      "jsonPayload": {
+        "decision": {
+          "nodePoolDeleted": {
+            "nodePoolNames": [
+              "nap-zit20yod"
+            ]
+          },
+          "eventId": "23d39bca-299a-4023-90cd-21bdee881cca",
+          "decideTime": "1795959960"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:00.106144672Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:00.460022373Z"
+    },
+    {
+      "insertId": "5a11478e-c1a3-4626-8971-1747e151ceaf@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesTarget": 1,
+          "measureTime": "1795959959",
+          "autoscaledNodesCount": 3
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:00.109731384Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:01.138041952Z"
+    },
+    {
+      "insertId": "8fdf4968-e5e7-4f81-b7af-0d33744ea3ea@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "noScaleUp": {
+            "unhandledPodGroups": [
+              {
+                "napFailureReasons": [
+                  {
+                    "messageId": "no.scale.up.nap.pod.zonal.resources.exceeded",
+                    "parameters": [
+                      "us-central1-b"
+                    ]
+                  }
+                ],
+                "podGroup": {
+                  "totalPodCount": 1,
+                  "samplePod": {
+                    "namespace": "podserve",
+                    "name": "qwen3-8b-598cd857fb-5ws2p",
+                    "controller": {
+                      "name": "qwen3-8b-598cd857fb",
+                      "kind": "ReplicaSet",
+                      "apiVersion": "apps/v1"
+                    }
+                  }
+                }
+              }
+            ],
+            "unhandledPodGroupsTotalCount": 1
+          },
+          "measureTime": "1795959971"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:11.293581755Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:11.433759045Z"
+    },
+    {
+      "insertId": "17e4f6c7-7d87-4792-95c6-1b44375518da@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795959994",
+          "noScaleDown": {
+            "nodesTotalCount": 1,
+            "nodes": [
+              {
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "event-exporter-gke-5b789c76cc-d6cjv"
+                  ]
+                },
+                "node": {
+                  "mig": {
+                    "zone": "us-central1-f",
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r"
+                  },
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "cpuRatio": 13,
+                  "memRatio": 6
+                }
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:34.274091867Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:34.894459982Z"
+    },
+    {
+      "insertId": "3efb1506-b360-4361-a0aa-0cf6af4b4595@a1",
+      "jsonPayload": {
+        "status": {
+          "measureTime": "1795959999",
+          "autoscaledNodesCount": 2,
+          "autoscaledNodesTarget": 1
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:39.818669493Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:40.338071026Z"
+    },
+    {
+      "insertId": "4b849b2a-bfff-4f89-b8da-d507e07592f2@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "results": [
+            {
+              "eventId": "201ee988-b921-471f-963f-6f4a2cfb2f37"
+            }
+          ],
+          "measureTime": "1795959999"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:39.847563664Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:40.100544457Z"
+    },
+    {
+      "insertId": "4c17b56c-7919-4282-ad56-642d1bb6b5af@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795960011",
+          "noScaleUp": {
+            "unhandledPodGroupsTotalCount": 1,
+            "unhandledPodGroups": [
+              {
+                "podGroup": {
+                  "samplePod": {
+                    "namespace": "podserve",
+                    "name": "qwen3-8b-598cd857fb-5ws2p",
+                    "controller": {
+                      "apiVersion": "apps/v1",
+                      "name": "qwen3-8b-598cd857fb",
+                      "kind": "ReplicaSet"
+                    }
+                  },
+                  "totalPodCount": 1
+                },
+                "napFailureReasons": [
+                  {
+                    "parameters": [
+                      "us-central1-a"
+                    ],
+                    "messageId": "no.scale.up.nap.pod.zonal.resources.exceeded"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:51.004392078Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:51.986502960Z"
+    },
+    {
+      "insertId": "ffb0faac-774d-4a1c-aefe-713d4bd96f32@a1",
+      "jsonPayload": {
+        "status": {
+          "measureTime": "1795960010",
+          "autoscaledNodesTarget": 1,
+          "autoscaledNodesCount": 1
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:51.034649616Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:51.360334854Z"
+    },
+    {
+      "insertId": "b77e17c1-315b-4b85-833b-d1da4bc75f48@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "measureTime": "1795960010",
+          "results": [
+            {
+              "eventId": "44b31147-1666-41b7-a7a4-0f75bb6121eb"
+            }
+          ]
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:46:51.040920234Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:46:51.777475643Z"
+    },
+    {
+      "insertId": "0644453b-1b09-4c4f-9cdf-68a0f7de0ff5@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "noScaleDown": {
+            "nodesTotalCount": 1,
+            "nodes": [
+              {
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "egress-nat-controller-869dfbc6bd-2tdtf"
+                  ]
+                },
+                "node": {
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "memRatio": 6,
+                  "cpuRatio": 13,
+                  "mig": {
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f"
+                  }
+                }
+              }
+            ]
+          },
+          "measureTime": "1795960039"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:47:19.299957933Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:47:19.806853757Z"
+    },
+    {
+      "insertId": "20a14f33-8dfe-40d2-b613-e022c23b65e4@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795960061",
+          "noScaleDown": {
+            "nodes": [
+              {
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "kube-dns-666f5756f9-56b8t"
+                  ]
+                },
+                "node": {
+                  "cpuRatio": 13,
+                  "memRatio": 6,
+                  "mig": {
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "nodepool": "nap-11hbqw9r",
+                    "zone": "us-central1-f"
+                  },
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw"
+                }
+              }
+            ],
+            "nodesTotalCount": 1
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:47:41.256146418Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:47:41.773133474Z"
+    },
+    {
+      "insertId": "6f673bf7-5b0a-4d31-884c-8e3f33410a26@a1",
+      "jsonPayload": {
+        "noDecisionStatus": {
+          "measureTime": "1795960104",
+          "noScaleDown": {
+            "nodes": [
+              {
+                "node": {
+                  "memRatio": 4,
+                  "mig": {
+                    "nodepool": "nap-11hbqw9r",
+                    "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-grp",
+                    "zone": "us-central1-f"
+                  },
+                  "name": "gk3-podserve-nap-11hbqw9r-bee0e4e4-7cgw",
+                  "cpuRatio": 9
+                },
+                "reason": {
+                  "messageId": "no.scale.down.node.pod.kube.system.unmovable",
+                  "parameters": [
+                    "antrea-controller-horizontal-autoscaler-55696dfcfd-bqktm"
+                  ]
+                }
+              }
+            ],
+            "nodesTotalCount": 1
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:48:24.585299593Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:48:25.050045323Z"
+    },
+    {
+      "insertId": "46bb225d-11a0-4db3-b3c1-891746c5b550@a1",
+      "jsonPayload": {
+        "status": {
+          "measureTime": "1795960191",
+          "autoscaledNodesCount": 1,
+          "autoscaledNodesTarget": 1
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:49:52.153504962Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:49:52.865092254Z"
+    },
+    {
+      "insertId": "fc03351e-dd80-428f-a77b-6d9c47371ff4@a1",
+      "jsonPayload": {
+        "decision": {
+          "eventId": "f3c75ddf-0728-4a67-bb46-e12ea22c03a8",
+          "scaleUp": {
+            "increasedMigs": [
+              {
+                "mig": {
+                  "nodepool": "nap-1vtbl02l",
+                  "zone": "us-central1-c",
+                  "name": "nap-1vtbl02l-temporary-mig-vq6e1clk-async-2"
+                },
+                "requestedNodes": 1
+              }
+            ],
+            "triggeringPods": [
+              {
+                "name": "qwen3-8b-598cd857fb-5ws2p",
+                "controller": {
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1",
+                  "name": "qwen3-8b-598cd857fb"
+                },
+                "namespace": "podserve"
+              }
+            ],
+            "triggeringPodsTotalCount": 1
+          },
+          "decideTime": "1795960198"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:49:58.368626346Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:49:58.901350337Z"
+    },
+    {
+      "insertId": "4df14153-ac59-402b-aee9-954493b8bb00@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795960198",
+          "eventId": "89c39ed8-a9a3-4118-9a52-a82da5a8d994",
+          "nodePoolCreated": {
+            "triggeringScaleUpId": "f3c75ddf-0728-4a67-bb46-e12ea22c03a8",
+            "nodePools": [
+              {
+                "migs": [
+                  {
+                    "name": "nap-1vtbl02l-temporary-mig-vq6e1clk-async-2",
+                    "nodepool": "nap-1vtbl02l",
+                    "zone": "us-central1-c"
+                  },
+                  {
+                    "name": "nap-1vtbl02l-temporary-mig-vq6e1clk-async-0",
+                    "nodepool": "nap-1vtbl02l",
+                    "zone": "us-central1-a"
+                  },
+                  {
+                    "nodepool": "nap-1vtbl02l",
+                    "zone": "us-central1-b",
+                    "name": "nap-1vtbl02l-temporary-mig-vq6e1clk-async-1"
+                  }
+                ],
+                "name": "nap-1vtbl02l"
+              }
+            ]
+          }
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:49:58.378970309Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:49:58.757785113Z"
+    },
+    {
+      "insertId": "73deb73d-a0e0-4ff7-b711-436f1b11395e@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "results": [
+            {
+              "eventId": "f3c75ddf-0728-4a67-bb46-e12ea22c03a8"
+            }
+          ],
+          "measureTime": "1795960197"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:49:58.401325329Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:49:59.200989632Z"
+    },
+    {
+      "insertId": "cb9db6b6-897d-4c08-b8d8-e5310ac2a546@a1",
+      "jsonPayload": {
+        "decision": {
+          "scaleUp": {
+            "increasedMigs": [
+              {
+                "requestedNodes": 1,
+                "mig": {
+                  "name": "gk3-podserve-nap-1vtbl02l-12c9ffca-grp",
+                  "nodepool": "nap-1vtbl02l",
+                  "zone": "us-central1-c"
+                }
+              }
+            ],
+            "triggeringPodsTotalCount": 1,
+            "triggeringPods": [
+              {
+                "namespace": "podserve",
+                "name": "qwen3-8b-598cd857fb-5ws2p",
+                "controller": {
+                  "name": "qwen3-8b-598cd857fb",
+                  "apiVersion": "apps/v1",
+                  "kind": "ReplicaSet"
+                }
+              }
+            ]
+          },
+          "eventId": "4c72802b-3c06-46e1-9595-ef4a9e361d2f",
+          "decideTime": "1795960219"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:50:19.950639188Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:50:20.602313148Z"
+    },
+    {
+      "insertId": "7a447d49-79b9-4e78-aace-770b402fb340@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795960219",
+          "nodePoolCreated": {
+            "triggeringScaleUpId": "4c72802b-3c06-46e1-9595-ef4a9e361d2f",
+            "nodePools": [
+              {
+                "name": "nap-1vtbl02l",
+                "migs": [
+                  {
+                    "name": "gk3-podserve-nap-1vtbl02l-12c9ffca-grp",
+                    "nodepool": "nap-1vtbl02l",
+                    "zone": "us-central1-c"
+                  },
+                  {
+                    "name": "gk3-podserve-nap-1vtbl02l-9f18e891-grp",
+                    "nodepool": "nap-1vtbl02l",
+                    "zone": "us-central1-a"
+                  },
+                  {
+                    "zone": "us-central1-b",
+                    "nodepool": "nap-1vtbl02l",
+                    "name": "gk3-podserve-nap-1vtbl02l-675e836d-grp"
+                  }
+                ]
+              }
+            ]
+          },
+          "eventId": "ce80145f-ed11-4a41-91e2-64599a997f48"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:50:19.959059929Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:50:20.544603021Z"
+    },
+    {
+      "insertId": "7ee783a0-6aae-4ff7-b86a-eb65cfdd86fc@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "measureTime": "1795960219",
+          "results": [
+            {
+              "eventId": "4c72802b-3c06-46e1-9595-ef4a9e361d2f"
+            }
+          ]
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "project_id": "my-gcp-project",
+          "location": "us-central1"
+        }
+      },
+      "timestamp": "2026-11-29T13:50:20.009733311Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:50:20.389099490Z"
+    },
+    {
+      "insertId": "f32888c8-4917-40f2-96db-ebf48ab65cfc@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesTarget": 2,
+          "autoscaledNodesCount": 1,
+          "measureTime": "1795960225"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "project_id": "my-gcp-project",
+          "location": "us-central1",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:50:25.754565125Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:50:25.895997503Z"
+    },
+    {
+      "insertId": "96a9d56f-5f62-4c04-8b7b-f5737277f859@a1",
+      "jsonPayload": {
+        "decision": {
+          "decideTime": "1795960234",
+          "scaleUp": {
+            "triggeringPodsTotalCount": 1,
+            "triggeringPods": [
+              {
+                "name": "qwen3-8b-598cd857fb-5ws2p",
+                "namespace": "podserve",
+                "controller": {
+                  "name": "qwen3-8b-598cd857fb",
+                  "kind": "ReplicaSet",
+                  "apiVersion": "apps/v1"
+                }
+              }
+            ],
+            "increasedMigs": [
+              {
+                "requestedNodes": 1,
+                "mig": {
+                  "name": "gk3-podserve-nap-1vtbl02l-9f18e891-grp",
+                  "nodepool": "nap-1vtbl02l",
+                  "zone": "us-central1-a"
+                }
+              }
+            ]
+          },
+          "eventId": "df01a05d-7e99-4c72-ab1e-8a9c9f76d791"
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:50:34.659724710Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:50:34.899783177Z"
+    },
+    {
+      "insertId": "18f652f6-8755-4bb0-ae3a-26b9f4caf1ba@a1",
+      "jsonPayload": {
+        "status": {
+          "autoscaledNodesCount": 2,
+          "measureTime": "1795960326",
+          "autoscaledNodesTarget": 2
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "cluster_name": "podserve",
+          "location": "us-central1",
+          "project_id": "my-gcp-project"
+        }
+      },
+      "timestamp": "2026-11-29T13:52:06.844301391Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:52:07.718470720Z"
+    },
+    {
+      "insertId": "e41faef4-e885-4cac-a40e-848d8128c959@a1",
+      "jsonPayload": {
+        "resultInfo": {
+          "measureTime": "1795960326",
+          "results": [
+            {
+              "eventId": "df01a05d-7e99-4c72-ab1e-8a9c9f76d791"
+            }
+          ]
+        }
+      },
+      "resource": {
+        "type": "k8s_cluster",
+        "labels": {
+          "location": "us-central1",
+          "project_id": "my-gcp-project",
+          "cluster_name": "podserve"
+        }
+      },
+      "timestamp": "2026-11-29T13:52:06.890595587Z",
+      "logName": "projects/my-gcp-project/logs/container.googleapis.com%2Fcluster-autoscaler-visibility",
+      "receiveTimestamp": "2026-11-29T13:52:07.525219062Z"
+    }
+  ]
+}

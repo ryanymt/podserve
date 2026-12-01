@@ -12,6 +12,10 @@ It fixes the names, layouts and interfaces that tie together Terraform
 | Settings ConfigMap | `podserve/podserve-platform` |
 | Fetch identity (KSA) | `podserve/podserve-fetch` |
 | Serving identity (KSA) | `podserve/podserve-model` |
+| Operator identity (KSA, v0.2) | `podserve/podserve-operator` |
+| Endpoint pickers' identity (KSA, v0.2) | `podserve/podserve-epp` |
+| Body-based router's identity (KSA, v0.2) | `podserve/podserve-router` |
+| Gateway (v0.2) | `podserve/podserve-gateway`, class `gke-l7-rilb`, HTTP on 80 |
 | Server-side apply field manager | `podserve` |
 | Serving port | `8000` (vLLM's OpenAI server) |
 | GCS completion marker | `_PODSERVE_COMPLETE` |
@@ -27,7 +31,8 @@ is fixed per project, so a re-apply keeps the bucket. For `my-project` it is
 
 ## The `podserve-platform` ConfigMap
 
-Written by `podserve init`. Every key is required.
+Written by `podserve init`. Every key is required, except `operatorImage` when reading (a v0.1
+ConfigMap has none).
 
 | Key | Example | Source |
 |---|---|---|
@@ -37,6 +42,7 @@ Written by `podserve init`. Every key is required.
 | `vllmImage` | `us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:befccf0e…` | Terraform output `dockerhub_mirror` + the digest pinned in `pkg/platform` |
 | `fetchImage` | `us-central1-docker.pkg.dev/my-project/podserve/fetch@sha256:…` | built by `podserve init` (D-023), or `--fetch-image` |
 | `hfTokenSecret` | `projects/my-project/secrets/podserve-hf-token` | Terraform output `hf_token_secret` (no version) |
+| `operatorImage` | `us-central1-docker.pkg.dev/my-project/podserve/operator@sha256:…` | built by `podserve init` (v0.2, D10), or `--operator-image` |
 
 The pinned vLLM image is `vllm/vllm-openai:v0.32.0` = `sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34`
 (the multi-arch index digest). It needs NVIDIA driver 580 or later (CUDA 13.0, compatibility mode off).
@@ -58,6 +64,8 @@ workloads:
 | `…/subject/ns/podserve/sa/podserve-fetch` | `roles/storage.objectAdmin`, `roles/storage.legacyBucketReader` | model bucket |
 | `…/subject/ns/podserve/sa/podserve-fetch` | `roles/secretmanager.secretAccessor` | the HF-token secret |
 | `…/subject/ns/podserve/sa/podserve-model` | `roles/storage.objectViewer`, `roles/storage.legacyBucketReader` | model bucket |
+| `…/subject/ns/podserve/sa/podserve-operator` | `roles/secretmanager.secretAccessor` | the HF-token secret (v0.2, D9) |
+| `…/subject/ns/podserve/sa/podserve-operator` | `roles/logging.viewer` | the project: the autoscaler's visibility log (v0.2, D16) |
 
 `roles/storage.legacyBucketReader` is required. Run:ai Model Streamer's GCS client calls
 `get_bucket()` before listing files, and that needs `storage.buckets.get`, which no object role includes.
@@ -113,6 +121,157 @@ creates that takes labels, through the google provider's `default_labels`:
   their SKUs.
 - **GKE cost allocation** is on (`cost_management_config`), so billing can break the cluster's cost
   down by namespace and by Kubernetes label (`podserve.dev/model`).
+
+## The gateway (v0.2, D11, D19)
+
+Checked live in P03 T9 (`testdata/gateway/` holds the manifests that ran). `pkg/render`'s
+`Gateway…` functions render these objects (T12); `init` applies the install-wide ones, and the
+operator the per-model ones.
+
+**Images** (llm-d v1.0.0, pinned by digest in `pkg/platform`, pulled through Cloud NAT):
+
+| Constant | Image |
+|---|---|
+| `EPPImage` | `ghcr.io/llm-d/llm-d-router-endpoint-picker@sha256:024188e998f516879f68532016ca24fabca00afbdcc2af9a61b17634e197df2c` |
+| `RouterImage` | `ghcr.io/llm-d/llm-d-inference-payload-processor@sha256:96e88e235f5388020c934f52e8385cce3f085fb0903a7ae8ce8c94b748273a88` |
+
+**Install-wide objects** (applied by `podserve init`), all in `podserve`:
+
+| Object | Name | Contents |
+|---|---|---|
+| Gateway | `podserve-gateway` | `gatewayClassName: gke-l7-rilb`; one listener `http`, `HTTP`, port 80 |
+| HTTPRoute (the catch-all) | `podserve-catch-all` | parent `podserve-gateway`; one rule, `PathPrefix /`, to Service `podserve-responder` port 8081 (D19) |
+| ConfigMap | `podserve-router` | key `config.yaml`: the payload processor's config (below) |
+| ServiceAccount, Role, RoleBinding | `podserve-router` | the router reads ConfigMaps in `podserve`: get, list, watch |
+| Deployment | `podserve-router` | the router (below) |
+| Service | `podserve-router` | port 9004 (`appProtocol: HTTP2`) to the pods' 9004 |
+| GCPRoutingExtension | `podserve-router` | target the Gateway; one extension: `authority: myext.com` (the upstream chart's, as T9 ran it), `timeout: 1s`, events `RequestHeaders`, `RequestBody`, `RequestTrailers`, `requestBodySendMode: FullDuplexStreamed`, backend Service `podserve-router` port 9004 |
+| HealthCheckPolicy | `podserve-router` | target Service `podserve-router`; gRPC on fixed port 9005; logging on |
+| ConfigMap | `podserve-epp` | key `plugins.yaml`: the endpoint pickers' shared config (below) |
+| ServiceAccount, Role, RoleBinding | `podserve-epp` | the pickers' shared identity: pods get/list/watch; `inferencepools` (`inference.networking.k8s.io`) get/list/watch; `inferenceobjectives`, `inferencemodelrewrites` (`llm-d.ai`) get/list/watch |
+
+**The router** runs **two replicas** (owner, T9 checkpoint):
+- **Rollout:** `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1`, and `minReadySeconds:
+  180`. It fails closed, and T9's single pod, once replaced, failed every request for minutes.
+- **The container `router`:** `RouterImage`, args `--config-file /config/config.yaml --v=2
+  --tracing=false`, env `NAMESPACE` from the pod's namespace, ports 9004 and 9005, requests 250m
+  CPU and 512Mi.
+- **The config,** in its ConfigMap:
+  ```yaml
+  apiVersion: llm-d.ai/v1alpha1
+  kind: PayloadProcessorConfig
+  plugins:
+  - type: body-field-to-header
+    parameters: {fieldName: model, headerName: X-Gateway-Model-Name}
+  - type: base-model-to-header
+  profiles:
+  - name: default
+    plugins:
+      request:
+      - pluginRef: body-field-to-header
+      - pluginRef: base-model-to-header
+  ```
+
+**The endpoint pickers' shared config** (`podserve-epp`, key `plugins.yaml`):
+```yaml
+apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: queue-scorer
+- type: kv-cache-utilization-scorer
+- type: prefix-cache-scorer
+- type: metrics-data-source
+  parameters: {scheme: http, path: /metrics, insecureSkipVerify: true}
+- type: core-metrics-extractor
+schedulingProfiles:
+- name: default
+  plugins:
+  - {pluginRef: queue-scorer, weight: 2}
+  - {pluginRef: kv-cache-utilization-scorer, weight: 2}
+  - {pluginRef: prefix-cache-scorer, weight: 3}
+```
+
+**Per-model objects** (created by the operator, owned by the ModelService `NAME`; `modelservice.md`):
+
+| Object | Name | Contents |
+|---|---|---|
+| InferencePool | `NAME` | `targetPorts: [{number: 8000}]`, `appProtocol: http`, selector `podserve.dev/model: NAME`, `endpointPickerRef: {name: NAME-epp, port: {number: 9002}, failureMode: FailOpen}` |
+| Deployment (picker) | `NAME-epp` | one replica, `Recreate`; pods labelled `podserve.dev/endpoint-picker-for: NAME`, never the model label (D11); service account `podserve-epp`; the container `epp` below |
+| Service (picker) | `NAME-epp` | selector `podserve.dev/endpoint-picker-for: NAME`; ports `grpc-ext-proc` 9002 and `http-metrics` 9090, no `appProtocol` (as T9 ran it) |
+| HealthCheckPolicy | `NAME` | target the InferencePool; HTTP `GET /health` on 8000, `timeoutSec: 2`, `checkIntervalSec: 2` |
+| GCPBackendPolicy | `NAME` | target the InferencePool; `timeoutSec: 300` (T9: without it streams stop at 31 s), logging on |
+| HTTPRoute | `NAME` | parent `podserve-gateway`; one rule matching header `X-Gateway-Model-Name` exactly equal to the served model name, `PathPrefix /`, to the InferencePool `NAME` |
+
+- **The picker's container `epp`:** `EPPImage`.
+- **Its args:** `--pool-name NAME --pool-namespace podserve --pool-group inference.networking.k8s.io
+  --zap-encoder json --config-file /config/plugins.yaml --grpc-health-port 9003 --v=2
+  --tracing=false --metrics-endpoint-auth=false`.
+- **Its env:** `NAMESPACE` and `POD_NAME` from the pod.
+- **Its ports:** 9002, 9003 and 9090.
+- **Its probes:** gRPC on 9003, liveness service `liveness`, readiness service `readiness`.
+- **Its resources:** requests 500m CPU and 1Gi; T9 measured about 130m and under 100Mi.
+- **Its volume:** the ConfigMap `podserve-epp` at `/config`.
+- **No InferenceObjective CRD** is installed; the picker runs without it (T9).
+
+**What GKE makes:** for the Gateway it creates and later removes, by itself:
+- a forwarding rule and the Gateway's internal address;
+- a target proxy and a URL map;
+- backend services and health checks, including `serve404` and `serve500`;
+- NEGs in each zone;
+- an `lb-route-extension` for the router and an `lb-traffic-extension` per pool;
+- one firewall rule from the health-check ranges and the proxy-only subnet to every instance in the
+  network.
+
+Their names start `gkegw1-` (NEGs: `k8s1-`). Terraform makes no firewall rule (T9).
+
+## The operator's install (v0.2, D10, D12, D19)
+
+Applied by `podserve init`, all in `podserve`:
+
+| Object | Name | Contents |
+|---|---|---|
+| ServiceAccount | `podserve-operator` | (Workload Identity: IAM above) |
+| Role, RoleBinding | `podserve-operator` | `operator.Rules` (`operator.md`) |
+| Deployment | `podserve-operator` | one replica, `Recreate`; the container `operator`: the ConfigMap's `operatorImage`, ports 8080 (`forward`) and 8081 (`respond`), liveness and readiness `GET /` on 8081, requests 250m CPU and 256Mi |
+| Service | `podserve-gateway-proxy` | port 8080 to the pod's 8080 (D12) |
+| Service | `podserve-responder` | port 8081 to the pod's 8081 (D19) |
+
+- **Its pod's labels:** `app.kubernetes.io/component: operator` and the managed-by label, and its
+  selector uses both.
+- **The image** is `<IMAGES_REPO>/operator`, built from the repository root:
+  ```
+  gcloud builds submit . --config images/operator/cloudbuild.yaml --substitutions _IMAGE=<IMAGES_REPO>/operator:<TAG>,_VERSION=<VERSION> …
+  ```
+  `.gcloudignore` keeps the upload to the Go module: `go.mod`, `go.sum`, `cmd/`, `pkg/`,
+  `internal/`, `catalog/`, `config/` and `images/operator/`.
+
+## Network (v0.2)
+
+- **The proxy-only subnet** `<NAME>-proxy-only` in the platform network: purpose
+  `REGIONAL_MANAGED_PROXY`, role `ACTIVE`, range `10.11.0.0/23`, which overlaps none of the
+  platform's ranges (nodes `10.10.0.0/20`, pods `10.32.0.0/14`, Services `10.36.0.0/20`).
+- **The APIs** Terraform enables gain `networkservices.googleapis.com` (the routing extension; found
+  missing in T9).
+
+## Teardown order (v0.2)
+
+1. `podserve delete` each model.
+2. Delete the namespace `podserve`. That takes the Gateway with it, and every Service GKE made
+   network endpoint groups (NEGs) for: the router's, the responder's, and each model's pool and
+   picker.
+3. **Wait until GKE has removed podserve's NEGs.** The check is that `gcloud compute
+   network-endpoint-groups list --filter 'name~^k8s1-.*-podserve-'` lists nothing. GKE deletes
+   them minutes after their Services, once no backend service of the load balancer uses them.
+   - **Not enough:** deleting only the Gateway and waiting for its forwarding rule. In P03 T19 the
+     router's and the responder's NEGs outlived the cluster, and `destroy` failed on the network
+     they still held.
+4. `terraform destroy`.
+
+The leftover check (`hack/leftovers.sh`) also lists, for the region:
+- forwarding rules, target HTTP proxies, URL maps, backend services and health checks;
+- network endpoint groups;
+- subnets in the platform network;
+- `lb-route-extensions` and `lb-traffic-extensions`.
 
 ## The fetch Job interface (T6 renders it, T7 implements it)
 

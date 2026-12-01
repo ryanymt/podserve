@@ -5,6 +5,7 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -187,4 +188,79 @@ func ownedBy(obj *unstructured.Unstructured, uid types.UID) bool {
 func deleteBackground() metav1.DeleteOptions {
 	p := metav1.DeletePropagationBackground
 	return metav1.DeleteOptions{PropagationPolicy: &p}
+}
+
+// FetchJobState reads the fetch Job named name once, without waiting or changing anything: whether
+// it exists, its phase, and for a finished Job what its pod's termination message says (the
+// operator's poll; docs/design/operator.md, step 6). A complete Job's Outcome is FetchCached or
+// FetchCopied; a failed Job's Code is its error code, or "UNKNOWN".
+func (c *Client) FetchJobState(ctx context.Context, name string) (FetchJobState, error) {
+	got, err := c.jobs().Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return FetchJobState{}, nil
+	}
+	if err != nil {
+		return FetchJobState{}, err
+	}
+	st := FetchJobState{Exists: true, Phase: JobRunning}
+	switch phaseOfJob(got) {
+	case jobComplete:
+		st.Phase, st.Outcome = JobComplete, FetchCopied
+		ev, err := c.terminationEvent(ctx, got)
+		if err != nil {
+			return FetchJobState{}, err
+		}
+		if ev != nil && ev.Event == "cached" {
+			st.Outcome = FetchCached
+		}
+	case jobFailed:
+		st.Phase, st.Code = JobFailed, "UNKNOWN"
+		ev, err := c.terminationEvent(ctx, got)
+		if err != nil {
+			return FetchJobState{}, err
+		}
+		if ev != nil && ev.Code != "" {
+			st.Code = ev.Code
+		}
+		st.FailedAt = conditionTime(got.Object, "Failed")
+	}
+	return st, nil
+}
+
+// CreateFetchJob server-side applies a fetch Job (render.FetchJob), as EnsureFetchJob does.
+func (c *Client) CreateFetchJob(ctx context.Context, job *batchv1.Job) error {
+	u, err := toUnstructured(job)
+	if err != nil {
+		return err
+	}
+	u.SetAPIVersion("batch/v1")
+	u.SetKind("Job")
+	_, err = c.apply(ctx, Jobs, platform.Namespace, u)
+	return err
+}
+
+// DeleteFetchJob deletes a fetch Job and its pods; a Job that is already gone is not an error.
+func (c *Client) DeleteFetchJob(ctx context.Context, name string) error {
+	if err := c.jobs().Delete(ctx, name, deleteBackground()); err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+// conditionTime is the lastTransitionTime of obj's status condition of the given type, zero when
+// there is none or it doesn't parse.
+func conditionTime(obj map[string]any, kind string) time.Time {
+	conds, _, _ := unstructured.NestedSlice(obj, "status", "conditions")
+	for _, c := range conds {
+		m, ok := c.(map[string]any)
+		if !ok || firstString(m, "type") != kind {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, firstString(m, "lastTransitionTime"))
+		if err != nil {
+			return time.Time{}
+		}
+		return t
+	}
+	return time.Time{}
 }

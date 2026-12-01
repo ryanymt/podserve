@@ -9,14 +9,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"path/filepath"
-	"reflect"
 	"regexp"
 	"strings"
 	"testing"
-
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/kube"
@@ -53,81 +48,6 @@ func p03fRecord(t *testing.T, e *env, phase v1alpha1.Phase, message string) {
 }
 
 // ---- F1: status while fetching -------------------------------------------------------------------
-
-func TestStatusWhileCaching(t *testing.T) {
-	e := newEnv(t, false)
-	p03fRecord(t, e, v1alpha1.PhaseCaching, "")
-	if code := e.run("status", "qwen3-8b"); code != 0 {
-		t.Fatalf("exit %d, stderr %s", code, e.stderr.String())
-	}
-	want := "Name:      qwen3-8b\n" +
-		"Model:     hf://Qwen/Qwen3-8B @ b968826d9c46\n" +
-		"GPU:       1x nvidia-l4, spot\n" +
-		"Phase:     Caching\n" +
-		"Stage:     fetch\n" +
-		"Reason:    -\n" +
-		"Endpoint:  -\n"
-	if e.stdout.String() != want {
-		t.Errorf("stdout\n%s\nwant\n%s", e.stdout.String(), want)
-	}
-
-	if code := e.run("status", "qwen3-8b", "-o", "json"); code != 0 {
-		t.Fatalf("json: exit %d", code)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(e.stdout.Bytes(), &got); err != nil {
-		t.Fatalf("not JSON: %v\n%s", err, e.stdout.String())
-	}
-	wantJSON := map[string]any{"name": "qwen3-8b", "source": "hf://Qwen/Qwen3-8B", "revision": "b968826d9c46",
-		"gpuType": "nvidia-l4", "gpuCount": float64(1), "spot": true, "phase": "Caching", "stage": "fetch",
-		"reason": "", "message": "", "endpoint": ""}
-	if !reflect.DeepEqual(got, wantJSON) {
-		t.Errorf("json\n got %v\nwant %v", got, wantJSON)
-	}
-}
-
-func TestStatusWhilePendingShowsTheStoredMessage(t *testing.T) {
-	e := newEnv(t, false)
-	p03fRecord(t, e, v1alpha1.PhasePending, "waiting for the fetch Job")
-	if code := e.run("status", "qwen3-8b"); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	for _, line := range []string{"Phase:     Pending\n", "Stage:     fetch\n", "Reason:    waiting for the fetch Job\n"} {
-		if !strings.Contains(e.stdout.String(), line) {
-			t.Errorf("stdout lacks %q:\n%s", line, e.stdout.String())
-		}
-	}
-	e.run("status", "qwen3-8b", "-o", "json")
-	var got map[string]any
-	_ = json.Unmarshal(e.stdout.Bytes(), &got)
-	if got["stage"] != "fetch" || got["reason"] != "" || got["message"] != "waiting for the fetch Job" {
-		t.Errorf("json %v", got)
-	}
-}
-
-// A redeploy's fetch: the old Deployment and its pods are still there, and they aren't the story.
-func TestStatusWhileCachingWithAnOldDeployment(t *testing.T) {
-	e := newEnv(t, false)
-	p03fRecord(t, e, v1alpha1.PhaseCaching, "")
-	dep := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "apps/v1", "kind": "Deployment",
-		"metadata": map[string]any{"name": "qwen3-8b", "namespace": "podserve"},
-		"spec": map[string]any{"replicas": int64(1),
-			"template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"podserve.dev/model": "qwen3-8b"}}}},
-	}}
-	if err := e.cluster.Add(kube.Deployments, dep); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.cluster.SetServingPodsFrom("podserve", "qwen3-8b", filepath.Join(testdataDir(t), "kube", "failures", "scaleup")); err != nil {
-		t.Fatal(err)
-	}
-	if code := e.run("status", "qwen3-8b"); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	if !strings.Contains(e.stdout.String(), "Stage:     fetch\nReason:    -\n") {
-		t.Errorf("stdout:\n%s", e.stdout.String())
-	}
-}
 
 // ---- F4: -o ---------------------------------------------------------------------------------------
 

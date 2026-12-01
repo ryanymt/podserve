@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"text/tabwriter"
 	"time"
 
@@ -16,7 +15,6 @@ import (
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/kube"
-	"github.com/ryanymt/podserve/pkg/platform"
 )
 
 // ---- list -----------------------------------------------------------------------------------------
@@ -145,40 +143,6 @@ func deleteCmd(d deps) *cobra.Command {
 		},
 	}
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "how long to wait for the pods to be gone")
-	return cmd
-}
-
-// ---- port-forward ---------------------------------------------------------------------------------
-
-func portForwardCmd(d deps) *cobra.Command {
-	var port int
-	cmd := &cobra.Command{
-		Use:   "port-forward NAME",
-		Short: "Forward a local port to a model's service",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
-			kc, err := clusterClient(d, 0, nil)
-			if err != nil {
-				return err
-			}
-			if _, err := kc.Get(cmd.Context(), name); err != nil {
-				return notFoundOrFail(name, err)
-			}
-			fmt.Fprintf(d.Stdout, "Forwarding localhost:%d -> %s (Ctrl-C to stop)\n", port, name)
-			err = d.Exec(cmd.Context(), d.Stdout, d.Stderr, "kubectl", "port-forward",
-				"-n", platform.Namespace, "svc/"+name, fmt.Sprintf("%d:%d", port, platform.ServingPort))
-			if err == nil {
-				return nil
-			}
-			var ee *exec.ExitError
-			if errors.As(err, &ee) && ee.ExitCode() >= 0 {
-				return &exitError{code: ee.ExitCode()} // kubectl's own exit code (D-018)
-			}
-			return failf(exitUnexpected, "%s", err)
-		},
-	}
-	cmd.Flags().IntVar(&port, "port", platform.ServingPort, "the local port to forward")
 	return cmd
 }
 

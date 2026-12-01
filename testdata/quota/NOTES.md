@@ -10,6 +10,7 @@ varied. `pkg/quota` parses them; the CLI's test harness answers `gcloud` with th
 | `regions-short.json` | synthetic: the recording with `PREEMPTIBLE_NVIDIA_L4_GPUS` 15 of 16 in use, `NVIDIA_L4_GPUS` 16 of 16 |
 | `regions-zero.json` | synthetic: the recording with both L4 limits at 0 |
 | `regions-missing.json` | synthetic: the recording without the two L4 metrics |
+| `regions-preemptible-zero.json` | synthetic: the recording with `PREEMPTIBLE_NVIDIA_L4_GPUS` at limit 0 and `NVIDIA_L4_GPUS` at 16, as T19's B7 read it under a consumer override (P03 T19 finding 5: spot then runs on the standard quota) |
 
 **Redaction.** Only `name` and `quotas` are kept. The rest of the output carries the project ID in
 `selfLink`s, and project-info carries the default compute service account's email and the project

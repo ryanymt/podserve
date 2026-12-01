@@ -39,6 +39,12 @@
 //	// the reason "<REGION> lists no <METRIC> quota" (REGION is r.Region). Otherwise Limit and Usage
 //	// are the metric's, rounded to the nearest integer; Free is max(0, Limit-Usage); and the
 //	// verdict is VerdictZero when Limit is 0, VerdictShort when Free < Need, else VerdictEnough.
+//	//
+//	// The spot fallback (D3, P03 T19 finding 5): for Spot with Standard set, when Metric is listed
+//	// with a limit of 0, the check is of Standard instead, exactly as above, with Metric set to
+//	// Standard and FallbackFrom to the request's Metric (Capacity stays Spot). A project without
+//	// preemptible quota runs spot VMs on standard quota. A Metric that isn't listed is not checked,
+//	// as before, with no fallback.
 //	func (r Request) Evaluate(reg Region) Check
 //
 //	// FromGcloud is the check for one regions-describe run: not checked with GcloudWhy when err is
@@ -49,7 +55,9 @@
 //	// Text is what `plan` prints after its "Quota:" label (docs/design/cli.md):
 //	//   <CAPACITY> <METRIC> in <REGION>, project <PROJECT>: limit <L>, in use <U>, free <F>, need <N>
 //	// followed by " (short by <NEED-FREE>)" for VerdictShort and " (no quota)" for VerdictZero;
-//	// and "not checked (<WHY>)" for VerdictNotChecked.
+//	// and "not checked (<WHY>)" for VerdictNotChecked. After a spot fallback, " (no <FALLBACKFROM>
+//	// quota)" follows <METRIC>:
+//	//   spot NVIDIA_L4_GPUS (no PREEMPTIBLE_NVIDIA_L4_GPUS quota) in us-central1, project …
 //	func (c Check) Text() string
 //
 //	// Warning is the line `deploy` prints on stdout before it creates anything: "warning: quota: "
@@ -60,7 +68,9 @@
 //	// "podserve: cannot serve <ORG/MODEL>: <MESSAGE> (NO_GPU_QUOTA)" with exit 3:
 //	//   project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try <OTHER>
 //	// where <OTHER> is "on-demand with --spot=false" for Spot and "spot with --spot=true" for
-//	// OnDemand. "" for every other verdict.
+//	// OnDemand. After a spot fallback (both limits 0) it is instead:
+//	//   project <PROJECT> has no <FALLBACKFROM> or <METRIC> quota in <REGION> (both limits 0); request either one
+//	// "" for every other verdict.
 //	func (c Check) RefusalMessage() string
 package quota
 
@@ -109,6 +119,11 @@ type Request struct {
 	Capacity Capacity
 	Metric   string
 	Need     int64
+	// Standard is, for Spot, the GPU type's on-demand metric: a project without preemptible quota
+	// (Metric's limit is 0) runs spot VMs on it (D3, P03 T19 finding 5). The CLI sets it to
+	// MetricFor(cat, type, OnDemand) for every request; it is ignored for OnDemand, and "" means no
+	// fallback.
+	Standard string
 }
 
 // Verdict is what a check found.
@@ -135,4 +150,7 @@ type Check struct {
 	Free     int64    `json:"free"`
 	// Why is the reason for VerdictNotChecked, "" otherwise.
 	Why string `json:"why"`
+	// FallbackFrom is the spot metric whose limit was 0 when the check fell back to the standard
+	// one (Metric); "" otherwise. Not in the JSON: "metric" already says which quota applies.
+	FallbackFrom string `json:"-"`
 }

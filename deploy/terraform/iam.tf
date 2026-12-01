@@ -29,6 +29,24 @@ resource "google_secret_manager_secret_iam_member" "fetch" {
   depends_on = [google_project_service.services]
 }
 
+# The operator reads the HF token itself, to hand to the fetch Job it creates (v0.2, D9).
+resource "google_secret_manager_secret_iam_member" "operator" {
+  secret_id = google_secret_manager_secret.hf_token.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "${local.wif}/podserve-operator"
+
+  depends_on = [google_project_service.services]
+}
+
+# The operator reads the autoscaler's visibility log, to explain scale-ups in the status (v0.2, D9, D16).
+resource "google_project_iam_member" "operator_logging" {
+  project = var.project_id
+  role    = "roles/logging.viewer"
+  member  = "${local.wif}/podserve-operator"
+
+  depends_on = [google_project_service.services]
+}
+
 # --- The node service account -----------------------------------------------------------------
 
 resource "google_service_account" "nodes" {

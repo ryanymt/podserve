@@ -60,6 +60,13 @@ def quota(result, spot=True):
     check = {"verdict": "", "project": PROJECT, "region": REGION, "capacity": "spot" if spot else "on-demand",
              "metric": metric, "need": result["gpuCount"], "limit": 0, "usage": 0, "free": 0, "why": ""}
     entry = next((q for q in region["quotas"] if q["metric"] == metric), None)
+    # The spot fallback (D3; P03 T19 finding 5): a spot metric listed with limit 0 means the project
+    # has no preemptible quota, and spot runs on the standard one. "_fallbackFrom" is for the text
+    # line only; public() drops it from the JSON.
+    if spot and entry is not None and math.floor(entry["limit"] + 0.5) == 0 and gpu["quota"].get("onDemand"):
+        check.update(metric=gpu["quota"]["onDemand"], _fallbackFrom=metric)
+        metric = check["metric"]
+        entry = next((q for q in region["quotas"] if q["metric"] == metric), None)
     if entry is None:
         check.update(verdict="not-checked", why=f"{REGION} lists no {metric} quota")
         return check
@@ -70,10 +77,16 @@ def quota(result, spot=True):
     return check
 
 
+def public(c):
+    """quota.Check's JSON object: without the generator's private keys."""
+    return {k: v for k, v in c.items() if not k.startswith("_")}
+
+
 def quota_text(c):
     if c["verdict"] == "not-checked":
         return f"not checked ({c['why']})"
-    t = (f"{c['capacity']} {c['metric']} in {c['region']}, project {c['project']}: "
+    metric = c["metric"] + (f" (no {c['_fallbackFrom']} quota)" if c.get("_fallbackFrom") else "")
+    t = (f"{c['capacity']} {metric} in {c['region']}, project {c['project']}: "
          f"limit {c['limit']}, in use {c['usage']}, free {c['free']}, need {c['need']}")
     if c["verdict"] == "short":
         t += f" (short by {c['need'] - c['free']})"
@@ -115,7 +128,7 @@ def as_json(repo, request):
              "gated": info.get("gated") in ("auto", "manual")}
     if refusal:
         return 3, json.dumps({"model": model, "refusal": {"code": refusal.code, "message": refusal.message}}, indent=2) + "\n", ""
-    return 0, json.dumps({"model": model, "profile": result, "quota": quota(result)}, indent=2) + "\n", ""
+    return 0, json.dumps({"model": model, "profile": result, "quota": public(quota(result))}, indent=2) + "\n", ""
 
 
 def write(outdir, name, args, code, out, err):

@@ -1,7 +1,7 @@
 package main
 
-// output.go holds what the commands print: plan's text and JSON documents, the ModelService status
-// built from a profile, YAML documents (dry-run), and deploy's derived names.
+// output.go holds what the commands print: plan's text and JSON documents, YAML documents
+// (dry-run), and deploy's derived names.
 
 import (
 	"encoding/json"
@@ -143,42 +143,6 @@ func cut(msg string) string {
 		return msg
 	}
 	return string(r[:199]) + "…"
-}
-
-// ---- status ---------------------------------------------------------------------------------------
-
-// statusProfile is a chosen profile as the ModelService records it.
-func statusProfile(res profile.Result) *v1alpha1.ProfileStatus {
-	return &v1alpha1.ProfileStatus{
-		GPUType:            res.GPUType,
-		GPUCount:           int32(res.GPUCount),
-		MachineType:        res.Shape.MachineType,
-		TensorParallelSize: int32(res.TensorParallelSize),
-		Dtype:              res.Dtype,
-		MaxModelLen:        int32(res.MaxModelLen),
-		GPUMemoryPercent:   int32(res.GPUMemoryPercent),
-		WeightsBytes:       res.WeightsBytes,
-		KVCacheBytes:       res.KVCacheBytes,
-		KVBytesPerToken:    res.KVBytesPerToken,
-		TokenCapacity:      res.TokenCapacity,
-	}
-}
-
-// deployStatus is the ModelService status a deploy writes: the resolved revision and the chosen
-// profile throughout, and the phase the deploy has reached.
-func deployStatus(m profile.Model, res profile.Result, phase v1alpha1.Phase) v1alpha1.ModelServiceStatus {
-	return v1alpha1.ModelServiceStatus{
-		Phase:            phase,
-		ResolvedRevision: m.Revision,
-		Profile:          statusProfile(res),
-	}
-}
-
-// failedStatus is the status a failed deploy records.
-func failedStatus(m profile.Model, res profile.Result, message string) v1alpha1.ModelServiceStatus {
-	st := deployStatus(m, res, v1alpha1.PhaseFailed)
-	st.Message = message
-	return st
 }
 
 // ---- YAML documents (dry-run) ---------------------------------------------------------------------

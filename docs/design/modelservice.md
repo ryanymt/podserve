@@ -119,31 +119,81 @@ Problems are reported in the order of the table below, with every problem listed
 `apiVersion: podserve.dev/v1alpha1` and `kind: ModelService`, failing otherwise with
 `want apiVersion podserve.dev/v1alpha1 and kind ModelService, got <APIVERSION> <KIND>`.
 
+## Annotations (v0.2, D14)
+
+The CLI sets these with a JSON merge patch on `metadata.annotations` (never server-side apply,
+which would drop one the next apply leaves out). `kubectl` users may set them too.
+
+| Annotation | Value | Meaning |
+|---|---|---|
+| `podserve.dev/start-timeout` | a Go duration, e.g. `30m0s` | how long an attempt may take to become `Ready` (`deploy --timeout`); missing or invalid means `30m` |
+| `podserve.dev/restarted-at` | an RFC 3339 time, e.g. `2026-12-01T10:00:00Z` | a new value starts a new attempt with an unchanged spec |
+
 ## Status
 
-Written only through the `/status` subresource, by the CLI in v0.1 and the operator later.
+Written only through the `/status` subresource: by the CLI in v0.1, and **only by the operator
+from v0.2** (D13; D-005 superseded). The CLI writes the spec and the annotations, never the status.
 
 | Field | Meaning |
 |---|---|
 | `phase` | `Pending` → `Caching` (fetch Job) → `Deploying` → `Ready`; or `Failed` |
+| `observedGeneration` | the generation this status describes |
+| `attempt.startedAt` | when the operator began the current attempt |
+| `attempt.servingSince` | when it first saw the fetch done or cached; the start deadline counts from here (D14) |
+| `attempt.readyAt` | when the attempt first became `Ready`; the start deadline stops applying from then (D14) |
+| `attempt.generation` | the `metadata.generation` the attempt serves |
+| `attempt.restartedAt` | the `podserve.dev/restarted-at` value it serves, `""` for none |
+| `stage` | `fetch`, `node`, `image`, `loading`, `route`, `ready` or `stopped` (below) |
+| `reason` | the current waiting or failure reason code (`cli.md`, waiting reasons), `""` for none |
+| `reasonMessage` | the reason's message: Kubernetes' text with whitespace collapsed, plus the autoscaler's cause (D16) |
+| `fetch.outcome` | `running`, `reused`, `cached`, `copied` or `failed` |
+| `fetch.code` | the fetch Job's error code when `failed`, e.g. `GATED_NO_TOKEN` |
+| `failure.kind` | `Invalid`, `Refused`, `FetchFailed`, `StartFailed` or `Timeout` (below) |
+| `failure.message` | the failure in one line, as `deploy` prints it |
+| `failure.lastExitCode`, `failure.lastTerminationReason` | the crash-looping container's last run (`StartFailed`) |
+| `failure.logTail` | the last lines of its previous log, at most 20 |
+| `failure.logError` | why the log couldn't be read |
+| `failure.stopError` | why the model couldn't be stopped; the operator keeps retrying |
 | `resolvedRevision` | the commit SHA |
 | `profile` | the chosen profile (GPU type and count, machine, TP, dtype, max context, estimates) |
-| `endpoint` | `http://NAME.podserve.svc:8000/v1` |
-| `message` | why it failed, or what it's waiting for |
-| `observedGeneration` | the generation this status describes |
+| `endpoint` | `http://<GATEWAY_ADDRESS>/v1` once `Ready` (v0.1: `http://NAME.podserve.svc:8000/v1`) |
+| `message` | a one-line summary: `failure.message` when `Failed` |
 
-**`Failed` means stopped** (D-027). On a failure or a timeout the CLI scales the Deployment to
-`replicas: 0` with a JSON merge patch, so Autopilot releases the GPU node. The ModelService, its
-Service and its PodMonitoring stay, with the reason in `message`. `podserve deploy` again restores
-the replica count from the spec; `podserve delete` removes the model.
+**Stages.** The first five are v0.1's (`cli.md`, deploy).
+- **`route`** is new: the pods are ready, and the operator is waiting for a request through the
+  Gateway to reach the model (D11).
+- **`stopped`** is a `Failed` model whose Deployment has zero replicas.
 
-## Children (D-021)
+**Failure kinds**, and the exit code `deploy` maps each one to:
+
+| Kind | Exit | When |
+|---|---|---|
+| `Invalid` | 2 | the spec fails validation (only reachable with `kubectl apply`) |
+| `Refused` | 3 | the settings engine refuses the model, or podserve can't deploy its profile |
+| `Timeout` | 5 | not `Ready` within the start timeout |
+| `FetchFailed` | 6 | the fetch Job failed |
+| `StartFailed` | 7 | the model can't start (D15) |
+
+**`Failed` means stopped** (D-027, D14). On a failure or a timeout the operator scales the
+Deployment to `replicas: 0` with a JSON merge patch, so Autopilot releases the GPU node, after
+writing the failure (so stopping can't lose the log). The ModelService and its other children stay.
+A new attempt restarts it: a spec change (`metadata.generation`) or a new `podserve.dev/restarted-at`.
+`podserve delete` removes the model.
+
+## Children (D-021, D11)
 
 | Object | Name | Owner reference |
 |---|---|---|
 | Deployment | `NAME` | the ModelService |
 | Service (ClusterIP, port 8000) | `NAME` | the ModelService |
 | PodMonitoring | `NAME` | the ModelService |
+| InferencePool | `NAME` | the ModelService |
+| Deployment (endpoint picker) | `NAME-epp` | the ModelService |
+| Service (endpoint picker, ports 9002 and 9090) | `NAME-epp` | the ModelService |
+| HealthCheckPolicy (on the pool) | `NAME` | the ModelService |
+| GCPBackendPolicy (on the pool, 300 s) | `NAME` | the ModelService |
+| HTTPRoute | `NAME` | the ModelService |
 | Job | `podserve-fetch-HASH` | none (per-revision cache object; see `platform.md`) |
 
-Deleting the ModelService deletes the first three through Kubernetes garbage collection.
+Deleting the ModelService deletes all but the Job through Kubernetes garbage collection.
+`platform.md` gives each object's contents.

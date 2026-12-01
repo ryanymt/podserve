@@ -6,6 +6,7 @@ package kube
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -65,10 +66,12 @@ func (c *Client) UpdateStatus(ctx context.Context, name string, status v1alpha1.
 	return err
 }
 
-// ApplyChildren server-side applies the serving objects (Deployment, Service, PodMonitoring).
+// ApplyChildren server-side applies a model's children: the serving objects (Deployment, Service,
+// PodMonitoring) and, from v0.2, its gateway objects (InferencePool, the picker's Deployment and
+// Service, HealthCheckPolicy, GCPBackendPolicy, HTTPRoute). Any kind ResourceFor knows is accepted.
 func (c *Client) ApplyChildren(ctx context.Context, objs ...*unstructured.Unstructured) error {
 	for _, u := range objs {
-		gvr, ok := childResource(u.GetKind())
+		gvr, ok := ResourceFor(u.GetKind())
 		if !ok {
 			return fmt.Errorf("kube: podserve does not manage kind %q", u.GetKind())
 		}
@@ -77,6 +80,42 @@ func (c *Client) ApplyChildren(ctx context.Context, objs ...*unstructured.Unstru
 		}
 	}
 	return nil
+}
+
+// PatchAnnotations sets annotations on the ModelService name with one JSON merge patch on
+// metadata.annotations (v0.2, D14): never server-side apply, which would drop an annotation the next
+// apply leaves out. Other annotations are kept.
+func (c *Client) PatchAnnotations(ctx context.Context, name string, annotations map[string]string) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": annotations}})
+	if err != nil {
+		return err
+	}
+	_, err = c.modelservices().Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: platform.FieldManager})
+	if apierrors.IsNotFound(err) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// GatewayAddress is the first status address of the Gateway podserve/podserve-gateway, or "" when it
+// has none yet, or doesn't exist (v0.2, D11, D12).
+func (c *Client) GatewayAddress(ctx context.Context) (string, error) {
+	gw, err := c.Dynamic.Resource(Gateways).Namespace(platform.Namespace).Get(ctx, platform.GatewayName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	addrs, _, _ := unstructured.NestedSlice(gw.Object, "status", "addresses")
+	for _, a := range addrs {
+		if m, ok := a.(map[string]any); ok {
+			if v := firstString(m, "value"); v != "" {
+				return v, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // Get returns one ModelService, or ErrNotFound.
@@ -204,19 +243,6 @@ func (c *Client) apply(ctx context.Context, gvr schema.GroupVersionResource, ns 
 ) (*unstructured.Unstructured, error) {
 	return c.Dynamic.Resource(gvr).Namespace(ns).Apply(ctx, u.GetName(), u,
 		metav1.ApplyOptions{FieldManager: platform.FieldManager, Force: true})
-}
-
-// childResource maps a serving object's kind to the resource it applies to.
-func childResource(kind string) (schema.GroupVersionResource, bool) {
-	switch kind {
-	case "Deployment":
-		return Deployments, true
-	case "Service":
-		return Services, true
-	case "PodMonitoring":
-		return PodMonitorings, true
-	}
-	return schema.GroupVersionResource{}, false
 }
 
 // toUnstructured converts a typed object for applying. The caller sets apiVersion and kind, and

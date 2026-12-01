@@ -51,7 +51,52 @@ const (
 	KeyVLLMImage  = "vllmImage"  // by digest, through the Artifact Registry mirror
 	KeyFetchImage = "fetchImage" // by digest, built by `podserve init` (D-023)
 	KeyHFSecret   = "hfTokenSecret"
+	// KeyOperatorImage is the operator image by digest, built by `podserve init` (v0.2, D10). It is
+	// optional when reading: a v0.1 ConfigMap has none.
+	KeyOperatorImage = "operatorImage"
 )
+
+// The gateway and the operator (v0.2, D10, D11, D12, D19; docs/design/platform.md).
+const (
+	GatewayName        = "podserve-gateway" // the internal Gateway, class gke-l7-rilb, HTTP on 80
+	GatewayClass       = "gke-l7-rilb"
+	GatewayPort        = 80
+	CatchAllRouteName  = "podserve-catch-all" // HTTPRoute: PathPrefix / to the responder
+	RouterName         = "podserve-router"    // the body-based router's ServiceAccount, Role, Deployment, Service, ConfigMap, extension, policy
+	RouterReplicas     = 2
+	RouterMinReady     = 180 // seconds: long enough for the load balancer's proxies to pick up a new pod (T9)
+	RouterPort         = 9004
+	RouterHealthPort   = 9005
+	EPPName            = "podserve-epp" // the endpoint pickers' shared ServiceAccount, Role, RoleBinding and ConfigMap
+	EPPPort            = 9002           // ext_proc
+	EPPHealthPort      = 9003
+	EPPMetricsPort     = 9090
+	OperatorName       = "podserve-operator"      // ServiceAccount, Role, RoleBinding, Deployment
+	GatewayProxyName   = "podserve-gateway-proxy" // Service to the operator's TCP forwarder
+	ResponderName      = "podserve-responder"     // Service to the operator's HTTP responder
+	ForwardPort        = 8080
+	RespondPort        = 8081
+	BackendTimeoutSecs = 300 // GCPBackendPolicy per pool: T9's streams stopped at 31 s without it
+
+	// EndpointPickerLabel marks a picker's pods with its model's name; never the model label (D11).
+	EndpointPickerLabel = "podserve.dev/endpoint-picker-for"
+	// ModelHeader is set by the body-based router from the request's model.
+	ModelHeader = "X-Gateway-Model-Name"
+	// ResponderHeader marks every answer of the operator's responder (D19), so the readiness probe
+	// can tell them from the model's (D11).
+	ResponderHeader = "X-Podserve-Responder"
+	// ProxyOnlyRange is the proxy-only subnet's range; it overlaps none of the platform's.
+	ProxyOnlyRange = "10.11.0.0/23"
+)
+
+// The endpoint picker and the router: llm-d v1.0.0, pinned by digest (owner, P03 T9 checkpoint).
+const (
+	EPPImage    = "ghcr.io/llm-d/llm-d-router-endpoint-picker@sha256:024188e998f516879f68532016ca24fabca00afbdcc2af9a61b17634e197df2c"      // v1.0.0
+	RouterImage = "ghcr.io/llm-d/llm-d-inference-payload-processor@sha256:96e88e235f5388020c934f52e8385cce3f085fb0903a7ae8ce8c94b748273a88" // v1.0.0
+)
+
+// EPPObjectName is the per-model endpoint picker's Deployment and Service: NAME-epp.
+func EPPObjectName(model string) string { return model + "-epp" }
 
 // Platform is the parsed podserve/podserve-platform ConfigMap.
 type Platform struct {
@@ -62,9 +107,11 @@ type Platform struct {
 	FetchImage string
 	// HFTokenSecret is the Secret Manager secret's resource name, projects/P/secrets/S (no version).
 	HFTokenSecret string
+	// OperatorImage is the operator image by digest (v0.2); "" in a v0.1 ConfigMap.
+	OperatorImage string
 }
 
-// FromData parses the ConfigMap's data. Every key is required.
+// FromData parses the ConfigMap's data. Every key is required except operatorImage.
 func FromData(data map[string]string) (Platform, error) {
 	p := Platform{
 		Project:       data[KeyProject],
@@ -73,6 +120,7 @@ func FromData(data map[string]string) (Platform, error) {
 		VLLMImage:     data[KeyVLLMImage],
 		FetchImage:    data[KeyFetchImage],
 		HFTokenSecret: data[KeyHFSecret],
+		OperatorImage: data[KeyOperatorImage],
 	}
 	for k, v := range map[string]string{KeyProject: p.Project, KeyRegion: p.Region, KeyBucket: p.Bucket,
 		KeyVLLMImage: p.VLLMImage, KeyFetchImage: p.FetchImage, KeyHFSecret: p.HFTokenSecret} {
@@ -83,12 +131,16 @@ func FromData(data map[string]string) (Platform, error) {
 	return p, nil
 }
 
-// Data is the inverse of FromData.
+// Data is the inverse of FromData. operatorImage is left out when empty.
 func (p Platform) Data() map[string]string {
-	return map[string]string{
+	d := map[string]string{
 		KeyProject: p.Project, KeyRegion: p.Region, KeyBucket: p.Bucket,
 		KeyVLLMImage: p.VLLMImage, KeyFetchImage: p.FetchImage, KeyHFSecret: p.HFTokenSecret,
 	}
+	if p.OperatorImage != "" {
+		d[KeyOperatorImage] = p.OperatorImage
+	}
+	return d
 }
 
 // ModelPrefix is the GCS object prefix for one revision, with no bucket and no trailing slash:
@@ -136,3 +188,40 @@ func FetchFileAllowed(name string) bool {
 	}
 	return false
 }
+
+// EPPConfigYAML is the endpoint pickers' shared config, the ConfigMap podserve-epp's key
+// EPPConfigKey (docs/design/platform.md; llm-d v1.0.0's default plugins, as T9 ran them).
+const (
+	EPPConfigKey  = "plugins.yaml"
+	EPPConfigYAML = `apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: queue-scorer
+- type: kv-cache-utilization-scorer
+- type: prefix-cache-scorer
+- type: metrics-data-source
+  parameters: {scheme: http, path: /metrics, insecureSkipVerify: true}
+- type: core-metrics-extractor
+schedulingProfiles:
+- name: default
+  plugins:
+  - {pluginRef: queue-scorer, weight: 2}
+  - {pluginRef: kv-cache-utilization-scorer, weight: 2}
+  - {pluginRef: prefix-cache-scorer, weight: 3}
+`
+	// RouterConfigKey and RouterConfigYAML are the router's config, the ConfigMap podserve-router.
+	RouterConfigKey  = "config.yaml"
+	RouterConfigYAML = `apiVersion: llm-d.ai/v1alpha1
+kind: PayloadProcessorConfig
+plugins:
+- type: body-field-to-header
+  parameters: {fieldName: model, headerName: X-Gateway-Model-Name}
+- type: base-model-to-header
+profiles:
+- name: default
+  plugins:
+    request:
+    - pluginRef: body-field-to-header
+    - pluginRef: base-model-to-header
+`
+)

@@ -1,19 +1,17 @@
 package main
 
-// status.go is `podserve status NAME [-o text|json]` (docs/design/cli.md): one model's record, and
-// where its serving pods are now — the same diagnosis deploy waits on (kube.Diagnose, D-025). A
-// stopped model (phase Failed, or scaled to zero) and one being fetched (phase Pending or Caching)
-// report the stored message instead of pods.
+// status.go is `podserve status NAME [-o text|json]` (docs/design/cli.md): one model's record,
+// shown from the status the operator wrote — and nothing else. From v0.2 (D13) the operator
+// classifies the pods, so status reads no pods and no events; a Failed model shows the failure
+// message the operator stored.
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"time"
 
 	"github.com/spf13/cobra"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/kube"
@@ -60,11 +58,7 @@ func statusCmd(d deps) *cobra.Command {
 			if err != nil {
 				return notFoundOrFail(name, err)
 			}
-			serving, err := kc.Serving(ctx, name)
-			if err != nil {
-				return failf(exitUnexpected, "%s", err)
-			}
-			r := statusOf(ms, serving, d.Now())
+			r := statusOf(ms)
 			if output == "json" {
 				return printStatusJSON(d.Stdout, r)
 			}
@@ -76,9 +70,9 @@ func statusCmd(d deps) *cobra.Command {
 	return cmd
 }
 
-// statusReport is one model as `podserve status` shows it: the record's display fields, plus the
-// live diagnosis (stage, reason, message). For a stopped model, or one being fetched, the diagnosis
-// stays at its zero values and the message is the stored one.
+// statusReport is one model as `podserve status` shows it: the record's display fields, and the
+// status the operator wrote (stage, reason, message). For a Failed model the message is the stored
+// failure, not the reason message.
 type statusReport struct {
 	name, source, revision string // revision is the resolved revision's first 12 characters
 	hasProfile             bool
@@ -86,49 +80,34 @@ type statusReport struct {
 	gpuCount               int32
 	spot                   bool
 	phase, endpoint        string
-	deployed               bool // a Deployment exists: the stopped stage can name its replica count
-	stopped                bool // phase Failed, or the Deployment scaled to zero
-	fetching               bool // phase Pending or Caching: the weights are being fetched
-	stage                  kube.Stage
-	reason                 kube.Reason
-	message                string
+	failed                 bool   // phase Failed: the model is stopped, and the message is the stored one
+	stage                  string // status.stage
+	reason                 string // status.reason
+	message                string // status.reasonMessage; a Failed model's status.message
 }
 
-// statusOf reads one model's record and diagnoses its serving pods as of now. A stopped model —
-// phase Failed, or a Deployment with zero replicas — and one being fetched — phase Pending or
-// Caching — report only the stored message: nothing is read from pods (docs/design/cli.md).
-func statusOf(ms *v1alpha1.ModelService, serving kube.Serving, now time.Time) statusReport {
+// statusOf reads one model's record and its status as of now (docs/design/cli.md, "v0.2: from the
+// status only"). A Failed model is stopped: its stage shows the stop when it has happened, and its
+// reason line is the stored message.
+func statusOf(ms *v1alpha1.ModelService) statusReport {
 	r := statusReport{
 		name:     ms.Name,
 		source:   ms.Spec.Model.Source,
 		revision: shortSHA(ms.Status.ResolvedRevision),
 		phase:    string(ms.Status.Phase),
 		endpoint: ms.Status.Endpoint,
-		message:  ms.Status.Message,
 		spot:     ms.Spec.Accelerator.Spot == nil || *ms.Spec.Accelerator.Spot, // nil is the spec default
+		failed:   ms.Status.Phase == v1alpha1.PhaseFailed,
+		stage:    string(ms.Status.Stage),
+		reason:   ms.Status.Reason,
+		message:  ms.Status.ReasonMessage,
 	}
 	if p := ms.Status.Profile; p != nil {
 		r.hasProfile, r.gpuType, r.gpuCount = true, p.GPUType, p.GPUCount
 	}
-	replicas := int64(0)
-	if serving.Deployment != nil {
-		r.deployed = true
-		if n, ok, _ := unstructured.NestedInt64(serving.Deployment.Object, "spec", "replicas"); ok {
-			replicas = n
-		}
+	if r.failed {
+		r.message = ms.Status.Message
 	}
-	r.stopped = ms.Status.Phase == v1alpha1.PhaseFailed || r.deployed && replicas == 0
-	if r.stopped {
-		return r
-	}
-	// A model being fetched (docs/design/cli.md, F1): nothing is read from pods, whether or not a
-	// Deployment exists — a redeploy's old one may still be there.
-	if r.fetching = ms.Status.Phase == v1alpha1.PhasePending || ms.Status.Phase == v1alpha1.PhaseCaching; r.fetching {
-		r.stage = kube.StageFetch
-		return r
-	}
-	d := kube.Diagnose(serving, now)
-	r.stage, r.reason, r.message = d.Stage, d.Reason, d.Message
 	return r
 }
 
@@ -165,23 +144,19 @@ func gpuLine(r statusReport) string {
 	return fmt.Sprintf("%dx %s, %s", r.gpuCount, r.gpuType, mode)
 }
 
-// stageValue is where the model stands: the diagnosis's stage, or "stopped (replicas 0)" behind a
-// stopped model's Deployment; with no Deployment there is no stage.
+// stageValue is where the model stands: the status's stage, shown as "stopped (replicas 0)" behind
+// a Failed model the operator has stopped (D-027).
 func stageValue(r statusReport) string {
-	switch {
-	case r.stopped && r.deployed:
+	if r.failed && r.stage == string(v1alpha1.StageStopped) {
 		return "stopped (replicas 0)"
-	case r.stopped:
-		return ""
-	default:
-		return string(r.stage)
 	}
+	return r.stage
 }
 
-// reasonValue is why the model is waiting or failed: the diagnosis's reason and message, or a
-// stopped or fetching model's stored message. The message is never cut (docs/design/cli.md).
+// reasonValue is why the model is waiting or failed: the status's reason and message, or a Failed
+// model's stored message. The message is never cut (docs/design/cli.md).
 func reasonValue(r statusReport) string {
-	if r.stopped || r.fetching {
+	if r.failed {
 		return r.message
 	}
 	if r.reason == "" {
@@ -190,20 +165,9 @@ func reasonValue(r statusReport) string {
 	return fmt.Sprintf("%s: %s", r.reason, r.message)
 }
 
-// printStatusJSON writes one JSON object (docs/design/cli.md). A stopped model's stage is
-// "stopped", or "" with no Deployment; a fetched model's is "fetch". For either, the reason is ""
-// and the message is the stored one.
+// printStatusJSON writes one JSON object (docs/design/cli.md): the stage and reason as the status
+// has them, and the message as the reason's — a Failed model's stored failure instead.
 func printStatusJSON(out io.Writer, r statusReport) error {
-	var stage string
-	switch {
-	case r.stopped && r.deployed:
-		stage = "stopped"
-	case r.stopped:
-	case r.fetching:
-		stage = string(kube.StageFetch)
-	default:
-		stage = string(r.stage)
-	}
 	doc := statusJSON{
 		Name:     r.name,
 		Source:   r.source,
@@ -212,8 +176,8 @@ func printStatusJSON(out io.Writer, r statusReport) error {
 		GPUCount: r.gpuCount,
 		Spot:     r.spot,
 		Phase:    r.phase,
-		Stage:    stage,
-		Reason:   string(r.reason), // "" for a stopped or fetching model: its reason code is not stored
+		Stage:    r.stage,
+		Reason:   r.reason,
 		Message:  r.message,
 		Endpoint: r.endpoint,
 	}

@@ -37,6 +37,7 @@ var GroupVersionKind = GroupVersion.WithKind(Kind)
 // +kubebuilder:resource:shortName=msvc,categories=podserve
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.spec.model.source`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Stage",type=string,JSONPath=`.status.stage`
 // +kubebuilder:printcolumn:name="GPU",type=string,JSONPath=`.status.profile.gpuType`
 // +kubebuilder:printcolumn:name="GPUs",type=integer,JSONPath=`.status.profile.gpuCount`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -158,8 +159,8 @@ const (
 	PhaseFailed    Phase = "Failed"
 )
 
-// ModelServiceStatus is written by podserve (the CLI in v0.1, the operator from v0.2), always
-// through the /status subresource.
+// ModelServiceStatus is written through the /status subresource: by the CLI in v0.1, and only by the
+// operator from v0.2 (D13).
 type ModelServiceStatus struct {
 	// Phase is the lifecycle phase.
 	// +optional
@@ -184,7 +185,142 @@ type ModelServiceStatus struct {
 	// ObservedGeneration is the metadata.generation this status describes.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Attempt is the current deploy attempt (v0.2, D13): a spec change or a new restarted-at
+	// annotation starts a new one.
+	// +optional
+	Attempt *Attempt `json:"attempt,omitempty"`
+
+	// Stage is where the current attempt is: fetch, node, image, loading, route, ready or stopped.
+	// +optional
+	Stage Stage `json:"stage,omitempty"`
+
+	// Reason is the current waiting or failure reason code (docs/design/cli.md); "" for none.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+
+	// ReasonMessage is Reason's message: Kubernetes' text with whitespace collapsed, plus the
+	// autoscaler's cause for a failed scale-up (D16).
+	// +optional
+	ReasonMessage string `json:"reasonMessage,omitempty"`
+
+	// Fetch is how the attempt's weights got into GCS.
+	// +optional
+	Fetch *FetchStatus `json:"fetch,omitempty"`
+
+	// Failure is why the attempt failed, written before the model is stopped (D13).
+	// +optional
+	Failure *Failure `json:"failure,omitempty"`
 }
+
+// Attempt identifies one deploy attempt: the generation and the restarted-at annotation it serves.
+type Attempt struct {
+	// StartedAt is when the operator began the attempt.
+	StartedAt metav1.Time `json:"startedAt"`
+
+	// ServingSince is when the operator first saw the fetch done or cached. The start deadline
+	// counts from here (D14).
+	// +optional
+	ServingSince *metav1.Time `json:"servingSince,omitempty"`
+
+	// ReadyAt is when the attempt first became Ready. From then on the start deadline no longer
+	// applies: a model that loses its pods later (a spot reclaim) goes back to Deploying and waits
+	// (D14).
+	// +optional
+	ReadyAt *metav1.Time `json:"readyAt,omitempty"`
+
+	// Generation is the metadata.generation the attempt serves.
+	Generation int64 `json:"generation"`
+
+	// RestartedAt is the podserve.dev/restarted-at annotation value it serves; "" for none.
+	// +optional
+	RestartedAt string `json:"restartedAt,omitempty"`
+}
+
+// FetchStatus is the fetch Job's outcome for the attempt.
+type FetchStatus struct {
+	// Outcome is running, reused, cached, copied or failed.
+	// +kubebuilder:validation:Enum=running;reused;cached;copied;failed
+	Outcome FetchOutcome `json:"outcome"`
+
+	// Code is the fetch Job's error code when Outcome is failed, e.g. GATED_NO_TOKEN.
+	// +optional
+	Code string `json:"code,omitempty"`
+}
+
+// Failure records why an attempt failed. The CLI prints it and maps Kind to its exit code.
+type Failure struct {
+	// Kind is Invalid, Refused, FetchFailed, StartFailed or Timeout.
+	// +kubebuilder:validation:Enum=Invalid;Refused;FetchFailed;StartFailed;Timeout
+	Kind FailureKind `json:"kind"`
+
+	// Message is the failure in one line, as podserve deploy prints it.
+	Message string `json:"message"`
+
+	// LastExitCode is the crash-looping container's last exit code (StartFailed).
+	// +optional
+	LastExitCode *int32 `json:"lastExitCode,omitempty"`
+
+	// LastTerminationReason is how its last run ended, e.g. Error or OOMKilled.
+	// +optional
+	LastTerminationReason string `json:"lastTerminationReason,omitempty"`
+
+	// LogTail is the last lines of the vllm container's previous log, at most 20.
+	// +optional
+	LogTail []string `json:"logTail,omitempty"`
+
+	// LogError says why the log couldn't be read.
+	// +optional
+	LogError string `json:"logError,omitempty"`
+
+	// StopError says why the model couldn't be stopped; the operator keeps retrying.
+	// +optional
+	StopError string `json:"stopError,omitempty"`
+}
+
+// Stage is where an attempt is (docs/design/modelservice.md).
+// +kubebuilder:validation:Enum=fetch;node;image;loading;route;ready;stopped
+type Stage string
+
+const (
+	StageFetch   Stage = "fetch"
+	StageNode    Stage = "node"
+	StageImage   Stage = "image"
+	StageLoading Stage = "loading"
+	StageRoute   Stage = "route" // the pods are ready; waiting for a request through the Gateway to reach the model (D11)
+	StageReady   Stage = "ready"
+	StageStopped Stage = "stopped" // Failed, and the Deployment has zero replicas
+)
+
+// FetchOutcome is the fetch Job's outcome for an attempt.
+type FetchOutcome string
+
+const (
+	FetchRunning FetchOutcome = "running"
+	FetchReused  FetchOutcome = "reused"
+	FetchCached  FetchOutcome = "cached"
+	FetchCopied  FetchOutcome = "copied"
+	FetchFailed  FetchOutcome = "failed"
+)
+
+// FailureKind classifies a failed attempt; each maps to one exit code of podserve deploy.
+type FailureKind string
+
+const (
+	FailureInvalid     FailureKind = "Invalid"     // exit 2: the spec fails validation
+	FailureRefused     FailureKind = "Refused"     // exit 3: the settings engine refuses the model
+	FailureTimeout     FailureKind = "Timeout"     // exit 5: not Ready within the start timeout
+	FailureFetchFailed FailureKind = "FetchFailed" // exit 6: the fetch Job failed
+	FailureStartFailed FailureKind = "StartFailed" // exit 7: the model can't start (D15)
+)
+
+// Annotations the CLI sets with a JSON merge patch (v0.2, D14).
+const (
+	// AnnotationStartTimeout is a Go duration: how long an attempt may take to become Ready.
+	AnnotationStartTimeout = "podserve.dev/start-timeout"
+	// AnnotationRestartedAt is an RFC 3339 time; a new value starts a new attempt.
+	AnnotationRestartedAt = "podserve.dev/restarted-at"
+)
 
 // ProfileStatus records the chosen profile. Sizes are integers (bytes, tokens), never floats.
 type ProfileStatus struct {

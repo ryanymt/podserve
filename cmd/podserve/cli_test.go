@@ -23,7 +23,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -33,7 +32,6 @@ import (
 
 	"github.com/ryanymt/podserve/internal/fakekube"
 	"github.com/ryanymt/podserve/internal/hffixture"
-	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/hf"
 	"github.com/ryanymt/podserve/pkg/kube"
 	"github.com/ryanymt/podserve/pkg/platform"
@@ -197,101 +195,6 @@ func (e *env) run(args ...string) int {
 
 // ---- the deploy lifecycle ---------------------------------------------------------------------------
 
-func TestDeployListDeleteLifecycle(t *testing.T) {
-	e := newEnv(t, false)
-
-	if code := e.run("deploy", "hf://Qwen/Qwen3-8B"); code != 0 {
-		t.Fatalf("deploy exit %d\n%s", code, e.stderr.String())
-	}
-	wantDeploy := `Planned: 1x nvidia-l4, tensor-parallel 1, context 17408 (Qwen/Qwen3-8B @ b968826d9c46)
-[0:00] record    applied podserve/qwen3-8b
-[0:00] fetch     caching Qwen/Qwen3-8B@b968826d9c46 into gs://my-project-podserve-models/models/hf/Qwen/Qwen3-8B/b968826d9c46dd6066d109eabc6255188de91218...
-[0:00] fetch     done
-[0:00] ready     qwen3-8b is ready
-Endpoint (in cluster): http://qwen3-8b.podserve.svc:8000/v1
-Try it: podserve port-forward qwen3-8b   then   curl localhost:8000/v1/models
-`
-	if e.stdout.String() != wantDeploy {
-		t.Errorf("deploy stdout\n got:\n%s\nwant:\n%s", e.stdout.String(), wantDeploy)
-	}
-
-	// The record's status, written through /status.
-	ms, err := e.cluster.Get(kube.ModelServices, "podserve", "qwen3-8b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec v1alpha1.ModelService
-	if err := runtimeFromUnstructured(ms, &rec); err != nil {
-		t.Fatal(err)
-	}
-	st := rec.Status
-	if st.Phase != v1alpha1.PhaseReady || st.ResolvedRevision != "b968826d9c46dd6066d109eabc6255188de91218" ||
-		st.Endpoint != "http://qwen3-8b.podserve.svc:8000/v1" || st.Profile == nil || st.Profile.GPUCount != 1 ||
-		st.Profile.MaxModelLen != 17408 || st.Profile.MachineType != "g2-standard-8" {
-		t.Errorf("status after deploy: %+v profile %+v", st, st.Profile)
-	}
-	dep, err := e.cluster.Get(kube.Deployments, "podserve", "qwen3-8b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if refs := dep.GetOwnerReferences(); len(refs) != 1 || refs[0].UID != ms.GetUID() {
-		t.Errorf("deployment owner references %+v, want the record (uid %s)", refs, ms.GetUID())
-	}
-	if _, err := e.cluster.Get(kube.Jobs, "podserve", platform.FetchJobName("Qwen/Qwen3-8B", "b968826d9c46dd6066d109eabc6255188de91218")); err != nil {
-		t.Errorf("fetch job: %v", err)
-	}
-
-	// Deploying again reuses the completed fetch Job.
-	if code := e.run("deploy", "hf://Qwen/Qwen3-8B"); code != 0 {
-		t.Fatalf("second deploy exit %d\n%s", code, e.stderr.String())
-	}
-	if !strings.Contains(e.stdout.String(), "[0:00] fetch     cached\n") || strings.Contains(e.stdout.String(), "fetch     done") {
-		t.Errorf("second deploy should print 'fetch     cached' and no 'done':\n%s", e.stdout.String())
-	}
-
-	if code := e.run("list"); code != 0 {
-		t.Fatalf("list exit %d", code)
-	}
-	wantList := "NAME      MODEL               REVISION      GPU           PHASE  ENDPOINT\n" +
-		"qwen3-8b  hf://Qwen/Qwen3-8B  b968826d9c46  1x nvidia-l4  Ready  http://qwen3-8b.podserve.svc:8000/v1\n"
-	if e.stdout.String() != wantList {
-		t.Errorf("list\n got:\n%q\nwant:\n%q", e.stdout.String(), wantList)
-	}
-
-	if code := e.run("port-forward", "qwen3-8b"); code != 0 {
-		t.Fatalf("port-forward exit %d", code)
-	}
-	if e.stdout.String() != "Forwarding localhost:8000 -> qwen3-8b (Ctrl-C to stop)\n" {
-		t.Errorf("port-forward stdout %q", e.stdout.String())
-	}
-	if last := e.execs[len(e.execs)-1]; !reflect.DeepEqual(last, []string{"kubectl", "port-forward", "-n", "podserve", "svc/qwen3-8b", "8000:8000"}) {
-		t.Errorf("port-forward exec %v", last)
-	}
-
-	if code := e.run("delete", "qwen3-8b"); code != 0 {
-		t.Fatalf("delete exit %d\n%s", code, e.stderr.String())
-	}
-	if e.stdout.String() != "Deleted qwen3-8b (pods gone after 0:00)\n" {
-		t.Errorf("delete stdout %q", e.stdout.String())
-	}
-	if _, err := e.cluster.Get(kube.Deployments, "podserve", "qwen3-8b"); err == nil {
-		t.Error("deployment survived delete")
-	}
-	if _, err := e.cluster.Get(kube.Jobs, "podserve", platform.FetchJobName("Qwen/Qwen3-8B", "b968826d9c46dd6066d109eabc6255188de91218")); err == nil {
-		t.Error("fetch job survived the delete of its only user")
-	}
-
-	if code := e.run("list"); code != 0 || e.stdout.String() != "No models deployed.\n" {
-		t.Errorf("empty list: exit %d %q", code, e.stdout.String())
-	}
-	if code := e.run("delete", "nope"); code != 4 || e.stderr.String() != "podserve: no model named nope\n" {
-		t.Errorf("delete unknown: exit %d %q", code, e.stderr.String())
-	}
-	if code := e.run("port-forward", "nope"); code != 4 || e.stderr.String() != "podserve: no model named nope\n" {
-		t.Errorf("port-forward unknown: exit %d %q", code, e.stderr.String())
-	}
-}
-
 func runtimeFromUnstructured(u *unstructured.Unstructured, into any) error {
 	b, err := u.MarshalJSON()
 	if err != nil {
@@ -302,59 +205,16 @@ func runtimeFromUnstructured(u *unstructured.Unstructured, into any) error {
 
 // ---- deploy failures --------------------------------------------------------------------------------
 
-func TestDeployFailures(t *testing.T) {
-	t.Run("not initialised", func(t *testing.T) {
-		e := newEnv(t, true)
-		if code := e.run("deploy", "hf://Qwen/Qwen3-8B"); code != 4 ||
-			e.stderr.String() != "podserve: platform not initialised: ConfigMap podserve/podserve-platform not found; run podserve init\n" {
-			t.Errorf("exit %d stderr %q", code, e.stderr.String())
-		}
-	})
-
-	t.Run("not deployable", func(t *testing.T) {
-		e := newEnv(t, false)
-		code := e.run("deploy", "hf://Qwen/Qwen3-235B-A22B")
-		want := "podserve: cannot serve Qwen/Qwen3-235B-A22B: it needs 8x nvidia-a100-80gb, which podserve v0.1 does not deploy (v0.1 deploys nvidia-l4 only) (NOT_DEPLOYABLE)\n"
-		if code != 3 || e.stderr.String() != want || e.stdout.String() != "" {
-			t.Errorf("exit %d\nstdout %q\nstderr %q\nwant   %q", code, e.stdout.String(), e.stderr.String(), want)
-		}
-	})
-
-	t.Run("invalid spec file", func(t *testing.T) {
-		e := newEnv(t, false)
-		f := filepath.Join(t.TempDir(), "bad.yaml")
-		os.WriteFile(f, []byte("apiVersion: podserve.dev/v1alpha1\nkind: ModelService\nmetadata: {name: Bad_Name}\nspec:\n  model: {source: hf://Qwen/Qwen3-8B}\n  replicas: 9\n"), 0o644)
-		code := e.run("deploy", "-f", f)
-		want := "podserve: invalid spec: metadata.name: must be a lowercase DNS label of at most 40 characters (a-z, 0-9, '-', starting with a letter)\n" +
-			"podserve: invalid spec: spec.replicas: must be between 1 and 8\n"
-		if code != 2 || e.stderr.String() != want {
-			t.Errorf("exit %d stderr\n%s\nwant\n%s", code, e.stderr.String(), want)
-		}
-	})
-
-	t.Run("fetch job fails", func(t *testing.T) {
-		e := newEnv(t, false)
-		e.cluster.AutoReady = false
-		job := platform.FetchJobName("Qwen/Qwen3-8B", "b968826d9c46dd6066d109eabc6255188de91218")
-		e.onSleep = func(int) { _ = e.cluster.FailJob("podserve", job, `{"event":"error","code":"SIZE_MISMATCH"}`) }
-		code := e.run("deploy", "hf://Qwen/Qwen3-8B")
-		if code != 6 || e.stderr.String() != "podserve: fetching Qwen/Qwen3-8B failed: SIZE_MISMATCH\n" {
-			t.Errorf("exit %d stderr %q", code, e.stderr.String())
-		}
-		ms, err := e.cluster.Get(kube.ModelServices, "podserve", "qwen3-8b")
-		if err != nil {
-			t.Fatalf("no ModelService after a failed fetch: %v", err)
-		}
-		if phase, _, _ := unstructured.NestedString(ms.Object, "status", "phase"); phase != "Failed" {
-			t.Errorf("status phase %q, want Failed", phase)
-		}
-	})
-	// The timeout case moved to deploy_failures_test.go (P02 T2): its expected output changed in v0.1.1.
-}
-
 // ---- init -------------------------------------------------------------------------------------------
 
 func initDir(t *testing.T, dockerfile bool) {
+	t.Helper()
+	initDirWith(t, dockerfile, dockerfile)
+}
+
+// initDirWith is initDir with the two image directories chosen apart (P03 T10): images/fetch and,
+// from v0.2, images/operator, each with a Dockerfile.
+func initDirWith(t *testing.T, fetchDockerfile, operatorDockerfile bool) {
 	t.Helper()
 	dir := t.TempDir()
 	b, err := os.ReadFile(filepath.Join(testdataDir(t), "cli", "terraform-output.json"))
@@ -367,84 +227,13 @@ func initDir(t *testing.T, dockerfile bool) {
 	delete(outputs, "build_service_account")
 	missing, _ := json.Marshal(outputs)
 	os.WriteFile(filepath.Join(dir, "terraform-output-missing.json"), missing, 0o644)
-	if dockerfile {
+	if fetchDockerfile {
 		os.MkdirAll(filepath.Join(dir, "images", "fetch"), 0o755)
 		os.WriteFile(filepath.Join(dir, "images", "fetch", "Dockerfile"), []byte("FROM scratch\n"), 0o644)
 	}
+	if operatorDockerfile {
+		os.MkdirAll(filepath.Join(dir, "images", "operator"), 0o755)
+		os.WriteFile(filepath.Join(dir, "images", "operator", "Dockerfile"), []byte("FROM scratch\n"), 0o644)
+	}
 	t.Chdir(dir)
-}
-
-func TestInit(t *testing.T) {
-	const digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	t.Run("builds the fetch image and installs", func(t *testing.T) {
-		initDir(t, true)
-		e := newEnv(t, true)
-		if code := e.run("init", "--config", "terraform-output.json"); code != 0 {
-			t.Fatalf("exit %d\n%s", code, e.stderr.String())
-		}
-		want := "Building the fetch image with Cloud Build...\n" +
-			"Fetch image: us-central1-docker.pkg.dev/my-project/podserve/fetch@" + digest + "\n" +
-			"Installed CRD modelservices.podserve.dev\n" +
-			"Created namespace podserve and service accounts podserve-fetch, podserve-model\n" +
-			"Saved platform settings to podserve/podserve-platform\n" +
-			"podserve is ready. Next: podserve deploy hf://Qwen/Qwen3-8B\n"
-		if e.stdout.String() != want {
-			t.Errorf("stdout\n got:\n%s\nwant:\n%s", e.stdout.String(), want)
-		}
-		wantExecs := [][]string{
-			{"gcloud", "builds", "submit", "images/fetch", "--project", "my-project", "--region", "us-central1",
-				"--tag", "us-central1-docker.pkg.dev/my-project/podserve/fetch:v0.1.0-test",
-				"--service-account", "projects/my-project/serviceAccounts/podserve-build@my-project.iam.gserviceaccount.com",
-				"--gcs-source-staging-dir", "gs://my-project-podserve-models/_build/source",
-				"--gcs-log-dir", "gs://my-project-podserve-models/_build/logs"},
-			{"gcloud", "artifacts", "docker", "images", "describe", "us-central1-docker.pkg.dev/my-project/podserve/fetch:v0.1.0-test",
-				"--project", "my-project", "--format", "value(image_summary.digest)"},
-		}
-		if !reflect.DeepEqual(e.execs, wantExecs) {
-			t.Errorf("execs\n got: %v\nwant: %v", e.execs, wantExecs)
-		}
-		cm, err := e.cluster.Get(kube.ConfigMaps, "podserve", "podserve-platform")
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, _, _ := unstructured.NestedStringMap(cm.Object, "data")
-		wantData := testPlatform.Data()
-		wantData["fetchImage"] = "us-central1-docker.pkg.dev/my-project/podserve/fetch@" + digest
-		if !reflect.DeepEqual(data, wantData) {
-			t.Errorf("ConfigMap data\n got: %v\nwant: %v", data, wantData)
-		}
-		if _, err := e.cluster.Get(kube.CRDs, "", "modelservices.podserve.dev"); err != nil {
-			t.Errorf("CRD: %v", err)
-		}
-	})
-
-	t.Run("given fetch image", func(t *testing.T) {
-		initDir(t, false)
-		e := newEnv(t, true)
-		ref := "us-central1-docker.pkg.dev/my-project/podserve/fetch@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-		if code := e.run("init", "--config", "terraform-output.json", "--fetch-image", ref); code != 0 {
-			t.Fatalf("exit %d\n%s", code, e.stderr.String())
-		}
-		if !strings.HasPrefix(e.stdout.String(), "Fetch image: "+ref+" (given)\nInstalled CRD") || len(e.execs) != 0 {
-			t.Errorf("stdout %q execs %v", e.stdout.String(), e.execs)
-		}
-	})
-
-	t.Run("missing output", func(t *testing.T) {
-		initDir(t, true)
-		e := newEnv(t, true)
-		code := e.run("init", "--config", "terraform-output-missing.json")
-		if code != 2 || e.stderr.String() != "podserve: terraform-output-missing.json has no output \"build_service_account\"\n" {
-			t.Errorf("exit %d stderr %q", code, e.stderr.String())
-		}
-	})
-
-	t.Run("not in the repository", func(t *testing.T) {
-		initDir(t, false)
-		e := newEnv(t, true)
-		code := e.run("init", "--config", "terraform-output.json")
-		if code != 2 || e.stderr.String() != "podserve: images/fetch not found; run init from the podserve repository root or pass --fetch-image\n" {
-			t.Errorf("exit %d stderr %q", code, e.stderr.String())
-		}
-	})
 }

@@ -105,9 +105,13 @@ gcloud container clusters get-credentials podserve --region $REGION --project $P
 
 - `get-credentials` writes a kubeconfig entry for the cluster's DNS endpoint and makes it the
   current context.
-- `podserve init` takes about **45 seconds**. It builds the fetch image with Cloud Build into your
-  registry. Then it installs the `ModelService` CRD, the `podserve` namespace, two Kubernetes
-  service accounts, and a ConfigMap with the platform settings.
+- `podserve init` takes a few minutes. It builds two images with Cloud Build into your registry:
+  the fetch job's and the operator's.
+- Then it installs:
+  - the `ModelService` CRD, the `podserve` namespace and a ConfigMap with the platform settings;
+  - the operator, which deploys and watches your models;
+  - the gateway: one internal endpoint for every model, routed by the request's `model`.
+- GKE takes about 10 minutes to give the gateway its address. `init` doesn't wait for it.
 
 It ends with:
 
@@ -169,13 +173,16 @@ If the model can't start, `deploy` doesn't wait out its timeout:
 See [When something goes wrong](#when-something-goes-wrong). `./podserve status qwen3-8b` shows a
 model's phase, its stage and the reason at any time.
 
+The operator does the work; `deploy` shows its progress. The last stage, `route`, waits until a
+request through the gateway reaches the model, which can take a few minutes for a new model.
+
 ### Talk to it
 
-The endpoint is reachable only inside the cluster in v0.1, so forward a port. Leave this running in
-a second terminal:
+The gateway is internal: reachable from inside your VPC, not from the internet. From your machine,
+forward a port to it. Leave this running in a second terminal:
 
 ```bash
-./podserve port-forward qwen3-8b
+./podserve port-forward
 ```
 
 Then:
@@ -185,7 +192,9 @@ curl localhost:8000/v1/models
 curl localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"Qwen/Qwen3-8B","messages":[{"role":"user","content":"In one sentence: what is Kubernetes? /no_think"}],"max_tokens":80,"temperature":0}'
 ```
 
-- The model name in requests is the Hugging Face repo id.
+- The model name in requests is the Hugging Face repo id. It picks the model: every model you
+  deploy answers on the same endpoint.
+- A model that isn't deployed gets an OpenAI-style 404 that lists the deployed ones.
 - Streaming (`"stream": true`) works too.
 - `/no_think` turns off Qwen3's reasoning block for a short answer.
 
@@ -213,8 +222,14 @@ The plan picks two L4s with tensor parallelism and the model's full 40,960-token
 
 ```bash
 ./podserve delete qwen3-8b
+kubectl delete namespace podserve
+while gcloud compute network-endpoint-groups list --project $PROJECT --filter 'name~^k8s1-.*-podserve-' --format 'value(name)' | grep -q .; do sleep 15; done
 terraform -chdir=deploy/terraform destroy
 ```
+
+- **The namespace goes first,** and the gateway with it. GKE removes the gateway's load balancer and
+  its network endpoint groups (NEGs) a few minutes later. The loop waits for the NEGs, since
+  `destroy` can't delete the network while one is left.
 
 - **`podserve delete`** removes the model's objects. Its pods are gone in seconds, and Autopilot
   releases the GPU machine about two minutes later. The cached weights stay in the bucket.

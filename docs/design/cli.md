@@ -16,6 +16,7 @@ literal. Normal output goes to stdout; errors go to stderr, prefixed `podserve: 
 | 5 | timed out waiting |
 | 6 | the fetch Job failed (`GATED_NO_TOKEN`, `NO_SAFETENSORS`, size mismatch, other) |
 | 7 | the model failed to start (`deploy`: a crash loop, an image that can't be pulled, a container that can't be created; D-028) |
+| 8 | no operator answered (v0.2, D13): `deploy` saw no attempt for its spec, or the status stopped changing; `init` waited 10 minutes for the operator to start |
 
 ## Output formats
 
@@ -109,6 +110,13 @@ and runs no `gcloud`.
 - **The quota:** the catalogue's metric for the profile's GPU type (`catalog/gpus.yaml`, `quota`):
   `spot` with `--spot` (the default), `onDemand` with `--spot=false`. For L4 they are
   `PREEMPTIBLE_NVIDIA_L4_GPUS` and `NVIDIA_L4_GPUS`.
+- **The spot fallback** (D3; P03 T19 finding 5; owner, 2026-12-01): a project without preemptible
+  quota runs spot VMs on the standard quota (Google's documented rule; P02's run 5a and T19's B7 saw
+  it). So for spot, when the spot metric is listed with limit 0, the check is of the `onDemand`
+  metric instead. The line names the metric that applies, and says why:
+  `spot NVIDIA_L4_GPUS (no PREEMPTIBLE_NVIDIA_L4_GPUS quota) in …`. A spot metric the region doesn't
+  list is "not checked", as before, with no fallback. `-o json`'s `metric` is the metric that
+  applies; its keys don't change.
 - **The numbers** come from one run:
   ```
   gcloud compute regions describe <REGION> --project <PROJECT> --format=json --quiet
@@ -122,9 +130,13 @@ and runs no `gcloud`.
   ```
   Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1
   Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 15, free 1, need 2 (short by 1)
-  Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 0, in use 0, free 0, need 1 (no quota)
+  Quota:        spot NVIDIA_L4_GPUS (no PREEMPTIBLE_NVIDIA_L4_GPUS quota) in us-central1, project my-project: limit 16, in use 0, free 16, need 1
+  Quota:        spot NVIDIA_L4_GPUS (no PREEMPTIBLE_NVIDIA_L4_GPUS quota) in us-central1, project my-project: limit 0, in use 0, free 0, need 1 (no quota)
+  Quota:        on-demand NVIDIA_L4_GPUS in us-central1, project my-project: limit 0, in use 0, free 0, need 1 (no quota)
   Quota:        not checked (<WHY>)
   ```
+  The third and fourth lines are the spot fallback: the spot limit is 0, so the standard quota
+  applies; in the fourth, both limits are 0.
   The general form is `<CAPACITY> <METRIC> in <REGION>, project <PROJECT>: limit <L>, in use <U>,
   free <F>, need <N>`, where `<CAPACITY>` is `spot` or `on-demand`.
 - **Not checked,** `<WHY>`:
@@ -168,7 +180,7 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 | `UNKNOWN_GPU_TYPE` | `unknown GPU type <TYPE>; known types: <T1>, <T2>, ...` (catalogue order) |
 | `DOES_NOT_FIT` | `needs about <W> GiB for weights; the largest option tried (<N>x <TYPE>) has room for <R> GiB`, or, when no shape suits the attention heads, `needs about <W> GiB for weights; no catalogued GPU shape suits its <H> attention heads` |
 | `NOT_DEPLOYABLE` | (CLI only) `it needs <N>x <TYPE>, which podserve v0.1 does not deploy (v0.1 deploys nvidia-l4 only)` |
-| `NO_GPU_QUOTA` | (`deploy` only) `project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try …`: see `deploy`, "Quota preflight" |
+| `NO_GPU_QUOTA` | (`deploy` only) `project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try …`, or for spot `project <PROJECT> has no <SPOT METRIC> or <METRIC> quota in <REGION> (both limits 0); request either one`: see `deploy`, "Quota preflight" |
 
 `<DETAIL>` for `INVALID_CONFIG`:
 
@@ -187,7 +199,7 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 | Not found | `podserve: <ORG/MODEL>@<REV> not found on the Hugging Face Hub` | 4 |
 | Access denied | `podserve: the Hugging Face Hub refused access to <ORG/MODEL> with this token; accept the model's licence on huggingface.co` | 3 |
 
-## `podserve init --config FILE [--fetch-image REF]`
+## `podserve init --config FILE [--fetch-image REF] [--operator-image REF]`
 
 - **Reads** `FILE`, which is `terraform output -json`. The required outputs are listed in
   `platform.md`. A missing output prints `podserve: <FILE> has no output "<NAME>"` and exits 2.
@@ -219,6 +231,73 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
   podserve is ready. Next: podserve deploy hf://Qwen/Qwen3-8B
   ```
   With `--fetch-image`, the first two lines are replaced by `Fetch image: <REF> (given)`.
+
+**v0.2 adds the operator and the gateway** (D10, D11, D19).
+- **Builds the operator image,** after the fetch image and unless `--operator-image` is given. It
+  runs from the repository root. Both image directories are checked before either build runs, the
+  fetch image's first: `images/operator/Dockerfile` must exist, otherwise it prints
+  `podserve: images/operator not found; run init from the podserve repository root or pass --operator-image`
+  and exits 2. Two commands are exec'd, their output going to stderr:
+  ```
+  gcloud builds submit . --project <PROJECT> --region <REGION> \
+    --config images/operator/cloudbuild.yaml --substitutions _IMAGE=<IMAGES_REPO>/operator:<TAG>,_VERSION=<VERSION> \
+    --service-account projects/<PROJECT>/serviceAccounts/<BUILD_SA> \
+    --gcs-source-staging-dir gs://<BUCKET>/_build/source --gcs-log-dir gs://<BUCKET>/_build/logs
+  gcloud artifacts docker images describe <IMAGES_REPO>/operator:<TAG> --project <PROJECT> \
+    --format value(image_summary.digest)
+  ```
+  The image reference is `<IMAGES_REPO>/operator@<DIGEST>`, saved as the ConfigMap's
+  `operatorImage`. `<VERSION>` is the string `podserve version` prints, `+` and all. The build
+  passes it to `go build -ldflags "-X main.version=<VERSION>"`. So the operator reports the version
+  of the CLI that installed it, and records it in every cache marker it writes, through the fetch
+  Job's `PODSERVE_VERSION` (F3). Go's build info is empty in Cloud Build, which gets no `.git`.
+- **Applies,** after the ConfigMap, with server-side apply:
+  - the operator's install objects;
+  - the endpoint pickers' shared ConfigMap, service account, Role and RoleBinding;
+  - the router's objects;
+  - the Gateway and its catch-all route.
+
+  `platform.md` names each object. `pkg/render` renders them (T12) and `kube.Install` applies them.
+- **Doesn't wait for the Gateway.** In T9 a new Gateway took about 10 minutes to answer, which is
+  less than the first model's fetch. The forwarder refuses connections until it has an address
+  (D12).
+- **Waits for the operator** (T19's finding, the owner's choice on 2026-12-01). After the Gateway
+  line, `init` reads the Deployment `podserve/podserve-operator` until it runs a Ready pod of its
+  current template:
+  - **Ready** means `status.observedGeneration` ≥ `metadata.generation`, and both
+    `status.updatedReplicas` and `status.readyReplicas` ≥ 1. The Deployment is one replica with
+    the `Recreate` strategy, so an old pod never counts. A missing Deployment is not ready; any
+    other read error prints `podserve: <ERROR>` and exits 1.
+  - **The reads:** the first at once, then every 5 seconds.
+  - **If the first read isn't ready,** it prints this once:
+    ```
+    Waiting for the operator to start (on a new cluster, Autopilot adds a node first: about 2 minutes)...
+    ```
+  - **When a read is ready,** it goes on to `podserve is ready`.
+  - **When a read isn't ready and 10 minutes have passed since the first,** it prints this and
+    exits 8:
+    ```
+    podserve: the operator isn't running after 10m0s; check it with: kubectl -n podserve get deploy podserve-operator
+    ```
+  - **Why:** in T19, on a new Autopilot cluster, the operator's pod waited about 90 seconds for the
+    cluster's first node. `deploy`, run right after `init` as the quickstart does, gave up after its
+    60 seconds and exited 8. `podserve is ready` now means the operator is running.
+- **Prints,** in v0.2:
+  ```
+  Building the fetch image with Cloud Build...
+  Fetch image: <IMAGE_REF>
+  Building the operator image with Cloud Build...
+  Operator image: <IMAGE_REF>
+  Installed CRD modelservices.podserve.dev
+  Created namespace podserve and service accounts podserve-fetch, podserve-model
+  Saved platform settings to podserve/podserve-platform
+  Installed the operator (podserve/podserve-operator)
+  Installed the gateway (podserve/podserve-gateway); GKE gives it an address in about 10 minutes
+  podserve is ready. Next: podserve deploy hf://Qwen/Qwen3-8B
+  ```
+  With `--operator-image`, its two lines are replaced by `Operator image: <REF> (given)`. When the
+  operator isn't running at the first read, the waiting line comes between the Gateway line and
+  `podserve is ready`.
 
 ## `podserve deploy (SOURCE [flags] | -f FILE) [--dry-run] [--timeout D]`
 
@@ -275,143 +354,165 @@ What it prints, by case:
   warning: quota: spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 15, free 1, need 2 (short by 1)
   warning: quota: not checked (gcloud timed out after 10s)
   ```
-- **No quota** (`limit` 0): a refusal, exit 3, and nothing is created:
-  ```
-  podserve: cannot serve <ORG/MODEL>: project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try on-demand with --spot=false (NO_GPU_QUOTA)
-  ```
-  For on-demand, the end reads `or try spot with --spot=true (NO_GPU_QUOTA)`.
+- **No quota** (`limit` 0 for the metric that applies): a refusal, exit 3, and nothing is created.
+  - **Spot:** only when both limits are 0, since a spot limit of 0 falls back to the standard
+    quota (`plan`, "The spot fallback"):
+    ```
+    podserve: cannot serve <ORG/MODEL>: project <PROJECT> has no <SPOT METRIC> or <METRIC> quota in <REGION> (both limits 0); request either one (NO_GPU_QUOTA)
+    ```
+  - **On-demand:**
+    ```
+    podserve: cannot serve <ORG/MODEL>: project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try spot with --spot=true (NO_GPU_QUOTA)
+    ```
+  - **A spot request with no on-demand metric in the catalogue** (none today) refuses at a spot
+    limit of 0, as before: `… (limit 0); request it, or try on-demand with --spot=false`.
+- **The request:** `quota.Request.Standard` is the GPU type's on-demand metric, set by `plan` and
+  `deploy` alike.
 
 `usage` counts every GPU in use in the region, this model's own included. The Deployment's
 `Recreate` strategy frees them before its new pods start, so redeploying a running model can warn
 when it needn't. `--dry-run` skips the preflight.
 
-**`--dry-run`** prints the rendered objects as YAML documents separated by `---`: the ModelService,
-the fetch Job, the Deployment, the Service, the PodMonitoring. Owner references carry uid
+**`--dry-run`** prints the rendered objects as YAML documents separated by `---`: the ModelService
+(with the annotations `deploy` would set), the fetch Job, the Deployment, the Service, the
+PodMonitoring, then the InferencePool, the endpoint picker's Deployment and Service, the pool's
+HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute. The operator renders the same objects with
+the same functions (`platform.md`). Owner references carry uid
 `00000000-0000-0000-0000-000000000000`. It writes nothing to the cluster, but it reads the platform
 ConfigMap. Exit 0.
 
-**Steps.** A stage line is printed as the stage is reached, with elapsed time since `deploy` started
-as `m:ss`. The stage name is padded to 10 columns. The CLI prints the `record` and `fetch` lines
-itself, around its calls to `pkg/kube`. The `node`, `image`, `loading` and `ready` lines come from
-`kube.Options.Progress` during `WaitReady`, which reports the stage each time it changes, and
-always `ready` on success. So a deployment that's ready at the first check prints only the `ready`
-line. The CLI passes its own clock (`deps.Now` and `deps.Sleep`) to `kube.Options.Clock`.
+### `deploy` as a client (v0.2, D13, D14)
+
+From v0.2 the operator does the work: it plans again, fetches, creates the children, classifies the
+pods, stops a failed model and writes the status. `deploy` writes the spec, then **only reads the
+status**. It prints the same lines and exits with the same codes as v0.1, and it never writes the
+status or scales a Deployment itself.
+
+**Applying.**
+1. Read the ModelService, if one exists.
+2. Server-side apply the spec (field manager `podserve`), as v0.1 did.
+3. Set the annotations with one JSON merge patch on `metadata.annotations` (`modelservice.md`):
+   - `podserve.dev/start-timeout` is `--timeout` as a Go duration (`30m0s`);
+   - `podserve.dev/restarted-at` is the current time in RFC 3339, set only when the existing model's
+     `status.phase` was `Failed`. A stopped model restarts even with an unchanged spec (D14).
+4. Read back `metadata.generation` (`<G>`) and the `restarted-at` value (`<R>`, `""` for none).
+   **Its attempt** is a `status.attempt` with `generation` `<G>` and `restartedAt` `<R>`.
+5. Print `[m:ss] record    applied podserve/<NAME>`.
+
+**Waiting for the operator.**
+- `deploy` reads the ModelService every 2 seconds until its attempt appears. After 60 seconds without
+  one, it prints this and exits 8:
+  ```
+  podserve: no operator answered: <NAME> has no attempt for generation <G> after 60s; check the operator with: kubectl -n podserve get deploy podserve-operator
+  ```
+- Then it follows the status, reading it every 5 seconds. If the status hasn't changed for the start
+  timeout plus 2 minutes, it prints this and exits 8:
+  ```
+  podserve: no operator answered: <NAME>'s status hasn't changed for <D>; check the operator with: kubectl -n podserve logs deploy/podserve-operator
+  ```
+- A status from an older attempt is never read as this one's.
+
+**Steps.** A stage line is printed each time `status.stage` changes, with the elapsed time since
+`deploy` started as `m:ss` and the stage name padded to 10 columns. The texts are v0.1's, plus
+`route`:
 ```
 [0:01] record    applied podserve/<NAME>
-[0:01] fetch     caching <ORG/MODEL>@<SHA12> into gs://<BUCKET>/models/hf/<ORG/MODEL>/<SHA>...
-[0:06] fetch     done
-[0:06] node      waiting for a GPU node (<N>x <TYPE>, spot)
+[0:03] fetch     caching <ORG/MODEL>@<SHA12> into gs://<BUCKET>/models/hf/<ORG/MODEL>/<SHA>...
+[0:09] fetch     done
+[0:09] node      waiting for a GPU node (<N>x <TYPE>, spot)
 [2:51] image     pulling the vLLM image
 [2:54] loading   loading weights and warming up
-[7:21] ready     <NAME> is ready
-Endpoint (in cluster): http://<NAME>.podserve.svc:8000/v1
-Try it: podserve port-forward <NAME>   then   curl localhost:8000/v1/models
+[7:21] route     waiting for the gateway to route <SERVED>
+[9:40] ready     <NAME> is ready
+Endpoint (in the VPC): http://<GATEWAY_ADDRESS>/v1 (model "<SERVED>")
+Try it: podserve port-forward   then   curl localhost:8000/v1/models
 ```
-- **The fetch line** names the revision by its first 12 characters, and the GCS prefix with the full
-  40-character `<SHA>`, which is where the weights are.
-- **Cached weights:** when the fetch Job is already complete, or finds the marker, the second fetch
-  line reads `fetch     cached` and has no `done` line.
-- **On-demand:** the node line says `on-demand` instead of `spot`.
-- **Falling back:** when the pods go back to an earlier stage, that stage's line prints again. For
-  example, a spot node is reclaimed during `loading`, and the ReplicaSet's new pod waits for a node:
-  ```
-  [15:49] loading   loading weights and warming up
-  [18:04] node      waiting for a GPU node (2x nvidia-l4, spot)
-  [18:34] node      FailedScaleUp: Node scale up in zones us-central1-c associated with this pod failed: GCE out of resources. Pod is at risk of not being scheduled.
-  ```
-  A reclaimed pod that Kubernetes removes before it is seen to end leaves no `TerminationByKubelet`
-  reason; the stage line is then the only sign.
-- **Readiness** counts only the newest pod template's pods (D-036): the Deployment's
-  `observedGeneration` has caught up with its `generation`, and `updatedReplicas` and
-  `readyReplicas` both equal `spec.replicas`.
-- **Status:** written through `/status`: `Caching` during fetch, `Deploying` after, `Ready` at the
-  end, `Failed` with a message on failure or timeout.
+- **The fetch line** prints the first time the attempt's `status.stage` is `fetch`. It uses the
+  revision `deploy` planned locally (`<SHA>`, and its first 12 characters for `<SHA12>`) and the
+  platform's bucket. The second fetch line prints when `status.fetch.outcome` becomes `copied`
+  (`done`) or `cached` or `reused` (`cached`). The operator usually writes the outcome and the next
+  stage together, so the second fetch line prints before that read's stage line (found in T19).
+- **The node line** says `on-demand` instead of `spot` when `spec.accelerator.spot` is false.
+- **Falling back:** when the stage goes back to an earlier one, its line prints again, as in v0.1.
+- **A model already `Ready`** for this attempt prints only its `ready` line and the endpoint lines.
+- **`<GATEWAY_ADDRESS>`** is taken from `status.endpoint`, which the operator writes once a probe
+  through the Gateway has reached the model (D11).
 
-**Waiting reasons** (D-026). While it waits, `deploy` prints the reason each time it changes, on its
-own line under the current stage, from `kube.Options.Reason`:
+**Waiting reasons.** While it waits, `deploy` prints `status.reason` and `status.reasonMessage` as a
+reason line:
+- **Format:** `[m:ss] <STAGE padded to 10 columns><REASON>: <MESSAGE>`.
+- **When:** each time the reason or its message changes, and for the first reason after each stage
+  line.
+- **Cutting:** the message is cut to 200 characters, as in v0.1.
+
+The reasons are v0.1's, which the operator now computes with the same rules (D15, "Which reason
+counts" below), plus:
+- `RouteNotReady` in the `route` stage (`operator.md`, the readiness probe);
+- `PlatformNotInitialised` and `HubUnavailable`, while the operator can't plan;
+- for `FailedScaleUp` and `NotTriggerScaleUp`, the autoscaler's cause, appended by the operator
+  (D16, `operator.md`).
+
+**When its attempt fails,** `deploy` prints by `status.failure.kind` and exits:
+
+| Kind | Output (stderr) | Exit |
+|---|---|---|
+| `FetchFailed` | `podserve: <failure.message>`; for code `GATED_NO_TOKEN` also `podserve: add a token with: gcloud secrets versions add <SECRET_NAME> --data-file=-` | 6 |
+| `StartFailed` | the block below | 7 |
+| `Timeout` | `podserve: <NAME> <failure.message>`, then the stop line | 5 |
+| `Refused` | `podserve: <failure.message>` | 3 |
+| `Invalid` | `podserve: invalid spec: <failure.message>` | 2 |
+
+`StartFailed` prints v0.1's block from the failure record:
 ```
-[7:55] node      waiting for a GPU node (1x nvidia-l4, spot)
-[7:56] node      TriggeredScaleUp: Autopilot is adding a node
-[9:42] node      TerminationByKubelet: Pod was terminated in response to imminent node shutdown.
-```
-- **Format:** `[m:ss] <STAGE padded to 10 columns><REASON>: <MESSAGE>`. The stage is the current
-  stage.
-- **The message** is Kubernetes' message, with its whitespace collapsed to single spaces (that is
-  `Diagnosis.Message`). On a reason line, a message longer than 200 characters keeps its first 199
-  and ends with `…`. The failure output, the timeout error, the stored status and `podserve status`
-  carry the whole message: an image error's cause (`not found`, `must be lowercase`) comes at its
-  end. The exception is `TriggeredScaleUp`, whose message is always
-  `Autopilot is adding a node`: Autopilot's own text is a list of instance groups.
-- **When a reason line prints:** when the reason or its message differs from the last one printed,
-  and for the first reason after each stage line. The same reason and message don't repeat while
-  they stay current, so Autopilot's retries print a line only when its verdict changes: another
-  zone out of resources, a back-off, a new scale-up after a stage change.
-- **Which reason counts.** Scale-up events count only while a pod of the newest template is
-  unscheduled, and only that pod's latest. When several reasons apply, the first in this order wins:
-  `FailedScaleUp` or `NotTriggerScaleUp`, then `TerminationByKubelet`, then `ErrImagePull`, then
-  `TriggeredScaleUp`.
-- **The reasons:**
-  - `TriggeredScaleUp`, `FailedScaleUp` and `NotTriggerScaleUp`: Autopilot's scale-up events for a
-    pod;
-  - `TerminationByKubelet`: a pod of the newest template ended before Ready, for example when its spot
-    node was reclaimed (its `DisruptionTarget` condition), and its ReplicaSet starts another;
-  - `ErrImagePull`: an image pull that has been failing for less than 2 minutes.
-- **Not printed:** `FailedScheduling` events. They repeat during every cold start while Autopilot adds
-  a node.
-
-**A model that can't start** (D-026, D-027). The deploy fails when a pod of the newest template has:
-- a container waiting with `CrashLoopBackOff`, `InvalidImageName`, `CreateContainerConfigError` or
-  `CreateContainerError`;
-- or an image pull failing (`ErrImagePull`, `ImagePullBackOff`) for 2 minutes or more, counted from
-  the first `Failed` event for the pod.
-
-For an image pull, the message is the registry's own error: the message of the pod's latest `Failed`
-event that starts with `Failed to pull image`, or the container's waiting message if there is no
-such event. The same message is used for the `ErrImagePull` waiting reason during the 2 minutes.
-
-Then `deploy`:
-1. writes `Failed`, with the message `<REASON>: <MESSAGE>`;
-2. scales the Deployment to zero with a JSON merge patch on `spec.replicas`, so Autopilot releases
-   the GPU node;
-3. prints, on stderr:
-```
-podserve: <NAME> failed to start: <REASON>: <MESSAGE>
-  last run: exit code <N> (<TERMINATION_REASON>)
+podserve: <NAME> failed to start: <failure.message>
+  last run: exit code <failure.lastExitCode> (<failure.lastTerminationReason>)
   last lines of the vllm container's log:
-    <LINE>
+    <failure.logTail line>
     …
 podserve: stopped <NAME> (replicas 0) so its GPU is released; fix it and run podserve deploy again, or podserve delete <NAME>
 ```
-4. exits 7.
+- **`last run`** prints when `lastExitCode` is set.
+- **The log lines** print when `logTail` isn't empty. Otherwise, when `logError` is set, they are
+  replaced by `  vllm container's log unavailable: <failure.logError>`.
+- **The stop line:** the operator writes the failure first and stops the model after (D13). So
+  `deploy`, having seen `Failed`, waits up to 30 seconds for `status.stage` `stopped` or
+  `failure.stopError`. With `stopError`, the last line is
+  `podserve: could not stop <NAME>: <failure.stopError>; run podserve delete <NAME>`. With neither,
+  it prints the stopped line.
+- **A timeout's stop line** ends `see: podserve status <NAME>`, as in v0.1.
 
-The `last run` and log lines appear for `CrashLoopBackOff` only. The log is the container's previous
-run, at most 20 lines. If it can't be read, the two log lines are replaced by
-`  vllm container's log unavailable: <ERROR>`, and the failure is reported anyway.
+**Which reason counts** (D15, D-026), as the operator classifies.
+- **Order:** when several reasons apply, the first in this order wins: `FailedScaleUp` or
+  `NotTriggerScaleUp`, then `TerminationByKubelet`, then `ErrImagePull`, then `TriggeredScaleUp`.
+- **Scale-up events** count only while a pod of the newest template is unscheduled, and only that
+  pod's latest.
+- **The message** is Kubernetes', whitespace collapsed. `TriggeredScaleUp`'s is always
+  `Autopilot is adding a node`.
+- **Not reported:** `FailedScheduling` events.
+- **Failures:** a container waiting with `CrashLoopBackOff`, `InvalidImageName`,
+  `CreateContainerConfigError` or `CreateContainerError`. Also a container of the newest template
+  restarted twice or more with a non-zero last exit and a `BackOff` event (D15, the earlier catch).
+  Also an image pull failing for 2 minutes or more, whose message is the registry's own error.
+- **The image-pull message** is the message of the pod's latest `Failed` event that starts with
+  `Failed to pull image`, or the container's waiting message if there is no such event. It is used
+  for the `ErrImagePull` waiting reason too. The 2 minutes count from the first `Failed` event.
+- **Readiness counts only the newest pod template's pods** (D-036): the Deployment's
+  `observedGeneration` has caught up with its `generation`, and `updatedReplicas` and `readyReplicas`
+  both equal `spec.replicas`.
+- **`TerminationByKubelet`:** a pod of the newest template ended before Ready, for example when its
+  spot node was reclaimed (its `DisruptionTarget` condition), and its ReplicaSet starts another. A
+  reclaimed pod that Kubernetes removes before it is seen to end leaves no reason; the stage line
+  falling back is then the only sign.
 
-**Timeout.** It works the same way, but exits 5:
-1. it writes `Failed`, with the message `not ready after <D> (stage: <STAGE>)`, plus
-   `; last reason: <REASON>: <MESSAGE>` when there was one;
-2. it scales the Deployment to zero;
-3. it prints:
-```
-podserve: <NAME> not ready after <D> (stage: <STAGE>); last reason: <REASON>: <MESSAGE>
-podserve: stopped <NAME> (replicas 0) so its GPU is released; see: podserve status <NAME>
-```
-The `; last reason: …` part is left out when no reason was seen.
+**Deploying again** applies the full spec. A changed spec, or a stopped model, starts a new attempt.
+An unchanged spec of a running model follows its current attempt.
 
-**If the stop itself fails** (after a failure or a timeout), the last line becomes
-`podserve: could not stop <NAME>: <ERROR>; run podserve delete <NAME>`. The exit code stays 7 or 5.
-
-**Deploying again** applies the full Deployment, so its replica count comes back from the spec.
-
-**Failures:**
+**Failures before the operator:**
 
 | Case | stderr | Exit |
 |---|---|---|
 | No GPU quota | as above (Quota preflight) | 3 |
-| Fetch Job failed | `podserve: fetching <ORG/MODEL> failed: <CODE>` plus a hint for `GATED_NO_TOKEN`: `add a token with: gcloud secrets versions add <SECRET_NAME> --data-file=-` | 6 |
-| The model can't start | as above | 7 |
-| Timeout | as above | 5 |
+| A refusal, or `NOT_DEPLOYABLE` | the `plan` error line (Planning) | 3 |
 | Platform not initialised | `podserve: platform not initialised: ConfigMap podserve/podserve-platform not found; run podserve init` | 4 |
 
 ## `podserve list [-o text|json]`
@@ -426,6 +527,7 @@ qwen3-8b   hf://Qwen/Qwen3-8B   b968826d9c46  1x nvidia-l4   Ready   http://qwen
   the first 12 characters of `status.resolvedRevision`, and `MODEL` the spec's source.
 - **Empty:** `No models deployed.`
 - **JSON:** an array of `{"name", "source", "revision", "gpuType", "gpuCount", "phase", "endpoint"}`.
+- **v0.2:** unchanged. `ENDPOINT` is `status.endpoint`, the gateway's URL once the model is `Ready`.
 
 ## `podserve status NAME [-o text|json]`
 
@@ -443,21 +545,19 @@ Endpoint:  http://qwen3-8b.podserve.svc:8000/v1
   - `Model` is the spec's source, `@`, and the first 12 characters of `status.resolvedRevision`.
   - `GPU` is `<COUNT>x <TYPE>, spot` (or `on-demand`) from the status profile and
     `spec.accelerator.spot`.
-- **A stopped model.** If its phase is `Failed`, or its Deployment has zero replicas, nothing is
-  read from pods:
-  - `Stage` is `stopped (replicas 0)`, or `-` when there's no Deployment;
-  - `Reason` is `status.message`.
-- **A model being fetched** (validation finding F1). If its phase is `Pending` or `Caching`, nothing
-  is read from pods either, whether or not a Deployment exists (a redeploy's old one may):
-  - `Stage` is `fetch`;
-  - `Reason` is `status.message`, or `-` when it is empty.
-- **Otherwise** `Stage`, `Reason` and the message come from the same diagnosis as `deploy`
-  (`kube.Diagnose`, D-025). For a ready model, `Stage` is `ready` and `Reason` is `-`.
+- **v0.2: from the status only** (D13). `status` reads no pods; the operator classifies them.
+  - **A `Failed` model:** `Stage` is `stopped (replicas 0)` when `status.stage` is `stopped`,
+    otherwise `status.stage`. `Reason` is `status.message`.
+  - **Otherwise:** `Stage` is `status.stage`, or `-` when empty. `Reason` is
+    `<REASON>: <REASON_MESSAGE>` from `status.reason` and `status.reasonMessage`, or `-` when there's
+    no reason.
+  - **For a ready model,** `Stage` is `ready` and `Reason` is `-`.
 - **`-o json`** prints one object: `{"name", "source", "revision", "gpuType", "gpuCount", "spot",
   "phase", "stage", "reason", "message", "endpoint"}`.
-  - `stage` is one of `fetch`, `node`, `image`, `loading`, `ready`, `stopped`, or `""`.
-  - `reason` is the reason code, `""` for none; `message` is its message. For a stopped model, or
-    one being fetched, `reason` is `""` and `message` is `status.message`.
+  - `stage` is `status.stage`: one of `fetch`, `node`, `image`, `loading`, `route`, `ready`,
+    `stopped`, or `""`.
+  - `reason` is `status.reason`, `""` for none.
+  - `message` is `status.reasonMessage`, or for a `Failed` model `status.message`.
   - `gpuCount` is a number, and `spot` is a boolean.
 
 | Case | stderr | Exit |
@@ -467,17 +567,54 @@ Endpoint:  http://qwen3-8b.podserve.svc:8000/v1
 
 ## `podserve delete NAME [--timeout D]`
 
-Default timeout `10m`. It deletes the ModelService, waits until its pods are gone, and removes the
-revision's finished fetch Job when no other ModelService uses that revision. It prints
-`Deleted <NAME> (pods gone after <m:ss>)`.
+Default timeout `10m`. It:
+1. deletes the ModelService;
+2. waits until its pods are gone: those labelled `podserve.dev/model=<NAME>` and, from v0.2, its
+   endpoint picker's, labelled `podserve.dev/endpoint-picker-for=<NAME>`;
+3. removes the revision's finished fetch Job when no other ModelService uses that revision.
+
+It prints `Deleted <NAME> (pods gone after <m:ss>)`.
 
 | Case | stderr | Exit |
 |---|---|---|
 | Unknown name | `podserve: no model named <NAME>` | 4 |
 | Timeout | `podserve: <NAME>'s pods still running after <D>` | 5 |
 
-## `podserve port-forward NAME [--port N]`
+## `podserve port-forward [NAME] [--port N]`
 
-Default port `8000`. It checks that the ModelService exists (exit 4 as for `delete`), prints
-`Forwarding localhost:<N> -> <NAME> (Ctrl-C to stop)`, then execs
-`kubectl port-forward -n podserve svc/<NAME> <N>:8000`, and exits with kubectl's exit code (D-018).
+Default port `8000`. It execs `kubectl` and exits with kubectl's exit code (D-018).
+- **With no NAME (v0.2, D12):** the gateway, through the operator's TCP forwarder. It prints
+  `Forwarding localhost:<N> -> the gateway (Ctrl-C to stop)`, then execs
+  `kubectl port-forward -n podserve svc/podserve-gateway-proxy <N>:8080`. Every deployed model
+  answers there by its `model`.
+- **With NAME:** that model's Service, as in v0.1. It checks that the ModelService exists (exit 4 as
+  for `delete`), prints `Forwarding localhost:<N> -> <NAME> (Ctrl-C to stop)`, then execs
+  `kubectl port-forward -n podserve svc/<NAME> <N>:8000`.
+
+The code lives in `cmd/podserve/portforward.go`.
+
+## Clean-up and upgrade (v0.2)
+
+**Clean-up**, in the order `platform.md` gives ("Teardown order"):
+```bash
+./podserve delete <NAME>                       # each model
+kubectl delete namespace podserve
+while gcloud compute network-endpoint-groups list --project $PROJECT --filter 'name~^k8s1-.*-podserve-' --format 'value(name)' | grep -q .; do sleep 15; done
+terraform -chdir=deploy/terraform destroy
+```
+Why the namespace, and the wait:
+- **The namespace:** deleting `podserve` takes the Gateway and every Service GKE made network
+  endpoint groups (NEGs) for: the router's, the responder's, each model's pool and picker.
+  Deleting only the Gateway left the router's and the responder's NEGs behind.
+- **The wait:** GKE removes the NEGs minutes after their Services, once no backend service of the
+  load balancer uses them. So the wait covers the load balancer's backends too.
+- **Why it matters:** in P03 T19, deleting only the Gateway and waiting for its forwarding rule
+  wasn't enough. The cluster went with the router's and the responder's NEGs still in place, and
+  `destroy` failed on the network they held.
+
+**Upgrading a v0.1.x install:**
+1. Upgrade the CLI first. A v0.1.x CLI against the operator is unsupported, since both would write
+   the status.
+2. Delete the models.
+3. `terraform apply`, then `podserve init`.
+4. Deploy again.

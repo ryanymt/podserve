@@ -14,9 +14,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/ryanymt/podserve/catalog"
 	"github.com/ryanymt/podserve/pkg/hf"
 	"github.com/ryanymt/podserve/pkg/kube"
+	"github.com/ryanymt/podserve/pkg/modelservice"
 	"github.com/ryanymt/podserve/pkg/profile"
 )
 
@@ -93,11 +93,11 @@ func (c depsClock) Sleep(d time.Duration) { c.d.Sleep(d) }
 // loadCatalog parses the embedded GPU catalogue and vLLM architecture list. A parse error of the
 // embedded files is a bug, so exit 1.
 func loadCatalog() (profile.Catalog, profile.Architectures, error) {
-	cat, err := profile.LoadCatalog(catalog.GPUsYAML)
+	cat, archs, err := modelservice.Catalog()
 	if err != nil {
 		return profile.Catalog{}, nil, failf(exitUnexpected, "%s", err)
 	}
-	return cat, profile.LoadArchitectures(catalog.VLLMArchitectures), nil
+	return cat, archs, nil
 }
 
 // modelSource is a parsed SOURCE argument: hf://ORG/MODEL[@REVISION].
@@ -140,20 +140,15 @@ func (s modelSource) revision() string {
 	return s.rev
 }
 
-// hubModel resolves one revision through the Hub, mapping the Hub errors to their exit codes and
-// texts (docs/design/cli.md).
-func hubModel(ctx context.Context, d deps, src modelSource) (profile.Model, error) {
-	m, err := d.NewHF(d.Getenv("HF_TOKEN")).Model(ctx, src.repo, src.revision())
+// hubError maps the Hub's errors from planning to their exit codes and texts (docs/design/cli.md).
+func hubError(src modelSource, err error) error {
 	if errors.Is(err, hf.ErrNotFound) {
-		return profile.Model{}, failf(exitNotFound, "%s@%s not found on the Hugging Face Hub", src.repo, src.revision())
+		return failf(exitNotFound, "%s@%s not found on the Hugging Face Hub", src.repo, src.revision())
 	}
 	if errors.Is(err, hf.ErrAccessDenied) {
-		return profile.Model{}, failf(exitRefused, "the Hugging Face Hub refused access to %s with this token; accept the model's licence on huggingface.co", src.repo)
+		return failf(exitRefused, "the Hugging Face Hub refused access to %s with this token; accept the model's licence on huggingface.co", src.repo)
 	}
-	if err != nil {
-		return profile.Model{}, failf(exitUnexpected, "%s", err)
-	}
-	return m, nil
+	return failf(exitUnexpected, "%s", err)
 }
 
 // refusal is why a model won't be served: any profile.Refusal, or the CLI's own NOT_DEPLOYABLE when
@@ -169,25 +164,17 @@ func (r refusal) error(repo string) error {
 	return failf(exitRefused, "cannot serve %s: %s (%s)", repo, r.message, r.code)
 }
 
-// planRevision resolves the revision on the Hub and plans a profile for it. A refusal comes back as
-// ref rather than an error, so the text and JSON outputs can each report it their own way.
+// planRevision resolves the revision on the Hub and plans a profile for it, through
+// modelservice.Plan (shared with the operator, D8). A refusal comes back as ref rather than an error,
+// so the text and JSON outputs can each report it their own way.
 func planRevision(ctx context.Context, d deps, src modelSource, req profile.Request,
 ) (profile.Model, profile.Result, *refusal, error) {
-	cat, archs, err := loadCatalog()
+	m, res, ref, err := modelservice.Plan(ctx, d.NewHF(d.Getenv("HF_TOKEN")), src.repo, src.revision(), req)
 	if err != nil {
-		return profile.Model{}, profile.Result{}, nil, err
+		return profile.Model{}, profile.Result{}, nil, hubError(src, err)
 	}
-	m, err := hubModel(ctx, d, src)
-	if err != nil {
-		return profile.Model{}, profile.Result{}, nil, err
-	}
-	res, err := profile.Plan(m, req, cat, archs)
-	if err != nil {
-		var r *profile.Refusal
-		if !errors.As(err, &r) {
-			return profile.Model{}, profile.Result{}, nil, failf(exitUnexpected, "%s", err)
-		}
-		return m, profile.Result{}, &refusal{code: string(r.Code), message: r.Message}, nil
+	if ref != nil {
+		return m, profile.Result{}, &refusal{code: ref.Code, message: ref.Message}, nil
 	}
 	return m, res, nil, nil
 }

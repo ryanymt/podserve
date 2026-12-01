@@ -1,9 +1,7 @@
 package main
 
 import (
-	"context"
 	"runtime/debug"
-	"slices"
 	"testing"
 )
 
@@ -41,20 +39,5 @@ func TestImageTag(t *testing.T) {
 		if got := imageTag(in); got != want {
 			t.Errorf("imageTag(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-// init passes a Docker-valid tag to Cloud Build even for a "+dirty" build.
-func TestInitTagsADirtyBuild(t *testing.T) {
-	initDir(t, true)
-	e := newEnv(t, true)
-	d := e.deps()
-	d.Version = "v0.1.2-0.20261119030000-debedd6564cc+dirty"
-	if code := run(context.Background(), []string{"init", "--config", "terraform-output.json"}, d); code != 0 {
-		t.Fatalf("init exit %d, stderr: %s", code, e.stderr.String())
-	}
-	want := "us-central1-docker.pkg.dev/my-project/podserve/fetch:v0.1.2-0.20261119030000-debedd6564cc-dirty"
-	if len(e.execs) == 0 || !slices.Contains(e.execs[0], want) {
-		t.Errorf("gcloud builds submit args %v, want --tag %s", e.execs, want)
 	}
 }

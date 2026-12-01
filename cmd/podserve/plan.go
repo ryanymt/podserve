@@ -66,6 +66,7 @@ func planCmd(d deps) *cobra.Command {
 			req := quota.Request{
 				Capacity: capacity,
 				Metric:   quota.MetricFor(cat, res.GPUType, capacity),
+				Standard: quota.MetricFor(cat, res.GPUType, quota.OnDemand),
 				Need:     int64(res.GPUCount),
 			}
 			project, region, why := resolveQuotaPlace(cmd.Context(), d, project, region)

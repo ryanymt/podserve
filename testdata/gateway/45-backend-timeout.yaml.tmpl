@@ -1,0 +1,16 @@
+# the backend policy that raises the load balancer's 30-second backend timeout,
+# applied only after the >30 s stream has been tried without it. The upstream chart's value is 300.
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: __NAME__
+  namespace: podserve
+spec:
+  targetRef:
+    group: inference.networking.k8s.io
+    kind: InferencePool
+    name: __NAME__
+  default:
+    timeoutSec: 300
+    logging:
+      enabled: true

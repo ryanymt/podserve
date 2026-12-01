@@ -1,0 +1,26 @@
+# one model's HTTPRoute. The
+# body-based router copies the request's `model` into X-Gateway-Model-Name; __SERVED__ is the
+# model's served name (the repo id by default), e.g. Qwen/Qwen3-8B.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: __NAME__
+  namespace: podserve
+spec:
+  parentRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: podserve-gateway
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /
+      headers:
+      - type: Exact
+        name: X-Gateway-Model-Name
+        value: "__SERVED__"
+    backendRefs:
+    - group: inference.networking.k8s.io
+      kind: InferencePool
+      name: __NAME__

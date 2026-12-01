@@ -3,6 +3,33 @@
 // owner reference arrives as an input from pkg/kube, via the CLI). Spine file (P01 T1): types only;
 // the functions are in render.go and fetch.go (T6). The exact objects are pinned by
 // testdata/render/*.golden.yaml, compared as parsed objects.
+//
+// v0.2 (P03 T10, D11, D19): the gateway's objects and the operator's install, per
+// docs/design/platform.md "The gateway" and "The operator's install". T12 implements, in gateway.go,
+// pinned by testdata/render/gateway/*.golden.yaml:
+//
+//	// ModelGateway renders one model's gateway children, each owned by owner and labelled with the
+//	// managed-by and model labels, in this order: the InferencePool, the endpoint picker's
+//	// Deployment and Service (named platform.EPPObjectName; its pods carry EndpointPickerLabel, never
+//	// the model label), the pool's HealthCheckPolicy, its GCPBackendPolicy (timeoutSec
+//	// platform.BackendTimeoutSecs) and the HTTPRoute matching the served model name. All are
+//	// *unstructured.Unstructured with apiVersion and kind set.
+//	func ModelGateway(in Input, owner Owner) ([]*unstructured.Unstructured, error)
+//
+//	// Install renders the install-wide objects `podserve init` applies after the ConfigMap, in this
+//	// order, each labelled managed-by podserve:
+//	//   the operator: ServiceAccount, Role (rules), RoleBinding, Deployment (operatorImage),
+//	//     Service podserve-gateway-proxy, Service podserve-responder;
+//	//   the endpoint pickers: ConfigMap podserve-epp (key plugins.yaml), ServiceAccount, Role,
+//	//     RoleBinding;
+//	//   the router: ConfigMap podserve-router (key config.yaml), ServiceAccount, Role, RoleBinding,
+//	//     Deployment (two replicas, maxUnavailable 0, maxSurge 1, minReadySeconds
+//	//     platform.RouterMinReady), Service, HealthCheckPolicy;
+//	//   the Gateway, the GCPRoutingExtension, and the catch-all HTTPRoute.
+//	// rules is operator.Rules (passed in, so render doesn't import the operator).
+//	func Install(operatorImage string, rules []rbacv1.PolicyRule) ([]*unstructured.Unstructured, error)
+//
+// render.Serving is unchanged in v0.2.
 package render
 
 import (

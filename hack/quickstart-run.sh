@@ -21,8 +21,9 @@
 #   - LOADTEST=1 (default): before `podserve delete`, run the load-test Job so the dashboard has
 #     data (AC6). Its image comes from the platform's podserve-platform ConfigMap (vllmImage), so
 #     the load test works in any project and region, not just the one the example was written for.
-#   - PAUSE_MIN=N: before `terraform destroy`, wait up to N minutes for "$WORK/continue" to exist
-#     (time for a dashboard screenshot).
+#   - PAUSE_MIN=N: before the clean-up's first command (`./podserve delete`, after the load test),
+#     wait up to N minutes for "$WORK/continue" to exist: time for a dashboard screenshot, and in
+#     v0.2 for checks that need the models and the Gateway still up (P03 T19).
 #   - Afterwards: hack/leftovers.sh.
 # The run stops at the first quickstart command that fails, leaving whatever exists. Clean it up, or
 # fix the cause and resume with RESUME_FROM="<start of the command line to resume at>" in the same
@@ -56,6 +57,7 @@ note "environment: $(env | cut -d= -f1 | sort | tr '\n' ' ')"
 note "source: ${SOURCE:-the clone URL in README.md} at $(git -C "${SOURCE:-$here}" rev-parse --short HEAD)"
 
 resuming=0
+deleting=0 # the first `./podserve delete` runs the load test and the pause
 if [ -n "$RESUME_FROM" ]; then resuming=1; note "resuming at the first line starting with: $RESUME_FROM"; fi
 while IFS= read -r line <&3; do
   if (( resuming )); then
@@ -77,8 +79,8 @@ while IFS= read -r line <&3; do
       line=$(sed -E "s/^export PROJECT=[^ ]+/export PROJECT=$PROJECT/" <<< "$line") ;;
   esac
 
-  if [[ $line == "./podserve delete "* ]]; then
-    if [ -n "$PF" ]; then stop_pf; note "stopped the port-forward"; fi
+  if [[ $line == "./podserve delete "* ]] && [ "$deleting" = 0 ]; then
+    deleting=1
     if [ "$LOADTEST" = 1 ]; then
       note "EXTRA (not a quickstart step): load test, so the dashboard has data"
       img=$(kubectl -n podserve get configmap podserve-platform -o jsonpath='{.data.vllmImage}')
@@ -88,16 +90,17 @@ while IFS= read -r line <&3; do
       kubectl -n podserve delete job loadtest-qwen3-8b 2>&1 | grep -v warnings.go
       note "EXTRA done"
     fi
+    if [ "$PAUSE_MIN" -gt 0 ]; then
+      note "PAUSE (not a quickstart step): waiting up to $PAUSE_MIN min for $WORK/continue"
+      for _ in $(seq $((PAUSE_MIN * 6))); do [ -e "$WORK/continue" ] && break; sleep 10; done
+      note "resuming ($([ -e "$WORK/continue" ] && echo marker || echo timeout))"
+    fi
+    if [ -n "$PF" ]; then stop_pf; note "stopped the port-forward"; fi
   fi
 
-  if [[ $line == "terraform -chdir=deploy/terraform destroy" ]] && [ "$PAUSE_MIN" -gt 0 ]; then
-    note "PAUSE (not a quickstart step): waiting up to $PAUSE_MIN min for $WORK/continue"
-    for _ in $(seq $((PAUSE_MIN * 6))); do [ -e "$WORK/continue" ] && break; sleep 10; done
-    note "resuming ($([ -e "$WORK/continue" ] && echo marker || echo timeout))"
-  fi
 
   echo "\$ $line   [$(stamp)]"
-  if [[ $line == "./podserve port-forward "* ]]; then
+  if [[ $line == "./podserve port-forward" || $line == "./podserve port-forward "* ]]; then
     note "started in the background, standing in for the second terminal"
     # Its own process group (set -m), so stop_pf reaches kubectl: podserve runs kubectl as a child,
     # and killing only the background subshell left both running.

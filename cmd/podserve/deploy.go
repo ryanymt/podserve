@@ -1,28 +1,50 @@
 package main
 
 // deploy.go is `podserve deploy`: build (or load) a ModelService, default and validate it, read the
-// platform settings, plan the profile, and — unless --dry-run — walk the cluster through caching,
-// applying and waiting (docs/design/cli.md, deploy).
+// platform settings, plan the profile, and run the quota preflight — everything v0.1 did before it
+// touched the cluster. From v0.2 (D13) deploy is a client of the operator: it applies the spec and
+// its annotations, waits for the operator to take *its* attempt, and prints v0.1's lines from the
+// status alone. The CLI never writes the status and never touches a child object
+// (docs/design/cli.md, "deploy as a client").
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/hf"
 	"github.com/ryanymt/podserve/pkg/kube"
+	"github.com/ryanymt/podserve/pkg/modelservice"
 	"github.com/ryanymt/podserve/pkg/platform"
 	"github.com/ryanymt/podserve/pkg/profile"
 	"github.com/ryanymt/podserve/pkg/quota"
 	"github.com/ryanymt/podserve/pkg/render"
 )
+
+// exitNoOperator is deploy's exit code when the operator doesn't answer (v0.2, D13): no attempt
+// appears for the spec deploy applied, or the status stops changing (docs/design/cli.md).
+const exitNoOperator = 8
+
+// The waits of a deploy that follows the operator (docs/design/cli.md, "Waiting for the operator").
+const (
+	attemptPoll  = 2 * time.Second  // how often deploy reads for its attempt
+	attemptLimit = 60 * time.Second // how long deploy waits for the operator to take its attempt
+	followPoll   = 5 * time.Second  // how often deploy reads the status while it follows
+	stopPoll     = 5 * time.Second  // how often deploy re-reads while waiting for the stop
+	stopLimit    = 30 * time.Second // how long the stop may take after a failure
+)
+
+// stallMargin is added to the start timeout: how long a status may stay unchanged before deploy
+// decides no operator is answering (D13).
+const stallMargin = 2 * time.Minute
 
 // specFlags are deploy's flags that map to spec fields; they cannot be combined with -f.
 var specFlags = []string{
@@ -155,8 +177,9 @@ func anyChanged(cmd *cobra.Command, names ...string) bool {
 	return false
 }
 
-// runDeploy walks deploy's order: spec, platform settings, plan, then — unless --dry-run — the
-// cluster (docs/design/cli.md).
+// runDeploy walks deploy's order: spec, platform settings, plan, the quota preflight, then —
+// unless --dry-run — the spec and its annotations to the cluster, and the operator's status from
+// there on (docs/design/cli.md).
 func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	ctx := cmd.Context()
 	start := d.Now()
@@ -166,24 +189,10 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		return err
 	}
 
-	// The stage lines of the wait; the profile they name is filled in by planning below.
-	res := &profile.Result{}
-	kc, err := clusterClient(d, o.timeout, deployProgress(d, start, ms, res))
+	kc, err := clusterClient(d, 0, nil)
 	if err != nil {
 		return err
 	}
-	// A waiting reason prints each time it changes, on its own line under the stage current at the
-	// time, the message cut to 200 characters (docs/design/cli.md, deploy "Waiting reasons", D-026).
-	kc.Options.Reason = func(diag kube.Diagnosis) {
-		stageLine(d.Stdout, start, d, string(diag.Stage), string(diag.Reason)+": "+cut(diag.Message))
-	}
-	// The reader a crash loop's failure reads the container's previous log through (D-029). It is
-	// built from the same kubeconfig context; failing to build it must not fail the deploy, only
-	// cost the log lines.
-	if lr, lrErr := d.NewLogReader(); lrErr == nil && lr != nil {
-		kc.Logs = lr
-	}
-
 	data, err := kc.PlatformData(ctx)
 	if err != nil {
 		if errors.Is(err, kube.ErrPlatformNotInitialised) {
@@ -196,7 +205,7 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		return failf(exitNotFound, "%s", err)
 	}
 
-	m, planned, ref, err := planRevision(ctx, d, src, profile.Request{
+	m, res, ref, err := planRevision(ctx, d, src, profile.Request{
 		GPUType:          ms.Spec.Accelerator.Type,
 		GPUCount:         int(ms.Spec.Accelerator.Count),
 		MaxModelLen:      int(ms.Spec.Engine.MaxModelLen),
@@ -209,13 +218,9 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	if ref != nil {
 		return ref.error(src.repo)
 	}
-	if !planned.Deployable {
-		return refusal{
-			code:    "NOT_DEPLOYABLE",
-			message: fmt.Sprintf("it needs %dx %s, which podserve v0.1 does not deploy (v0.1 deploys nvidia-l4 only)", planned.GPUCount, planned.GPUType),
-		}.error(src.repo)
+	if nd := modelservice.NotDeployable(res); nd != nil {
+		return refusal{code: nd.Code, message: nd.Message}.error(src.repo)
 	}
-	*res = planned
 	fmt.Fprintf(d.Stdout, "Planned: %dx %s, tensor-parallel %d, context %d (%s @ %s)\n",
 		res.GPUCount, res.GPUType, res.TensorParallelSize, res.MaxModelLen, src.repo, shortSHA(m.Revision))
 
@@ -234,6 +239,7 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 			Region:   plat.Region,
 			Capacity: capacity,
 			Metric:   quota.MetricFor(cat, res.GPUType, capacity),
+			Standard: quota.MetricFor(cat, res.GPUType, quota.OnDemand),
 			Need:     int64(res.GPUCount) * int64(*ms.Spec.Replicas),
 		})
 		if msg := check.RefusalMessage(); msg != "" {
@@ -248,7 +254,7 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		Service:               ms,
 		Repo:                  src.repo,
 		Revision:              m.Revision,
-		Profile:               *res,
+		Profile:               res,
 		Platform:              plat,
 		LargestFetchFileBytes: hf.LargestFetchFile(m),
 		Version:               d.Version,
@@ -258,6 +264,8 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		if err != nil {
 			return failf(exitUnexpected, "%s", err)
 		}
+		// The annotation deploy would set (D14): the start timeout.
+		rec.Annotations = map[string]string{v1alpha1.AnnotationStartTimeout: o.timeout.String()}
 		job, err := render.FetchJob(in)
 		if err != nil {
 			return failf(exitUnexpected, "%s", err)
@@ -266,140 +274,297 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		if err != nil {
 			return failf(exitUnexpected, "%s", err)
 		}
-		return printYAMLDocs(d.Stdout, []runtime.Object{rec, job, dep, svc, pm})
+		gw, err := render.ModelGateway(in, dryRunOwner(ms.Name))
+		if err != nil {
+			return failf(exitUnexpected, "%s", err)
+		}
+		objs := []runtime.Object{rec, job, dep, svc, pm}
+		for _, g := range gw {
+			objs = append(objs, g)
+		}
+		return printYAMLDocs(d.Stdout, objs)
 	}
 
-	owner, err := kc.ApplyRecord(ctx, ms)
+	// The operator does the work from here (D13): deploy writes the spec, sets the annotations
+	// with one merge patch, and identifies its attempt by the record's generation and the
+	// restarted-at value it ended up with (D14) — so a status of an older attempt is never read
+	// as this one's. A model whose record exists with phase Failed restarts: its restarted-at is
+	// set even though the spec is unchanged.
+	existing, _ := kc.Get(ctx, ms.Name)
+	if _, err := kc.ApplyRecord(ctx, ms); err != nil {
+		return failf(exitUnexpected, "%s", err)
+	}
+	annotations := map[string]string{v1alpha1.AnnotationStartTimeout: o.timeout.String()}
+	if existing != nil && existing.Status.Phase == v1alpha1.PhaseFailed {
+		annotations[v1alpha1.AnnotationRestartedAt] = d.Now().UTC().Format(time.RFC3339)
+	}
+	if err := kc.PatchAnnotations(ctx, ms.Name, annotations); err != nil {
+		return failf(exitUnexpected, "%s", err)
+	}
+	rec, err := kc.Get(ctx, ms.Name)
 	if err != nil {
 		return failf(exitUnexpected, "%s", err)
 	}
 	stageLine(d.Stdout, start, d, "record", "applied podserve/"+ms.Name)
 
-	if err := kc.UpdateStatus(ctx, ms.Name, deployStatus(m, *res, v1alpha1.PhaseCaching)); err != nil {
-		return failf(exitUnexpected, "%s", err)
-	}
-	stageLine(d.Stdout, start, d, "fetch", fmt.Sprintf("caching %s@%s into gs://%s/%s...",
-		src.repo, shortSHA(m.Revision), plat.Bucket, platform.ModelPrefix(src.repo, m.Revision)))
-
-	job, err := render.FetchJob(in)
+	cur, err := waitForAttempt(ctx, kc, d, ms.Name, rec.Generation, rec.Annotations[v1alpha1.AnnotationRestartedAt])
 	if err != nil {
-		return failf(exitUnexpected, "%s", err)
+		return err
 	}
-	outcome, err := kc.EnsureFetchJob(ctx, job)
-	if err != nil {
-		return fetchFailed(ctx, kc, d, ms, src.repo, m, *res, plat, err)
-	}
-	if outcome == kube.FetchCopied {
-		stageLine(d.Stdout, start, d, "fetch", "done")
-	} else {
-		stageLine(d.Stdout, start, d, "fetch", "cached")
-	}
-
-	if err := kc.UpdateStatus(ctx, ms.Name, deployStatus(m, *res, v1alpha1.PhaseDeploying)); err != nil {
-		return failf(exitUnexpected, "%s", err)
-	}
-	dep, svc, pm, err := render.Serving(in, owner)
-	if err != nil {
-		return failf(exitUnexpected, "%s", err)
-	}
-	if err := kc.ApplyChildren(ctx, toUnstructuredObj(dep), toUnstructuredObj(svc), pm); err != nil {
-		return failf(exitUnexpected, "%s", err)
-	}
-
-	if err := kc.WaitReady(ctx, ms.Name); err != nil {
-		return waitFailed(ctx, kc, d, ms, m, *res, err)
-	}
-
-	endpoint := fmt.Sprintf("http://%s.podserve.svc:%d/v1", ms.Name, platform.ServingPort)
-	st := deployStatus(m, *res, v1alpha1.PhaseReady)
-	st.Endpoint = endpoint
-	if err := kc.UpdateStatus(ctx, ms.Name, st); err != nil {
-		return failf(exitUnexpected, "%s", err)
-	}
-	fmt.Fprintf(d.Stdout, "Endpoint (in cluster): %s\n", endpoint)
-	fmt.Fprintf(d.Stdout, "Try it: podserve port-forward %s   then   curl localhost:%d/v1/models\n",
-		ms.Name, platform.ServingPort)
-	return nil
+	return follow(ctx, kc, d, o, start, ms, src, m, res, plat, cur)
 }
 
-// toUnstructuredObj converts a typed object for ApplyChildren.
-func toUnstructuredObj(obj runtime.Object) *unstructured.Unstructured {
-	u, err := toUnstructured(obj)
-	if err != nil {
-		panic("render: cannot convert to unstructured: " + err.Error()) // podserve's own types: cannot fail
+// waitForAttempt reads every 2 s until the operator takes this deploy's attempt: a status.attempt
+// with its generation and restarted-at value (v0.2, D13, D14). After 60 seconds without one, no
+// operator answered and deploy exits 8.
+func waitForAttempt(ctx context.Context, kc *kube.Client, d deps, name string, gen int64, restartedAt string,
+) (*v1alpha1.ModelService, error) {
+	waitStart := d.Now()
+	for {
+		d.Sleep(attemptPoll)
+		cur, err := kc.Get(ctx, name)
+		if err != nil {
+			return nil, failf(exitUnexpected, "%s", err)
+		}
+		if a := cur.Status.Attempt; a != nil && a.Generation == gen && a.RestartedAt == restartedAt {
+			return cur, nil
+		}
+		if d.Now().Sub(waitStart) >= attemptLimit {
+			return nil, failf(exitNoOperator,
+				"no operator answered: %s has no attempt for generation %d after 60s; check the operator with: kubectl -n podserve get deploy podserve-operator",
+				name, gen)
+		}
 	}
-	return u
 }
 
-// fetchFailed writes Failed and maps a fetch Job failure to its exit code and hint (docs/design/cli.md).
-func fetchFailed(ctx context.Context, kc *kube.Client, d deps, ms *v1alpha1.ModelService, repo string,
-	m profile.Model, res profile.Result, plat platform.Platform, err error,
+// follow prints one status read after another, 5 s apart, until the attempt is ready or failed:
+// a stage line each time the stage changes, the fetch's outcome, a reason line each time the
+// reason changes (docs/design/cli.md, "Steps", "Waiting reasons"), the endpoint lines or the
+// failure block at the end, and exit 8 when the status stops changing. The first status is the
+// one that showed deploy its attempt; the texts use what deploy planned locally, so they are
+// exactly v0.1's.
+func follow(ctx context.Context, kc *kube.Client, d deps, o *deployOpts, start time.Time,
+	ms *v1alpha1.ModelService, src modelSource, m profile.Model, res profile.Result, plat platform.Platform,
+	cur *v1alpha1.ModelService,
 ) error {
-	var fe *kube.FetchError
-	if !errors.As(err, &fe) {
-		return waitFailed(ctx, kc, d, ms, m, res, err)
+	f := &follower{
+		ctx: ctx, kc: kc, d: d, start: start,
+		name:   ms.Name,
+		served: ms.Spec.ServedModelName,
+		repo:   src.repo,
+		sha:    m.Revision,
+		bucket: plat.Bucket,
+		res:    res,
+		spot:   ms.Spec.Accelerator.Spot == nil || *ms.Spec.Accelerator.Spot,
+		secret: plat.HFTokenSecret,
+		stall:  o.timeout + stallMargin,
 	}
-	message := fmt.Sprintf("fetching %s failed: %s", repo, fe.Code)
-	_ = kc.UpdateStatus(ctx, ms.Name, failedStatus(m, res, message))
-	lines := []string{message}
-	if fe.Code == string(profile.GatedNoToken) {
-		lines = append(lines, "add a token with: gcloud secrets versions add "+plat.HFTokenSecret+" --data-file=-")
+	for {
+		done, err := f.step(cur)
+		if done || err != nil {
+			return err
+		}
+		d.Sleep(followPoll)
+		if cur, err = kc.Get(ctx, ms.Name); err != nil {
+			return failf(exitUnexpected, "%s", err)
+		}
 	}
-	return failLines(exitFetchFailed, lines...)
 }
 
-// waitFailed writes Failed and maps a wait failure to its exit code (docs/design/cli.md): a model
-// that can't start exits 7 with its reason (startFailed), a timeout exits 5 naming the last reason.
-// Either way the model is stopped first (D-027), so Autopilot releases its GPU node while the record
-// and the Service stay; a stop that fails is reported instead, and the exit code stands.
-func waitFailed(ctx context.Context, kc *kube.Client, d deps, ms *v1alpha1.ModelService,
-	m profile.Model, res profile.Result, err error,
-) error {
-	var fe *kube.FailedError
-	if errors.As(err, &fe) {
-		return startFailed(ctx, kc, d, ms, m, res, fe)
-	}
-	var te *kube.TimeoutError
-	if !errors.As(err, &te) {
-		return failf(exitUnexpected, "%s", err)
-	}
-	message := fmt.Sprintf("not ready after %s (stage: %s)", te.After, te.Stage)
-	if te.Reason != "" {
-		message += fmt.Sprintf("; last reason: %s: %s", te.Reason, te.Message)
-	}
-	_ = kc.UpdateStatus(ctx, ms.Name, failedStatus(m, res, message))
-	stopErr := kc.Stop(ctx, ms.Name)
-	return failLines(exitTimeout, ms.Name+" "+message,
-		stoppedLine(ms.Name, stopErr, "see: podserve status "+ms.Name))
+// follower carries what deploy's lines are printed from: the plan it made locally, and what it has
+// printed so far.
+type follower struct {
+	ctx   context.Context
+	kc    *kube.Client
+	d     deps
+	start time.Time
+
+	name   string // the ModelService's name
+	served string // spec.servedModelName
+	repo   string // ORG/MODEL
+	sha    string // the locally planned revision
+	bucket string // the platform's bucket
+	res    profile.Result
+	spot   bool
+	secret string // the platform's HF token secret, for the gated-model hint
+	stall  time.Duration
+
+	lastStage  v1alpha1.Stage // the stage last printed
+	lastReason string         // the reason and message last printed, with a separator
+	fetchLine  bool           // the fetch stage's caching line printed (once only)
+	fetchDone  bool           // the second fetch line printed
+	lastJSON   string         // the status as it was last read, for the stall check
+	lastChange time.Time      // when it last changed
 }
 
-// startFailed reports a model that can't start (docs/design/cli.md, deploy "A model that can't
-// start", D-028): it writes Failed with the reason, stops the model so its GPU node is released,
-// and exits 7. The lines print here rather than through failLines because only the first and last
-// of them carry the "podserve: " prefix; the ones in between are indented.
-func startFailed(ctx context.Context, kc *kube.Client, d deps, ms *v1alpha1.ModelService,
-	m profile.Model, res profile.Result, fe *kube.FailedError,
-) error {
-	diag := fe.Diagnosis
-	message := fmt.Sprintf("%s: %s", diag.Reason, diag.Message)
-	_ = kc.UpdateStatus(ctx, ms.Name, failedStatus(m, res, message))
-	stopErr := kc.Stop(ctx, ms.Name)
+// step prints what one read of the status says, and reports whether the attempt is over.
+func (f *follower) step(cur *v1alpha1.ModelService) (bool, error) {
+	st := cur.Status
 
-	fmt.Fprintf(d.Stderr, "podserve: %s failed to start: %s\n", ms.Name, message)
-	if diag.Last != nil {
-		fmt.Fprintf(d.Stderr, "  last run: exit code %d (%s)\n", diag.Last.ExitCode, diag.Last.Reason)
+	// The second fetch line, once: the weights were copied, or were already in GCS. The operator
+	// writes the outcome and the next stage together, so this prints before that read's stage line
+	// (docs/design/cli.md, "Steps"; found in T19) — except on the first read of an attempt that is
+	// already Ready: only its ready line and the endpoint lines print, no fetch line.
+	if !f.fetchDone && st.Fetch != nil && !(f.lastStage == "" && st.Phase == v1alpha1.PhaseReady) {
+		switch st.Fetch.Outcome {
+		case v1alpha1.FetchCopied:
+			f.fetchDone = true
+			f.line(string(v1alpha1.StageFetch), "done")
+		case v1alpha1.FetchCached, v1alpha1.FetchReused:
+			f.fetchDone = true
+			f.line(string(v1alpha1.StageFetch), "cached")
+		}
+	}
+
+	// A stage line: each time the stage changes, never on a failed attempt — its failure block is
+	// the end of it, and its stage is the stop's, not a step of the attempt. Printing one resets
+	// the reason, so the first reason of a stage prints even if it repeats the last one's.
+	if st.Stage != "" && st.Stage != f.lastStage && st.Phase != v1alpha1.PhaseFailed && st.Stage != v1alpha1.StageStopped {
+		f.lastStage = st.Stage
+		f.lastReason = ""
+		if st.Stage != v1alpha1.StageFetch || !f.fetchLine {
+			f.line(string(st.Stage), f.stageText(st.Stage))
+		}
+		if st.Stage == v1alpha1.StageFetch {
+			f.fetchLine = true
+		}
+	}
+
+	// A reason line: each time the reason or its message changes, under the current stage, the
+	// message cut to 200 characters (docs/design/cli.md, "Waiting reasons").
+	if st.Reason != "" && st.Phase != v1alpha1.PhaseFailed {
+		if key := string(st.Reason) + "\x00" + st.ReasonMessage; key != f.lastReason {
+			f.lastReason = key
+			f.line(string(st.Stage), string(st.Reason)+": "+cut(st.ReasonMessage))
+		}
+	}
+
+	// Ready: the operator probed the model through the gateway and wrote its endpoint (D11).
+	if st.Phase == v1alpha1.PhaseReady {
+		fmt.Fprintf(f.d.Stdout, "Endpoint (in the VPC): %s (model %q)\n", st.Endpoint, f.served)
+		fmt.Fprintln(f.d.Stdout, "Try it: podserve port-forward   then   curl localhost:8000/v1/models")
+		return true, nil
+	}
+
+	// Failed: the operator wrote the failure first and stops the model after (D13), so a
+	// StartFailed or a Timeout waits for the stop's outcome before its last line.
+	if st.Phase == v1alpha1.PhaseFailed && st.Failure != nil {
+		return true, f.failure(st.Failure, cur)
+	}
+
+	// A stall: a status that doesn't change for longer than an attempt may take means no operator
+	// is answering (D13).
+	if b, err := json.Marshal(st); err == nil {
+		if string(b) != f.lastJSON {
+			f.lastJSON, f.lastChange = string(b), f.d.Now()
+		} else if f.d.Now().Sub(f.lastChange) >= f.stall {
+			return true, failf(exitNoOperator,
+				"no operator answered: %s's status hasn't changed for %s; check the operator with: kubectl -n podserve logs deploy/podserve-operator",
+				f.name, f.stall)
+		}
+	}
+	return false, nil
+}
+
+// stageText is a stage line's text (docs/design/cli.md, "Steps"): v0.1's, plus route. The fetch and
+// node lines come from what deploy planned locally, not from the status.
+func (f *follower) stageText(s v1alpha1.Stage) string {
+	switch s {
+	case v1alpha1.StageFetch:
+		return fmt.Sprintf("caching %s@%s into gs://%s/%s...",
+			f.repo, shortSHA(f.sha), f.bucket, platform.ModelPrefix(f.repo, f.sha))
+	case v1alpha1.StageNode:
+		mode := "spot"
+		if !f.spot {
+			mode = "on-demand"
+		}
+		return fmt.Sprintf("waiting for a GPU node (%dx %s, %s)", f.res.GPUCount, f.res.GPUType, mode)
+	case v1alpha1.StageImage:
+		return "pulling the vLLM image"
+	case v1alpha1.StageLoading:
+		return "loading weights and warming up"
+	case v1alpha1.StageRoute:
+		return "waiting for the gateway to route " + f.served
+	case v1alpha1.StageReady:
+		return f.name + " is ready"
+	}
+	return string(s)
+}
+
+// line prints one stage line, with the time elapsed since deploy started.
+func (f *follower) line(stage, text string) {
+	stageLine(f.d.Stdout, f.start, f.d, stage, text)
+}
+
+// failure maps a failure of this attempt to its exit code and output (docs/design/cli.md, "When its
+// attempt fails"): a fetch failure exits 6 (with the token hint when the model is gated and no
+// token reached the platform's secret), a refusal 3, an invalid spec 2, a model that can't start 7,
+// a timeout 5.
+func (f *follower) failure(fl *v1alpha1.Failure, cur *v1alpha1.ModelService) error {
+	switch fl.Kind {
+	case v1alpha1.FailureFetchFailed:
+		lines := []string{fl.Message}
+		if strings.HasSuffix(fl.Message, ": "+string(profile.GatedNoToken)) {
+			lines = append(lines, "add a token with: gcloud secrets versions add "+f.secret+" --data-file=-")
+		}
+		return failLines(exitFetchFailed, lines...)
+	case v1alpha1.FailureRefused:
+		return failf(exitRefused, "%s", fl.Message)
+	case v1alpha1.FailureInvalid:
+		return failf(exitUsage, "invalid spec: %s", fl.Message)
+	case v1alpha1.FailureStartFailed, v1alpha1.FailureTimeout:
+		stopErr, err := f.waitForStop(cur)
+		if err != nil {
+			return err
+		}
+		if fl.Kind == v1alpha1.FailureTimeout {
+			return failLines(exitTimeout, f.name+" "+fl.Message,
+				stoppedLine(f.name, stopErr, "see: podserve status "+f.name))
+		}
+		return f.startFailed(fl, stopErr)
+	}
+	return failf(exitUnexpected, "the operator reported an unknown failure kind %q", fl.Kind)
+}
+
+// waitForStop re-reads every 5 s for up to 30 s, until the model is stopped (the status's stage is
+// stopped) or the operator reports why it couldn't stop it — the operator writes the failure first
+// and stops the model after (D13). stopErr is that report as an error, nil when the model stopped.
+func (f *follower) waitForStop(cur *v1alpha1.ModelService) (stopErr, err error) {
+	deadline := f.d.Now().Add(stopLimit)
+	for {
+		if fl := cur.Status.Failure; fl != nil && fl.StopError != "" {
+			return errors.New(fl.StopError), nil
+		}
+		if cur.Status.Stage == v1alpha1.StageStopped || !f.d.Now().Before(deadline) {
+			return nil, nil
+		}
+		f.d.Sleep(stopPoll)
+		if cur, err = f.kc.Get(f.ctx, f.name); err != nil {
+			return nil, failf(exitUnexpected, "%s", err)
+		}
+	}
+}
+
+// startFailed reports a model that can't start, from the failure record the operator wrote
+// (docs/design/cli.md, "When its attempt fails"): the reason, its last run and log when there are
+// any, then the stopped line. The lines print here rather than through failLines because only the
+// first and last of them carry the "podserve: " prefix; the ones in between are indented.
+func (f *follower) startFailed(fl *v1alpha1.Failure, stopErr error) error {
+	fmt.Fprintf(f.d.Stderr, "podserve: %s failed to start: %s\n", f.name, fl.Message)
+	if fl.LastExitCode != nil {
+		fmt.Fprintf(f.d.Stderr, "  last run: exit code %d (%s)\n", *fl.LastExitCode, fl.LastTerminationReason)
 	}
 	switch {
-	case len(fe.Log) > 0:
-		fmt.Fprint(d.Stderr, "  last lines of the vllm container's log:\n")
-		for _, l := range fe.Log {
-			fmt.Fprintf(d.Stderr, "    %s\n", l)
+	case len(fl.LogTail) > 0:
+		fmt.Fprint(f.d.Stderr, "  last lines of the vllm container's log:\n")
+		for _, l := range fl.LogTail {
+			fmt.Fprintf(f.d.Stderr, "    %s\n", l)
 		}
-	case fe.LogErr != nil:
-		fmt.Fprintf(d.Stderr, "  vllm container's log unavailable: %s\n", fe.LogErr)
+	case fl.LogError != "":
+		fmt.Fprintf(f.d.Stderr, "  vllm container's log unavailable: %s\n", fl.LogError)
 	}
-	fmt.Fprintf(d.Stderr, "podserve: %s\n", stoppedLine(ms.Name, stopErr,
-		"fix it and run podserve deploy again, or podserve delete "+ms.Name))
+	fmt.Fprintf(f.d.Stderr, "podserve: %s\n", stoppedLine(f.name, stopErr,
+		"fix it and run podserve deploy again, or podserve delete "+f.name))
 	return &exitError{code: exitFailedToStart}
 }
 
@@ -411,31 +576,4 @@ func stoppedLine(name string, stopErr error, then string) string {
 		return fmt.Sprintf("could not stop %s: %s; run podserve delete %s", name, stopErr, name)
 	}
 	return fmt.Sprintf("stopped %s (replicas 0) so its GPU is released; %s", name, then)
-}
-
-// deployProgress builds kube.Options.Progress: the stage lines of WaitReady, printed as each stage
-// is reached. The fetch stage's lines are printed around EnsureFetchJob instead (docs/design/cli.md).
-func deployProgress(d deps, start time.Time, ms *v1alpha1.ModelService, res *profile.Result) func(kube.Stage) {
-	return func(stage kube.Stage) {
-		var text string
-		switch stage {
-		case kube.StageFetch:
-			return
-		case kube.StageNode:
-			mode := "spot"
-			if ms.Spec.Accelerator.Spot != nil && !*ms.Spec.Accelerator.Spot {
-				mode = "on-demand"
-			}
-			text = fmt.Sprintf("waiting for a GPU node (%dx %s, %s)", res.GPUCount, res.GPUType, mode)
-		case kube.StageImage:
-			text = "pulling the vLLM image"
-		case kube.StageLoading:
-			text = "loading weights and warming up"
-		case kube.StageReady:
-			text = ms.Name + " is ready"
-		default:
-			return
-		}
-		stageLine(d.Stdout, start, d, string(stage), text)
-	}
 }

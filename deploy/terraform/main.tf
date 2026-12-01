@@ -28,6 +28,7 @@ resource "google_project_service" "services" {
   for_each = toset([
     "container.googleapis.com",
     "compute.googleapis.com",
+    "networkservices.googleapis.com", # the Gateway's routing extension (v0.2, D11; found missing in T9)
     "artifactregistry.googleapis.com",
     "secretmanager.googleapis.com",
     "cloudbuild.googleapis.com",

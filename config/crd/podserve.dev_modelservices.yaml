@@ -25,6 +25,9 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.stage
+      name: Stage
+      type: string
     - jsonPath: .status.profile.gpuType
       name: GPU
       type: string
@@ -164,13 +167,111 @@ spec:
             type: object
           status:
             description: |-
-              ModelServiceStatus is written by podserve (the CLI in v0.1, the operator from v0.2), always
-              through the /status subresource.
+              ModelServiceStatus is written through the /status subresource: by the CLI in v0.1, and only by the
+              operator from v0.2 (D13).
             properties:
+              attempt:
+                description: |-
+                  Attempt is the current deploy attempt (v0.2, D13): a spec change or a new restarted-at
+                  annotation starts a new one.
+                properties:
+                  generation:
+                    description: Generation is the metadata.generation the attempt
+                      serves.
+                    format: int64
+                    type: integer
+                  readyAt:
+                    description: |-
+                      ReadyAt is when the attempt first became Ready. From then on the start deadline no longer
+                      applies: a model that loses its pods later (a spot reclaim) goes back to Deploying and waits
+                      (D14).
+                    format: date-time
+                    type: string
+                  restartedAt:
+                    description: RestartedAt is the podserve.dev/restarted-at annotation
+                      value it serves; "" for none.
+                    type: string
+                  servingSince:
+                    description: |-
+                      ServingSince is when the operator first saw the fetch done or cached. The start deadline
+                      counts from here (D14).
+                    format: date-time
+                    type: string
+                  startedAt:
+                    description: StartedAt is when the operator began the attempt.
+                    format: date-time
+                    type: string
+                required:
+                - generation
+                - startedAt
+                type: object
               endpoint:
                 description: Endpoint is the cluster-internal OpenAI base URL, e.g.
                   http://NAME.podserve.svc:8000/v1.
                 type: string
+              failure:
+                description: Failure is why the attempt failed, written before the
+                  model is stopped (D13).
+                properties:
+                  kind:
+                    description: Kind is Invalid, Refused, FetchFailed, StartFailed
+                      or Timeout.
+                    enum:
+                    - Invalid
+                    - Refused
+                    - FetchFailed
+                    - StartFailed
+                    - Timeout
+                    type: string
+                  lastExitCode:
+                    description: LastExitCode is the crash-looping container's last
+                      exit code (StartFailed).
+                    format: int32
+                    type: integer
+                  lastTerminationReason:
+                    description: LastTerminationReason is how its last run ended,
+                      e.g. Error or OOMKilled.
+                    type: string
+                  logError:
+                    description: LogError says why the log couldn't be read.
+                    type: string
+                  logTail:
+                    description: LogTail is the last lines of the vllm container's
+                      previous log, at most 20.
+                    items:
+                      type: string
+                    type: array
+                  message:
+                    description: Message is the failure in one line, as podserve deploy
+                      prints it.
+                    type: string
+                  stopError:
+                    description: StopError says why the model couldn't be stopped;
+                      the operator keeps retrying.
+                    type: string
+                required:
+                - kind
+                - message
+                type: object
+              fetch:
+                description: Fetch is how the attempt's weights got into GCS.
+                properties:
+                  code:
+                    description: Code is the fetch Job's error code when Outcome is
+                      failed, e.g. GATED_NO_TOKEN.
+                    type: string
+                  outcome:
+                    description: Outcome is running, reused, cached, copied or failed.
+                    enum:
+                    - running
+                    - reused
+                    - cached
+                    - copied
+                    - failed
+                    type: string
+                required:
+                - outcome
+                type: object
               message:
                 description: Message is a human-readable note on the current phase,
                   e.g. why it failed.
@@ -242,9 +343,30 @@ spec:
                 - tokenCapacity
                 - weightsBytes
                 type: object
+              reason:
+                description: Reason is the current waiting or failure reason code
+                  (docs/design/cli.md); "" for none.
+                type: string
+              reasonMessage:
+                description: |-
+                  ReasonMessage is Reason's message: Kubernetes' text with whitespace collapsed, plus the
+                  autoscaler's cause for a failed scale-up (D16).
+                type: string
               resolvedRevision:
                 description: ResolvedRevision is the commit SHA spec.model.revision
                   resolved to.
+                type: string
+              stage:
+                description: 'Stage is where the current attempt is: fetch, node,
+                  image, loading, route, ready or stopped.'
+                enum:
+                - fetch
+                - node
+                - image
+                - loading
+                - route
+                - ready
+                - stopped
                 type: string
             type: object
         required:

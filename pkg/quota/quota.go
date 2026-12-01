@@ -126,12 +126,17 @@ func roundToInt64(f float64) int64 {
 
 // NotChecked is the request's Check with VerdictNotChecked and the reason; the numbers are 0.
 func (r Request) NotChecked(why string) Check {
+	return r.notChecked(r.Metric, why)
+}
+
+// notChecked is NotChecked for a given metric: the fallback's "not checked" names Standard.
+func (r Request) notChecked(metric, why string) Check {
 	return Check{
 		Verdict:  VerdictNotChecked,
 		Project:  r.Project,
 		Region:   r.Region,
 		Capacity: r.Capacity,
-		Metric:   r.Metric,
+		Metric:   metric,
 		Need:     r.Need,
 		Why:      why,
 	}
@@ -141,9 +146,36 @@ func (r Request) NotChecked(why string) Check {
 // the reason "<REGION> lists no <METRIC> quota" (REGION is r.Region). Otherwise Limit and Usage
 // are the metric's, rounded to the nearest integer; Free is max(0, Limit-Usage); and the
 // verdict is VerdictZero when Limit is 0, VerdictShort when Free < Need, else VerdictEnough.
+//
+// The spot fallback (D3, P03 T19 finding 5): for Spot with Standard set, a Metric listed with a
+// limit that rounds to 0 checks Standard instead, exactly as above, with Metric set to Standard
+// and FallbackFrom to the request's Metric (Capacity stays Spot) — every verdict, "not checked"
+// included, when Standard isn't listed. A Metric that isn't listed is not checked, as before,
+// with no fallback.
 func (r Request) Evaluate(reg Region) Check {
+	if r.Capacity == Spot && r.Standard != "" && r.zeroLimit(reg, r.Metric) {
+		c := r.evaluate(reg, r.Standard)
+		c.FallbackFrom = r.Metric
+		return c
+	}
+	return r.evaluate(reg, r.Metric)
+}
+
+// zeroLimit reports whether the region lists metric with a limit that rounds to 0; a metric it
+// doesn't list is not a limit of 0.
+func (r Request) zeroLimit(reg Region, metric string) bool {
 	for _, q := range reg.Quotas {
-		if q.Metric != r.Metric {
+		if q.Metric == metric {
+			return roundToInt64(q.Limit) == 0
+		}
+	}
+	return false
+}
+
+// evaluate is Evaluate for one metric, without the fallback.
+func (r Request) evaluate(reg Region, metric string) Check {
+	for _, q := range reg.Quotas {
+		if q.Metric != metric {
 			continue
 		}
 		limit, usage := roundToInt64(q.Limit), roundToInt64(q.Usage)
@@ -153,7 +185,7 @@ func (r Request) Evaluate(reg Region) Check {
 			Project:  r.Project,
 			Region:   r.Region,
 			Capacity: r.Capacity,
-			Metric:   r.Metric,
+			Metric:   metric,
 			Need:     r.Need,
 			Limit:    limit,
 			Usage:    usage,
@@ -167,7 +199,7 @@ func (r Request) Evaluate(reg Region) Check {
 		}
 		return c
 	}
-	return r.NotChecked(fmt.Sprintf("%s lists no %s quota", r.Region, r.Metric))
+	return r.notChecked(metric, fmt.Sprintf("%s lists no %s quota", r.Region, metric))
 }
 
 // FromGcloud is the check for one regions-describe run: not checked with GcloudWhy when err is
@@ -189,13 +221,18 @@ func (r Request) FromGcloud(stdout, stderr []byte, err error) Check {
 //	<CAPACITY> <METRIC> in <REGION>, project <PROJECT>: limit <L>, in use <U>, free <F>, need <N>
 //
 // followed by " (short by <NEED-FREE>)" for VerdictShort and " (no quota)" for VerdictZero;
-// and "not checked (<WHY>)" for VerdictNotChecked.
+// and "not checked (<WHY>)" for VerdictNotChecked. After a spot fallback, " (no <FALLBACKFROM>
+// quota)" follows <METRIC>.
 func (c Check) Text() string {
 	if c.Verdict == VerdictNotChecked {
 		return fmt.Sprintf("not checked (%s)", c.Why)
 	}
+	metric := c.Metric
+	if c.FallbackFrom != "" {
+		metric += fmt.Sprintf(" (no %s quota)", c.FallbackFrom)
+	}
 	s := fmt.Sprintf("%s %s in %s, project %s: limit %d, in use %d, free %d, need %d",
-		c.Capacity, c.Metric, c.Region, c.Project, c.Limit, c.Usage, c.Free, c.Need)
+		c.Capacity, metric, c.Region, c.Project, c.Limit, c.Usage, c.Free, c.Need)
 	switch c.Verdict {
 	case VerdictShort:
 		s += fmt.Sprintf(" (short by %d)", c.Need-c.Free)
@@ -222,10 +259,18 @@ func (c Check) Warning() string {
 //	project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try <OTHER>
 //
 // where <OTHER> is "on-demand with --spot=false" for Spot and "spot with --spot=true" for
-// OnDemand. "" for every other verdict.
+// OnDemand. After a spot fallback (both limits 0) it is instead:
+//
+//	project <PROJECT> has no <FALLBACKFROM> or <METRIC> quota in <REGION> (both limits 0); request either one
+//
+// "" for every other verdict.
 func (c Check) RefusalMessage() string {
 	if c.Verdict != VerdictZero {
 		return ""
+	}
+	if c.FallbackFrom != "" {
+		return fmt.Sprintf("project %s has no %s or %s quota in %s (both limits 0); request either one",
+			c.Project, c.FallbackFrom, c.Metric, c.Region)
 	}
 	other := "on-demand with --spot=false"
 	if c.Capacity != Spot {

@@ -9,5 +9,5 @@ Parallelism:  tensor-parallel 8
 Context:      40960 tokens (model maximum 40960)
 KV cache:     112.0 GiB, 312292 tokens, 7 sequence(s) at full context
 Deployable:   no (podserve v0.1 deploys nvidia-l4 only)
-Quota:        spot PREEMPTIBLE_NVIDIA_A100_80GB_GPUS in us-central1, project my-project: limit 0, in use 0, free 0, need 8 (no quota)
+Quota:        spot NVIDIA_A100_80GB_GPUS (no PREEMPTIBLE_NVIDIA_A100_80GB_GPUS quota) in us-central1, project my-project: limit 0, in use 0, free 0, need 8 (no quota)
 --- stderr

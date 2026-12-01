@@ -1,0 +1,40 @@
+# The endpoint pickers' shared service account and Role, created once; each picker's Deployment,
+# ConfigMap and Service are rendered per model. The rules are the
+# union of the upstream chart's two Roles (gateway-api-inference-extension v1.5.0,
+# config/charts/inferencepool + epplib). No ClusterRole: the pickers' /metrics runs without auth
+# (--metrics-endpoint-auth=false), so no TokenReview is needed.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: podserve-epp
+  namespace: podserve
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: podserve-epp
+  namespace: podserve
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "watch", "list"]
+- apiGroups: ["inference.networking.k8s.io"]
+  resources: ["inferencepools"]
+  verbs: ["get", "watch", "list"]
+- apiGroups: ["inference.networking.x-k8s.io"]
+  resources: ["inferenceobjectives", "inferencemodelrewrites"]
+  verbs: ["get", "watch", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: podserve-epp
+  namespace: podserve
+subjects:
+- kind: ServiceAccount
+  name: podserve-epp
+  namespace: podserve
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podserve-epp

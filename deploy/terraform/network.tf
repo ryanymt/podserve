@@ -29,6 +29,21 @@ resource "google_compute_subnetwork" "podserve" {
   depends_on = [google_project_service.services]
 }
 
+# The internal Gateway's proxy-only subnet (v0.2, D11): `gke-l7-rilb` needs one to run its proxies
+# in. 10.11.0.0/23 overlaps none of the platform's ranges (nodes 10.10.0.0/20, pods 10.32.0.0/14,
+# Services 10.36.0.0/20). GKE makes the Gateway's own firewall rule from it (T9).
+resource "google_compute_subnetwork" "proxy_only" {
+  name          = "${var.name}-proxy-only"
+  region        = var.region
+  network       = google_compute_network.podserve.id
+  ip_cidr_range = "10.11.0.0/23"
+
+  purpose = "REGIONAL_MANAGED_PROXY"
+  role    = "ACTIVE"
+
+  depends_on = [google_project_service.services]
+}
+
 resource "google_compute_router" "podserve" {
   name    = "${var.name}-router"
   region  = var.region

@@ -32,6 +32,10 @@ import (
 	_ "k8s.io/client-go/restmapper"
 	_ "k8s.io/client-go/testing"
 	_ "k8s.io/client-go/tools/clientcmd"
+	// The v0.2 operator's loop (P03 D7): dynamic informers, the cache and a workqueue.
+	_ "k8s.io/client-go/dynamic/dynamicinformer"
+	_ "k8s.io/client-go/tools/cache"
+	_ "k8s.io/client-go/util/workqueue"
 
 	// YAML <-> JSON for Kubernetes objects, and the CLI framework.
 	_ "github.com/spf13/cobra"

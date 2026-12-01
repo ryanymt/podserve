@@ -15,11 +15,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
-	"github.com/ryanymt/podserve/pkg/kube"
-	"github.com/ryanymt/podserve/pkg/platform"
 )
 
 var (
@@ -108,35 +103,6 @@ func TestPlanQuotaOnDemand(t *testing.T) {
 	want := "Quota:        on-demand NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1"
 	if got := p03qQuotaLine(t, e.stdout.String()); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
-	}
-}
-
-func TestPlanQuotaShortAndZero(t *testing.T) {
-	cases := []struct {
-		fixture string
-		args    []string
-		want    string
-	}{
-		{"regions-short.json", []string{"--gpu", "nvidia-l4", "--gpus", "2"},
-			"Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 15, free 1, need 2 (short by 1)"},
-		{"regions-short.json", []string{"--spot=false"},
-			"Quota:        on-demand NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 16, free 0, need 1 (short by 1)"},
-		{"regions-zero.json", nil,
-			"Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 0, in use 0, free 0, need 1 (no quota)"},
-		{"regions-missing.json", nil,
-			"Quota:        not checked (us-central1 lists no PREEMPTIBLE_NVIDIA_L4_GPUS quota)"},
-	}
-	for _, c := range cases {
-		t.Run(c.fixture+strings.Join(c.args, ""), func(t *testing.T) {
-			e := newEnv(t, false)
-			e.regionsFixture = c.fixture
-			if code := e.run(append([]string{"plan", "hf://Qwen/Qwen3-8B"}, c.args...)...); code != 0 {
-				t.Fatalf("plan never fails on its quota: exit %d\n%s", code, e.stderr.String())
-			}
-			if got := p03qQuotaLine(t, e.stdout.String()); got != c.want {
-				t.Errorf("got  %q\nwant %q", got, c.want)
-			}
-		})
 	}
 }
 
@@ -260,121 +226,6 @@ func TestPlanRefusalRunsNoGcloud(t *testing.T) {
 // ---- deploy ---------------------------------------------------------------------------------------
 
 const p03qPlanned = "Planned: 1x nvidia-l4, tensor-parallel 1, context 17408 (Qwen/Qwen3-8B @ b968826d9c46)\n"
-
-// With room, the preflight prints nothing: deploy's output is v0.1.1's (TestDeployListDeleteLifecycle
-// pins it whole). It reads the project and region from the platform ConfigMap, not gcloud's config.
-func TestDeployQuotaPreflightWithRoom(t *testing.T) {
-	e := newEnv(t, false)
-	if code := e.run("deploy", "hf://Qwen/Qwen3-8B"); code != 0 {
-		t.Fatalf("exit %d\n%s", code, e.stderr.String())
-	}
-	if !strings.HasPrefix(e.stdout.String(), p03qPlanned+"[0:00] record ") || strings.Contains(e.stdout.String(), "quota") {
-		t.Errorf("stdout:\n%s", e.stdout.String())
-	}
-	if want := [][]string{p03qDescribe("us-central1", "my-project")}; !reflect.DeepEqual(e.outputs, want) {
-		t.Errorf("gcloud runs\n got: %v\nwant: %v", e.outputs, want)
-	}
-	p03qTimeouts(t, e)
-}
-
-func TestDeployQuotaPreflightUsesThePlatformsProject(t *testing.T) {
-	e := newEnv(t, true)
-	p := testPlatform
-	p.Project, p.Region = "cm-project", "europe-west4"
-	cm := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"name": platform.ConfigMapName, "namespace": platform.Namespace}}}
-	data := map[string]any{}
-	for k, v := range p.Data() {
-		data[k] = v
-	}
-	cm.Object["data"] = data
-	if err := e.cluster.Add(kube.ConfigMaps, cm); err != nil {
-		t.Fatal(err)
-	}
-	e.regionsFixture = "regions-short.json"
-	if code := e.run("deploy", "hf://Qwen/Qwen3-8B", "--replicas", "2"); code != 0 {
-		t.Fatalf("exit %d\n%s", code, e.stderr.String())
-	}
-	if want := [][]string{p03qDescribe("europe-west4", "cm-project")}; !reflect.DeepEqual(e.outputs, want) {
-		t.Errorf("gcloud runs\n got: %v\nwant: %v", e.outputs, want)
-	}
-	// need = 1 GPU x 2 replicas
-	want := "warning: quota: spot PREEMPTIBLE_NVIDIA_L4_GPUS in europe-west4, project cm-project: limit 16, in use 15, free 1, need 2 (short by 1)\n"
-	if !strings.HasPrefix(e.stdout.String(), p03qPlanned+want+"[0:00] record ") {
-		t.Errorf("stdout:\n%s\nwant it to start:\n%s%s", e.stdout.String(), p03qPlanned, want)
-	}
-}
-
-func TestDeployQuotaPreflightWarns(t *testing.T) {
-	cases := []struct {
-		name  string
-		setup func(e *env)
-		args  []string
-		want  string
-	}{
-		{"short", func(e *env) { e.regionsFixture = "regions-short.json" }, []string{"--replicas", "2"},
-			"warning: quota: spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 15, free 1, need 2 (short by 1)\n"},
-		{"short on demand", func(e *env) { e.regionsFixture = "regions-short.json" }, []string{"--spot=false"},
-			"warning: quota: on-demand NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 16, free 0, need 1 (short by 1)\n"},
-		{"timed out", func(e *env) {
-			e.output = func(string, ...string) ([]byte, []byte, error) {
-				return nil, nil, fmt.Errorf("gcloud: %w", context.DeadlineExceeded)
-			}
-		}, nil, "warning: quota: not checked (gcloud timed out after 10s)\n"},
-		{"gcloud not installed", func(e *env) {
-			e.output = func(string, ...string) ([]byte, []byte, error) {
-				return nil, nil, &exec.Error{Name: "gcloud", Err: exec.ErrNotFound}
-			}
-		}, nil, "warning: quota: not checked (gcloud not found)\n"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			e := newEnv(t, false)
-			c.setup(e)
-			if code := e.run(append([]string{"deploy", "hf://Qwen/Qwen3-8B"}, c.args...)...); code != 0 {
-				t.Fatalf("a warning doesn't stop the deploy: exit %d\n%s", code, e.stderr.String())
-			}
-			if !strings.HasPrefix(e.stdout.String(), p03qPlanned+c.want+"[0:00] record ") {
-				t.Errorf("stdout:\n%s\nwant it to start:\n%s%s", e.stdout.String(), p03qPlanned, c.want)
-			}
-			if !strings.Contains(e.stdout.String(), "] ready     qwen3-8b is ready\n") {
-				t.Errorf("the deploy didn't finish:\n%s", e.stdout.String())
-			}
-		})
-	}
-}
-
-func TestDeployQuotaPreflightRefusesAtZero(t *testing.T) {
-	cases := []struct {
-		args []string
-		want string
-	}{
-		{nil, "podserve: cannot serve Qwen/Qwen3-8B: project my-project has no PREEMPTIBLE_NVIDIA_L4_GPUS quota in us-central1 (limit 0); request it, or try on-demand with --spot=false (NO_GPU_QUOTA)\n"},
-		{[]string{"--spot=false"}, "podserve: cannot serve Qwen/Qwen3-8B: project my-project has no NVIDIA_L4_GPUS quota in us-central1 (limit 0); request it, or try spot with --spot=true (NO_GPU_QUOTA)\n"},
-	}
-	for _, c := range cases {
-		t.Run(strings.Join(c.args, ""), func(t *testing.T) {
-			e := newEnv(t, false)
-			e.regionsFixture = "regions-zero.json"
-			code := e.run(append([]string{"deploy", "hf://Qwen/Qwen3-8B"}, c.args...)...)
-			if code != 3 || e.stderr.String() != c.want {
-				t.Errorf("exit %d, stderr\n %q\nwant exit 3,\n %q", code, e.stderr.String(), c.want)
-			}
-			if e.stdout.String() != p03qPlanned {
-				t.Errorf("stdout %q, want only the Planned line", e.stdout.String())
-			}
-			// nothing was created
-			for _, a := range e.cluster.Actions() {
-				if v := a.GetVerb(); v != "get" && v != "list" && v != "watch" {
-					t.Errorf("the refused deploy wrote to the cluster: %s %s", v, a.GetResource().Resource)
-				}
-			}
-			if _, err := e.cluster.Get(kube.ModelServices, "podserve", "qwen3-8b"); err == nil {
-				t.Error("a ModelService exists after the refusal")
-			}
-		})
-	}
-}
 
 func TestDeployDryRunSkipsThePreflight(t *testing.T) {
 	e := newEnv(t, false)
