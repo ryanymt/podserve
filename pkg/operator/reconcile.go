@@ -119,7 +119,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 	// by the attempt, so a later pass of the same attempt doesn't call the Hub again. After an
 	// operator restart the plan is made again, against status.resolvedRevision, with the same
 	// result.
-	key := fmt.Sprintf("%s/%s/%d/%s", name, ms.UID, ms.Generation, restartedAt)
+	key := attemptKey(ms)
 	p, planned := r.planFor(key)
 	if !planned {
 		revision := def.Spec.Model.Revision
@@ -444,33 +444,50 @@ func (r *Reconciler) writeStatus(ctx context.Context, ms *v1alpha1.ModelService,
 	return r.Kube.UpdateStatus(ctx, ms.Name, st)
 }
 
-// stop is step 3's stop, shared with step 10: make sure the Deployment, if any, has zero replicas
-// (D-027), so Autopilot releases its GPU node while the ModelService and its Service stay. A model
-// that failed before it had a Deployment keeps the stage it reached.
+// stop is step 3's stop, shared with step 10: scale the model's own Deployment to zero (D-027), so
+// Autopilot releases its GPU node while the ModelService and its Service stay, then delete its six
+// gateway objects, in render.ModelGatewayRefs' order, so the load balancer stops answering for it.
+// The scale-down comes first, and nothing is touched that this ModelService doesn't control: a
+// Deployment with another controller, or none, counts as no Deployment, and DeleteOwned leaves an
+// object of the six kinds with another owner alone. The deletes run whether or not there is a
+// Deployment, once per attempt: a later pass of an attempt in cleaned sends no request about them.
+// An error — a scale-down or a delete that failed — is recorded in failure.stopError with the stage
+// left as it is, and the next pass starts again from the scale-down, in 30 s. Otherwise stopError is
+// cleared and the stage becomes stopped, but only when the model has its own Deployment: one that
+// failed before it had one keeps the stage it reached.
 func (r *Reconciler) stop(ctx context.Context, ms *v1alpha1.ModelService, st *v1alpha1.ModelServiceStatus) (Result, error) {
 	serving, err := r.Kube.Serving(ctx, ms.Name)
 	if err != nil {
 		return Result{}, err
 	}
-	if serving.Deployment == nil {
-		return Result{}, r.writeStatus(ctx, ms, *st)
-	}
-	replicas, _, _ := unstructured.NestedInt64(serving.Deployment.Object, "spec", "replicas")
-	if replicas != 0 {
-		if err := r.Kube.Stop(ctx, ms.Name); err != nil {
-			if st.Failure != nil {
-				st.Failure.StopError = err.Error()
-			}
-			if err := r.writeStatus(ctx, ms, *st); err != nil {
-				return Result{}, err
-			}
-			return Result{RequeueAfter: RequeueReady}, nil
+	own := serving.Deployment != nil && metav1.IsControlledBy(serving.Deployment, ms)
+	var stopErr error
+	if own {
+		replicas, _, _ := unstructured.NestedInt64(serving.Deployment.Object, "spec", "replicas")
+		if replicas != 0 {
+			stopErr = r.Kube.Stop(ctx, ms.Name)
 		}
+	}
+	if stopErr == nil && !r.hasCleaned(ms) {
+		if stopErr = r.Kube.DeleteOwned(ctx, ms.UID, render.ModelGatewayRefs(ms.Name)...); stopErr == nil {
+			r.noteCleaned(ms)
+		}
+	}
+	if stopErr != nil {
+		if st.Failure != nil {
+			st.Failure.StopError = stopErr.Error()
+		}
+		if err := r.writeStatus(ctx, ms, *st); err != nil {
+			return Result{}, err
+		}
+		return Result{RequeueAfter: RequeueReady}, nil
 	}
 	if st.Failure != nil {
 		st.Failure.StopError = ""
 	}
-	st.Stage = v1alpha1.StageStopped
+	if own {
+		st.Stage = v1alpha1.StageStopped
+	}
 	return Result{}, r.writeStatus(ctx, ms, *st)
 }
 
@@ -486,6 +503,12 @@ func (r *Reconciler) failAndStop(ctx context.Context, ms *v1alpha1.ModelService,
 		return Result{}, err
 	}
 	return r.stop(ctx, ms, st)
+}
+
+// attemptKey is the key an attempt's memory is kept under — the plans of step 5 and cleaned of step
+// 3: the name, its UID, the generation and the restarted-at annotation.
+func attemptKey(ms *v1alpha1.ModelService) string {
+	return fmt.Sprintf("%s/%s/%d/%s", ms.Name, ms.UID, ms.Generation, ms.Annotations[v1alpha1.AnnotationRestartedAt])
 }
 
 // planFor returns the attempt's kept plan, if this process planned it.
@@ -504,6 +527,25 @@ func (r *Reconciler) keepPlan(key string, p plan) {
 		r.plans = make(map[string]plan)
 	}
 	r.plans[key] = p
+}
+
+// hasCleaned says whether this process has already deleted an attempt's gateway objects (step 3).
+func (r *Reconciler) hasCleaned(ms *v1alpha1.ModelService) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cleaned[attemptKey(ms)]
+}
+
+// noteCleaned records an attempt whose gateway objects have all gone through: a later pass of it
+// sends no request about the six. An attempt is never removed, and a restarted model that fails
+// again is a new attempt, so it is cleaned again.
+func (r *Reconciler) noteCleaned(ms *v1alpha1.ModelService) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cleaned == nil {
+		r.cleaned = make(map[string]bool)
+	}
+	r.cleaned[attemptKey(ms)] = true
 }
 
 // lastCause returns the model's last autoscaler query, if this process made one.

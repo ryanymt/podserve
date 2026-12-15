@@ -100,7 +100,7 @@ func printPlanText(out io.Writer, m profile.Model, res profile.Result, q *quota.
 	if res.Deployable {
 		fmt.Fprintf(out, "%-14syes\n", "Deployable:")
 	} else {
-		fmt.Fprintf(out, "%-14sno (podserve v0.1 deploys nvidia-l4 only)\n", "Deployable:")
+		fmt.Fprintf(out, "%-14sno (podserve deploys nvidia-l4 only)\n", "Deployable:")
 	}
 	fmt.Fprintf(out, "%-14s%s\n", "Quota:", q.Text())
 	for _, w := range res.Warnings {

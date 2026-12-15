@@ -120,7 +120,7 @@ func TestValidate(t *testing.T) {
 		{"long name", func(m *v1alpha1.ModelService) { m.Name = strings.Repeat("a", 41) },
 			[]v1alpha1.FieldError{{Path: "metadata.name", Message: "must be a lowercase DNS label of at most 40 characters (a-z, 0-9, '-', starting with a letter)"}}},
 		{"other namespace", func(m *v1alpha1.ModelService) { m.Namespace = "default" },
-			[]v1alpha1.FieldError{{Path: "metadata.namespace", Message: `must be "podserve" (podserve v0.1 uses one namespace)`}}},
+			[]v1alpha1.FieldError{{Path: "metadata.namespace", Message: `must be "podserve" (podserve uses one namespace)`}}},
 		{"no source", func(m *v1alpha1.ModelService) { m.Spec.Model.Source = "" },
 			[]v1alpha1.FieldError{{Path: "spec.model.source", Message: "required"}}},
 		{"s3 source", func(m *v1alpha1.ModelService) { m.Spec.Model.Source = "s3://bucket/model" },

@@ -68,7 +68,7 @@ func Validate(ms *ModelService) []FieldError {
 		errs = append(errs, FieldError{Path: "metadata.name", Message: "must be a lowercase DNS label of at most 40 characters (a-z, 0-9, '-', starting with a letter)"})
 	}
 	if ms.Namespace != "" && ms.Namespace != "podserve" {
-		errs = append(errs, FieldError{Path: "metadata.namespace", Message: `must be "podserve" (podserve v0.1 uses one namespace)`})
+		errs = append(errs, FieldError{Path: "metadata.namespace", Message: `must be "podserve" (podserve uses one namespace)`})
 	}
 
 	switch src := ms.Spec.Model.Source; {

@@ -95,7 +95,7 @@ def plan(model, req, catalog, archs):
     warnings = []
     tag = model["pipelineTag"]
     if tag and tag != "text-generation":
-        raise Refusal("NOT_TEXT_GENERATION", f"its Hub pipeline tag is {tag}; podserve v0.1 serves text-generation models only")
+        raise Refusal("NOT_TEXT_GENERATION", f"its Hub pipeline tag is {tag}; podserve serves text-generation models only")
     if model["gated"] and not req.get("hasToken"):
         raise Refusal("GATED_NO_TOKEN", "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence")
     cfg = model["config"]

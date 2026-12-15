@@ -82,6 +82,43 @@ func (c *Client) ApplyChildren(ctx context.Context, objs ...*unstructured.Unstru
 	return nil
 }
 
+// DeleteOwned deletes objs in order, each only when its controlling owner is the ModelService with
+// the UID owner (docs/design/operator.md, step 3; P04 D2). objs are references, such as
+// render.ModelGatewayRefs: only the kind and the name are read, and the namespace is podserve. For
+// each one it reads the object, then compares its controlling owner reference's UID (a read and a
+// compare, never a delete precondition, which internal/fakekube ignores), then deletes it with
+// background propagation, so a Deployment's pods go with it. An object that isn't there, at the read
+// or at the delete, counts as done. So does one with another controlling owner, or with none: it is
+// left alone. The first error ends the call, so nothing is deleted before what points at it; it reads
+// "deleting <KIND> <NAME>: <the API's error>" and wraps that error. It never waits for an object to
+// be gone. A kind ResourceFor doesn't know is the error ApplyChildren gives.
+func (c *Client) DeleteOwned(ctx context.Context, owner types.UID, objs ...*unstructured.Unstructured) error {
+	for _, u := range objs {
+		gvr, ok := ResourceFor(u.GetKind())
+		if !ok {
+			return fmt.Errorf("kube: podserve does not manage kind %q", u.GetKind())
+		}
+		got, err := c.Dynamic.Resource(gvr).Namespace(platform.Namespace).Get(ctx, u.GetName(), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("deleting %s %s: %w", u.GetKind(), u.GetName(), err)
+		}
+		if ref := metav1.GetControllerOf(got); ref == nil || ref.UID != owner {
+			continue
+		}
+		err = c.Dynamic.Resource(gvr).Namespace(platform.Namespace).Delete(ctx, u.GetName(), deleteBackground())
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("deleting %s %s: %w", u.GetKind(), u.GetName(), err)
+		}
+	}
+	return nil
+}
+
 // PatchAnnotations sets annotations on the ModelService name with one JSON merge patch on
 // metadata.annotations (v0.2, D14): never server-side apply, which would drop an annotation the next
 // apply leaves out. Other annotations are kept.

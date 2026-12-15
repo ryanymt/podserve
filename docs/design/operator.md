@@ -34,8 +34,13 @@ writes the spec and reads the status (`cli.md`). `modelservice.md` defines the s
   - nothing else listens.
 
   The pod's liveness and readiness probes are `GET /` on 8081.
-- **Logs:** one JSON line per event to stderr: `{"ts", "level", "msg", "model"}`, with extra fields as
-  needed. Nothing secret is logged: no token, and no secret value.
+- **Logs:** stderr is JSON lines only, one per event: `{"ts", "level", "msg", "model"}`, with extra
+  fields as needed. Nothing secret is logged: no token, and no secret value.
+  - **The API server's warnings** (P04 D4): a warning header is one line at level `WARN`, with `msg`
+    `api warning` and the text in `warning`. Autopilot's are dropped, by the rule the CLI uses
+    (D-033, `kube.KeepWarning`): code 299 and a text starting `autopilot-`.
+  - **client-go's own lines** (klog, such as a watch error) and the standard library's `log` lines
+    (the responder's `http.Server` errors) go through the same JSON logger.
 
 ## The reconcile (level-triggered)
 
@@ -57,14 +62,42 @@ Each pass, in order (the first step that applies ends the pass, except where a s
    - write a fresh status: `attempt = {startedAt: now, generation, restartedAt}`, phase `Pending`,
      stage `fetch`, and every other field empty except `observedGeneration = generation`;
    - return `Result{Requeue: true}` (the next pass at once).
-3. **A stopped attempt.** If `status.phase` is `Failed`:
-   - make sure the Deployment, if any, has `spec.replicas: 0` (JSON merge patch, as `kube.Stop`);
-   - if that fails, record the error in `status.failure.stopError` and return
-     `RequeueAfter 30s`;
-   - otherwise clear `stopError` if set, and set `stage` to `stopped` when a Deployment exists. A
-     model that failed before it had a Deployment keeps the stage it reached. Return `Result{}`.
+3. **A stopped attempt** (P04 D1, D2). If `status.phase` is `Failed`, stop the model:
+   1. **Scale down:** make sure its Deployment, if it has one, has `spec.replicas: 0` (JSON merge
+      patch, as `kube.Stop`). Every pass checks this.
+   2. **Delete its gateway objects** by name (`render.ModelGatewayRefs`, `kube.DeleteOwned`), in this
+      order: the HTTPRoute, so the load balancer stops sending to the pool; the HealthCheckPolicy and
+      the GCPBackendPolicy, which point at the pool; the InferencePool; the endpoint picker's
+      Deployment and Service. Deletes use background propagation, so the picker's pods go with its
+      Deployment.
+   3. **Record it:** clear `stopError` if set, set `stage` to `stopped` when the model has a
+      Deployment, and return `Result{}`.
 
-   A failed attempt is never retried on its own. Only a new attempt (step 2) restarts the model.
+   - **Only its own objects.** It scales down the Deployment, and deletes an object, only when that
+     object's controlling owner reference is this ModelService (its UID). The operator reads the
+     object and compares. An object with another owner, or none, is left alone and counts as done, so
+     a model named like an install object (`podserve-router`) can't take it down. A Deployment it
+     doesn't control counts as no Deployment.
+   - **Once per attempt.** The deletes run whether or not there is a Deployment, and an object that
+     isn't there counts as done. The operator remembers in memory each attempt whose deletes have all
+     gone through (`Reconciler.cleaned`, keyed like the plans of step 5), and later passes of that
+     attempt send no request about those six objects. A restarted model that fails again is a new
+     attempt, so it is cleaned again. After an operator restart, the first pass cleans every
+     `Failed` model once: that is how a model v0.2.0 stopped, which kept its gateway objects, gives
+     them back after the upgrade.
+   - **An error** ends the stop at that call, so nothing is deleted before what points at it. Record
+     its text in `status.failure.stopError` (a delete's names the object: `deleting <KIND> <NAME>:
+     <ERROR>`), leave `stage` as it is, and return `RequeueAfter 30s`. The next pass starts again
+     from the scale-down.
+   - **`stopped`** means the Deployment is at 0 and every delete call has succeeded or found
+     nothing. It doesn't wait for the objects to be gone, or for GKE to take the route off the load
+     balancer, which takes minutes.
+   - **A model that failed before it had a Deployment** keeps the stage it reached, once its deletes
+     are done.
+   - **What stays:** the ModelService with its status, its Service and its PodMonitoring.
+
+   A failed attempt is never retried on its own. Only a new attempt (step 2) restarts the model, and
+   step 7 then creates its gateway objects again.
 4. **Validate** (D-019). Default a copy of the spec and run `v1alpha1.Validate`, since `kubectl
    apply` skips the CLI's check. Errors fail the attempt (step 10) with kind `Invalid`, and the
    message is the problems joined by `; ` as `PATH: MESSAGE`.
@@ -114,8 +147,8 @@ Each pass, in order (the first step that applies ends the pass, except where a s
    - from `render.ModelGateway`: the InferencePool, the endpoint picker's Deployment and Service,
      the pool's HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute.
 
-   The Deployment's replicas come from the spec. The apply is unconditional and idempotent.
-   **Continue.**
+   The Deployment's replicas come from the spec. The apply is unconditional and idempotent, so a
+   restarted model gets back the gateway objects its stop deleted. **Continue.**
 8. **Classify** (D15). Read `kube.Serving` and run `kube.Diagnose(serving, now)`:
    - **failed:** for `CrashLoopBackOff`, read the vllm container's previous log, the last 20 lines,
      through `pods/log`. Then fail the attempt with kind `StartFailed`, the message
@@ -232,6 +265,28 @@ route. It knows the models from the operator's ModelService informer. Every answ
 - **`<A>, <B>`** are the deployed served names, sorted, joined by `, `.
 - **The format:** the JSON is compact, keys in the order shown, and ends with a newline.
 
+### Which 503 a client gets, by stage (P04 D3)
+
+A request naming a deployed model reaches the responder only while the load balancer has no route
+for that model. The operator creates the route in step 7, when the fetch ends, and deletes it when
+the model stops.
+
+| The model's stage | Who answers | The answer |
+|---|---|---|
+| none yet, or `fetch` | the responder | 503 `model_not_ready`: JSON, with `Retry-After: 30` |
+| `node`, `image`, `loading` | the load balancer, since the route points at a pool with no ready pod | 503 in plain text (`unconditional drop overload` or `no healthy upstream`), no `Retry-After` |
+| `route` | whichever the load balancer has reached: the responder before it has the route, its own plain-text 503 until the pool passes its health check, then the model | as above, then the model's |
+| `ready` | the model | its own |
+| `stopped`, or any other stage with phase `Failed` | the responder, once the model's route is deleted | 503 `model_stopped`: JSON, no `Retry-After` |
+
+- **GKE takes minutes to apply a route, or its removal.** Just after the fetch ends, the responder
+  still answers. Just after a stop, the load balancer may still answer with its plain-text 503. It
+  also does for as long as the scale-down or the route's delete keeps failing (`stopError`).
+- **The answers alternate while the change spreads.** Measured on v0.2.1 (T9): after a stop, the first
+  `model_stopped` came after about 3 minutes, and the last plain-text 503 up to a minute later.
+- **v0.2.1 documents the plain-text 503** of a model that is starting, and doesn't change it: routing
+  a model only once it is Ready would cost every cold start the minutes a new route takes.
+
 ## The forwarder (D12)
 
 A TCP listener on `:8080`, behind the Service `podserve-gateway-proxy`. For each connection:
@@ -256,17 +311,19 @@ cluster is allowed by it (T10, T14). It creates no RBAC objects (D11).
 | `""` | `pods` | get, list, watch |
 | `""` | `pods/log` | get |
 | `""` | `events` | get, list, watch |
-| `""` | `services` | get, list, watch, create, patch |
-| `apps` | `deployments` | get, list, watch, create, patch |
+| `""` | `services` | get, list, watch, create, patch, delete |
+| `apps` | `deployments` | get, list, watch, create, patch, delete |
 | `apps` | `replicasets` | get, list, watch |
 | `batch` | `jobs` | get, list, watch, create, patch, delete |
 | `monitoring.googleapis.com` | `podmonitorings` | get, list, watch, create, patch |
-| `inference.networking.k8s.io` | `inferencepools` | get, list, watch, create, patch |
-| `gateway.networking.k8s.io` | `httproutes` | get, list, watch, create, patch |
+| `inference.networking.k8s.io` | `inferencepools` | get, list, watch, create, patch, delete |
+| `gateway.networking.k8s.io` | `httproutes` | get, list, watch, create, patch, delete |
 | `gateway.networking.k8s.io` | `gateways` | get, list, watch |
-| `networking.gke.io` | `healthcheckpolicies`, `gcpbackendpolicies` | get, list, watch, create, patch |
+| `networking.gke.io` | `healthcheckpolicies`, `gcpbackendpolicies` | get, list, watch, create, patch, delete |
 
-Server-side apply is a `patch`. Creating an object through it also needs `create`.
+Server-side apply is a `patch`. Creating an object through it also needs `create`. `delete` on the
+gateway kinds, Deployments and Services is for a stop (step 3), which deletes only what the
+ModelService controls; RBAC can't express that, so the code checks it.
 
 ## Google APIs (D9)
 

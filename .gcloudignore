@@ -1,0 +1,19 @@
+# `podserve init` builds the operator image with `gcloud builds submit .` from the repository root,
+# so gcloud uploads the whole tree as the build context. Keep the upload to what
+# images/operator/Dockerfile needs to build cmd/podserve-operator: the Go module (go.mod, go.sum,
+# cmd/, pkg/, internal/, plus catalog/ and config/, which the catalogue-backed planner embeds) and
+# images/operator/ itself. Everything else — plans, docs, tests, Terraform, dashboards, run state —
+# is ignored: ignore all, then re-include the build's inputs.
+/*
+!go.mod
+!go.sum
+!cmd/
+!pkg/
+!internal/
+!catalog/
+!config/
+# images/ itself must be re-included before its subdirectory can be: a path under an excluded
+# directory can't be re-included (found live in P03 T19).
+!images/
+images/*
+!images/operator/

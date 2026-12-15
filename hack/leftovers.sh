@@ -42,8 +42,8 @@ run gcloud compute backend-services list --project "$P" --regions "$R" --format=
 run gcloud compute health-checks list --project "$P" --regions "$R" --format='value(name)'
 run gcloud compute network-endpoint-groups list --project "$P" --format='value(name,zone.basename())'
 run gcloud compute networks subnets list --project "$P" --regions "$R" --filter='network~/podserve$' --format='value(name)'
-run gcloud beta service-extensions lb-route-extensions list --project "$P" --location "$R" --format='value(name.basename())'
-run gcloud beta service-extensions lb-traffic-extensions list --project "$P" --location "$R" --format='value(name.basename())'
+run gcloud service-extensions lb-route-extensions list --project "$P" --location "$R" --format='value(name.basename())'
+run gcloud service-extensions lb-traffic-extensions list --project "$P" --location "$R" --format='value(name.basename())'
 n=$(gcloud projects get-iam-policy "$P" --format=json 2>/dev/null |
   jq '[.bindings[].members[] | select(test("podserve"))] | length')
 echo "\$ project IAM policy: members mentioning podserve = ${n:-?}"

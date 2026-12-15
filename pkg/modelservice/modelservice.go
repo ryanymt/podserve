@@ -78,7 +78,7 @@ func NotDeployable(res profile.Result) *Refusal {
 	}
 	return &Refusal{
 		Code:    NotDeployableCode,
-		Message: fmt.Sprintf("it needs %dx %s, which podserve v0.1 does not deploy (v0.1 deploys nvidia-l4 only)", res.GPUCount, res.GPUType),
+		Message: fmt.Sprintf("it needs %dx %s, which podserve does not deploy (it deploys nvidia-l4 only)", res.GPUCount, res.GPUType),
 	}
 }
 

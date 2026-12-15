@@ -116,7 +116,7 @@ type Result struct {
 	Dtype              string `json:"dtype"`
 	MaxModelLen        int    `json:"maxModelLen"`
 	GPUMemoryPercent   int    `json:"gpuMemoryPercent"`
-	// Deployable is false when only a GPU type v0.1 doesn't deploy fits (podserve deploy refuses).
+	// Deployable is false when only a GPU type podserve doesn't deploy fits (podserve deploy refuses).
 	Deployable bool `json:"deployable"`
 	// Estimates, across all GPUs of one replica.
 	WeightsBytes    int64 `json:"weightsBytes"`

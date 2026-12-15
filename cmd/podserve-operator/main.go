@@ -23,13 +23,11 @@ import (
 	"syscall"
 	"time"
 
-	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/rest"
 
 	"github.com/ryanymt/podserve/pkg/gcp"
 	"github.com/ryanymt/podserve/pkg/hf"
-	"github.com/ryanymt/podserve/pkg/kube"
 	"github.com/ryanymt/podserve/pkg/modelservice"
 	"github.com/ryanymt/podserve/pkg/operator"
 	"github.com/ryanymt/podserve/pkg/platform"
@@ -41,15 +39,9 @@ func main() {
 
 // run wires the operator's outside world together and serves until ctx ends.
 func run() int {
-	// One JSON line per event on stderr, "ts" for the time (operator.md "Logs").
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			if len(groups) == 0 && a.Key == slog.TimeKey {
-				a.Key = "ts"
-			}
-			return a
-		},
-	})))
+	// One JSON line per event on stderr, "ts" for the time (operator.md "Logs"). Before anything
+	// else: client-go logs too, and its lines go through the same logger.
+	logger := setupLogging(os.Stderr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -59,19 +51,14 @@ func run() int {
 		slog.Error("reading the in-cluster config", "err", err.Error())
 		return 1
 	}
-	dyn, err := dynamic.NewForConfig(cfg)
+	kc, err := newKube(cfg, logger)
 	if err != nil {
-		slog.Error("building the dynamic client", "err", err.Error())
-		return 1
-	}
-	logs, err := kube.NewLogReader(cfg)
-	if err != nil {
-		slog.Error("building the log reader", "err", err.Error())
+		slog.Error("building the Kubernetes clients", "err", err.Error())
 		return 1
 	}
 
 	r := &operator.Reconciler{
-		Kube:    &kube.Client{Dynamic: dyn, Logs: logs},
+		Kube:    kc,
 		GCP:     gcp.New(),
 		Hubs:    func(token string) modelservice.Hub { return hf.New(token) },
 		Prober:  operator.HTTPProber(&http.Client{}),
@@ -80,7 +67,7 @@ func run() int {
 	}
 
 	// The loop's informers, already namespaced to podserve.
-	informers := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, platform.Namespace, nil)
+	informers := dynamicinformer.NewFilteredDynamicSharedInformerFactory(kc.Dynamic, 0, platform.Namespace, nil)
 
 	// Everything below serves until ctx ends; the first server that fails for its own reasons ends
 	// the process non-zero.

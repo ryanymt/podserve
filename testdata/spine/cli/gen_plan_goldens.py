@@ -105,7 +105,7 @@ def text(repo, request):
     lic = (info.get("cardData") or {}).get("license") or "unknown licence"
     head = f"{tag}, {lic}" if tag else f"no pipeline tag, {lic}"
     r = result
-    dep = "yes" if r["deployable"] else "no (podserve v0.1 deploys nvidia-l4 only)"
+    dep = "yes" if r["deployable"] else "no (podserve deploys nvidia-l4 only)"
     lines = [
         f"Model:        {repo} @ {info['sha'][:12]} ({head})",
         f"Architecture: {cfg['architectures'][0]} (supported by vLLM {VLLM})",

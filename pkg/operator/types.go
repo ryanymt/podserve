@@ -135,10 +135,18 @@ type Reconciler struct {
 
 	// In-memory state, per process (operator.md): the plan of each attempt, keyed by
 	// "<name>/<uid>/<generation>/<restartedAt>", and the last autoscaler query per model name, for
-	// CauseInterval. Reconcile creates the maps on first use; mu guards both.
+	// CauseInterval. Reconcile creates the maps on first use; mu guards all three.
 	mu     sync.Mutex
 	plans  map[string]plan
 	causes map[string]causeMemo
+
+	// cleaned holds the failed attempts whose gateway objects this process has deleted (operator.md,
+	// step 3; P04 D2), keyed by attempt exactly as plans is, so a restarted model that fails again is
+	// cleaned again. An attempt is added only once every delete has succeeded or found nothing to
+	// delete, and never removed: step 3 then sends no request about those objects for it. A new
+	// process starts empty and cleans every Failed model once, which is how a model that v0.2.0's
+	// operator stopped gives its gateway objects back.
+	cleaned map[string]bool
 }
 
 // plan is one attempt's planning result, kept in memory (operator.md, step 5).
@@ -163,15 +171,15 @@ var Rules = []rbacv1.PolicyRule{
 	{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}},
 	{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"get", "list", "watch"}},
-	{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: []string{"get", "list", "watch", "create", "patch"}},
-	{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list", "watch", "create", "patch"}},
+	{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"apps"}, Resources: []string{"replicasets"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"monitoring.googleapis.com"}, Resources: []string{"podmonitorings"}, Verbs: []string{"get", "list", "watch", "create", "patch"}},
-	{APIGroups: []string{"inference.networking.k8s.io"}, Resources: []string{"inferencepools"}, Verbs: []string{"get", "list", "watch", "create", "patch"}},
-	{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes"}, Verbs: []string{"get", "list", "watch", "create", "patch"}},
+	{APIGroups: []string{"inference.networking.k8s.io"}, Resources: []string{"inferencepools"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"gateways"}, Verbs: []string{"get", "list", "watch"}},
-	{APIGroups: []string{"networking.gke.io"}, Resources: []string{"healthcheckpolicies", "gcpbackendpolicies"}, Verbs: []string{"get", "list", "watch", "create", "patch"}},
+	{APIGroups: []string{"networking.gke.io"}, Resources: []string{"healthcheckpolicies", "gcpbackendpolicies"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 }
 
 // Allows reports whether rules allow verb on resource (with its API group, and subresource as

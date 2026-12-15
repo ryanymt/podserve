@@ -207,14 +207,14 @@
    "name": "qwen2.5-vl-vision",
    "refusal": {
     "code": "NOT_TEXT_GENERATION",
-    "message": "its Hub pipeline tag is image-text-to-text; podserve v0.1 serves text-generation models only"
+    "message": "its Hub pipeline tag is image-text-to-text; podserve serves text-generation models only"
    }
   },
   {
    "name": "qwen3-embedding",
    "refusal": {
     "code": "NOT_TEXT_GENERATION",
-    "message": "its Hub pipeline tag is feature-extraction; podserve v0.1 serves text-generation models only"
+    "message": "its Hub pipeline tag is feature-extraction; podserve serves text-generation models only"
    }
   },
   {

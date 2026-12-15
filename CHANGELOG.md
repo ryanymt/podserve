@@ -1,5 +1,51 @@
 # Changelog
 
+## v0.2.1
+
+Fixes from the validation of v0.2.0. The `ModelService`'s spec and status fields don't change.
+
+### Fixed
+
+- **Stopping a model takes its gateway objects down.** When a model fails or runs out of time, the
+  operator now deletes its HTTPRoute, InferencePool, endpoint picker and policies, as well as
+  scaling it to zero. The `ModelService`, with its status, stays.
+  - Clients that name a stopped model get the JSON `503` with code `model_stopped`, as v0.2.0's
+    notes promised. In v0.2.0 the route stayed, so they got the load balancer's plain-text `503`.
+    GKE took 3 to 4 minutes to drop the route in our runs. Until it does, the plain-text `503` still
+    comes, and for the last minute or less the two alternate.
+  - No endpoint picker runs for a model that serves nothing. Each cost about $0.03 an hour.
+  - `podserve deploy` again creates the objects again.
+- **`podserve deploy` exits 4, not 1,** when the model it is following is deleted, and says so:
+  `no model named <NAME>: it was deleted while deploy followed it`.
+- **The operator's log is JSON on every line.** GKE Autopilot's expected warnings no longer appear in
+  it, and any other API warning is a JSON line.
+- **`podserve init` uploads only what the operator's build needs:** the public repository now has the
+  `.gcloudignore` the docs describe. Without it, `init` uploaded the whole checkout.
+- **`hack/leftovers.sh`** no longer needs gcloud's beta component, whose install prompt could hang it.
+- **Messages don't name an old release:** for example, `podserve serves text-generation models only`.
+- **CI** uses actions that run on Node.js 24.
+
+### Documented
+
+- **While a model starts,** once its weights are cached, a client that names it gets the load
+  balancer's plain-text `503` (`unconditional drop overload` or `no healthy upstream`, with no
+  `Retry-After`) until it is Ready. Treat any `503` as "try again later", unless its code is
+  `model_stopped`. `docs/design/operator.md` has the table of who answers at each stage.
+- **A Ready model whose spot node is reclaimed** keeps its route while it waits for a new node, with
+  no deadline, so clients get the same plain-text `503` until it is back.
+- The label table and the `list` and `status` examples match v0.2.
+
+### Upgrading from v0.2.0
+
+1. Check out v0.2.1 of this repository, and build its CLI.
+2. From that checkout's root, run `podserve init --config platform.json`, with the same
+   `platform.json` as before. It rebuilds the operator and gives it permission to delete the
+   gateway objects. `init` builds the operator from the current directory, so an older checkout would
+   install the older operator.
+
+There is no `terraform apply`, and no need to delete your models: `init` doesn't touch their
+Deployments. The new operator takes down the gateway objects of any model that v0.2.0 had stopped.
+
 ## v0.2.0
 
 An operator in the cluster now runs each model, and every model answers on one OpenAI-compatible

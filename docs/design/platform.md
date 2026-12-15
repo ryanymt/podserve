@@ -99,7 +99,8 @@ below.
 
 | Label | On | Value |
 |---|---|---|
-| `podserve.dev/model` | ModelService children, their pods | the ModelService name |
+| `podserve.dev/model` | ModelService children and the serving pods; never the endpoint picker's pods, or the InferencePool would select them (D11) | the ModelService name |
+| `podserve.dev/endpoint-picker-for` | the endpoint picker's pods | the ModelService name |
 | `podserve.dev/revision` | ModelService children, fetch Job | the commit SHA |
 | `app.kubernetes.io/component` | Deployment and its pods: `server`; fetch Job and its pod: `fetch` | |
 | `podserve.dev/fetch` | fetch Job and its pod | `FetchHash(repo, sha)` |
@@ -191,7 +192,9 @@ schedulingProfiles:
   - {pluginRef: prefix-cache-scorer, weight: 3}
 ```
 
-**Per-model objects** (created by the operator, owned by the ModelService `NAME`; `modelservice.md`):
+**Per-model objects** (created by the operator, owned by the ModelService `NAME`; `modelservice.md`).
+When the model stops, the operator deletes all six, the HTTPRoute first, and a restart creates them
+again (`operator.md`, step 3; P04 D1):
 
 | Object | Name | Contents |
 |---|---|---|

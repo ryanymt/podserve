@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"k8s.io/client-go/dynamic"
@@ -82,14 +81,14 @@ func restConfig(stderr io.Writer) (*rest.Config, error) {
 	return cfg, nil
 }
 
-// autopilotWarnings drops GKE Autopilot's admission warnings (D-033). Autopilot adds tolerations and
-// default resources to every GPU pod and says so on each apply ("autopilot-workload-defaulter:...",
-// "autopilot-default-resources-mutator:..."); they are expected and harmless. Every other warning
-// still reaches the user, as client-go would print it.
+// autopilotWarnings drops GKE Autopilot's admission warnings, by kube.KeepWarning's rule (D-033).
+// Autopilot adds tolerations and default resources to every GPU pod and says so on each apply
+// ("autopilot-workload-defaulter:...", "autopilot-default-resources-mutator:..."); they are expected
+// and harmless. Every other warning still reaches the user, as client-go would print it.
 type autopilotWarnings struct{ w io.Writer }
 
 func (h autopilotWarnings) HandleWarningHeader(code int, _ string, text string) {
-	if code != 299 || text == "" || strings.HasPrefix(text, "autopilot-") {
+	if !kube.KeepWarning(code, text) {
 		return
 	}
 	fmt.Fprintf(h.w, "Warning: %s\n", text)

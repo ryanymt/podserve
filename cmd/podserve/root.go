@@ -152,7 +152,7 @@ func hubError(src modelSource, err error) error {
 }
 
 // refusal is why a model won't be served: any profile.Refusal, or the CLI's own NOT_DEPLOYABLE when
-// only a GPU type v0.1 doesn't deploy fits.
+// only a GPU type podserve doesn't deploy fits.
 type refusal struct {
 	code    string
 	message string

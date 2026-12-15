@@ -63,6 +63,24 @@ func ModelGateway(in Input, owner Owner) ([]*unstructured.Unstructured, error) {
 	}, nil
 }
 
+// ModelGatewayRefs names the six objects ModelGateway renders for the model called name, in the order
+// the operator's stop deletes them (docs/design/operator.md, step 3; P04 D2): the HTTPRoute, so the
+// load balancer stops sending to the pool; the HealthCheckPolicy and the GCPBackendPolicy, which
+// point at the pool; the InferencePool; then the endpoint picker's Deployment and Service. Each is a
+// reference: only apiVersion, kind, metadata.name and metadata.namespace are set. It needs the
+// model's name alone, so it also names the objects of a model whose spec doesn't validate.
+func ModelGatewayRefs(name string) []*unstructured.Unstructured {
+	epp := platform.EPPObjectName(name)
+	return []*unstructured.Unstructured{
+		gatewayRef(gatewayAPIVersion, "HTTPRoute", name),
+		gatewayRef(policyAPIVersion, "HealthCheckPolicy", name),
+		gatewayRef(policyAPIVersion, "GCPBackendPolicy", name),
+		gatewayRef(poolAPIVersion, "InferencePool", name),
+		gatewayRef(appsAPIVersion, "Deployment", epp),
+		gatewayRef(coreAPIVersion, "Service", epp),
+	}
+}
+
 // Install renders the install-wide objects `podserve init` applies after the platform ConfigMap
 // (docs/design/platform.md "The operator's install"), in apply order: the operator (ServiceAccount,
 // Role, RoleBinding, Deployment, and the Services to its gateway proxy, D12, and responder, D19),
@@ -447,6 +465,15 @@ func metadata(name string, labels map[string]any, refs []any) map[string]any {
 		m["ownerReferences"] = refs
 	}
 	return m
+}
+
+// gatewayRef is one of ModelGatewayRefs' references: only the name in the podserve namespace, so
+// the operator's stop can delete the object by kind and name.
+func gatewayRef(apiVersion, kind, name string) *unstructured.Unstructured {
+	return newObject(apiVersion, kind, map[string]any{
+		"name":      name,
+		"namespace": platform.Namespace,
+	}, nil)
 }
 
 // modelLabels is a model child's labels: managed-by podserve and the model label.

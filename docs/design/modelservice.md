@@ -89,7 +89,7 @@ Problems are reported in the order of the table below, with every problem listed
 |---|---|---|
 | `metadata.name` | empty | `required` |
 | `metadata.name` | not a DNS-1035 label of at most 40 chars | `must be a lowercase DNS label of at most 40 characters (a-z, 0-9, '-', starting with a letter)` |
-| `metadata.namespace` | set and not `podserve` | `must be "podserve" (podserve v0.1 uses one namespace)` |
+| `metadata.namespace` | set and not `podserve` | `must be "podserve" (podserve uses one namespace)` |
 | `spec.model.source` | empty | `required` |
 | `spec.model.source` | more than 200 chars | `must be at most 200 characters` |
 | `spec.model.source` | doesn't match the pattern | `must be hf://ORG/MODEL` |
@@ -153,7 +153,7 @@ from v0.2** (D13; D-005 superseded). The CLI writes the spec and the annotations
 | `failure.lastExitCode`, `failure.lastTerminationReason` | the crash-looping container's last run (`StartFailed`) |
 | `failure.logTail` | the last lines of its previous log, at most 20 |
 | `failure.logError` | why the log couldn't be read |
-| `failure.stopError` | why the model couldn't be stopped; the operator keeps retrying |
+| `failure.stopError` | why the stop didn't finish: the scale-down or a delete that failed; the operator retries every 30 s |
 | `resolvedRevision` | the commit SHA |
 | `profile` | the chosen profile (GPU type and count, machine, TP, dtype, max context, estimates) |
 | `endpoint` | `http://<GATEWAY_ADDRESS>/v1` once `Ready` (v0.1: `http://NAME.podserve.svc:8000/v1`) |
@@ -162,7 +162,8 @@ from v0.2** (D13; D-005 superseded). The CLI writes the spec and the annotations
 **Stages.** The first five are v0.1's (`cli.md`, deploy).
 - **`route`** is new: the pods are ready, and the operator is waiting for a request through the
   Gateway to reach the model (D11).
-- **`stopped`** is a `Failed` model whose Deployment has zero replicas.
+- **`stopped`** is a `Failed` model whose Deployment has zero replicas and whose gateway objects the
+  operator has deleted (P04 D1). It doesn't wait for GKE to clear the load balancer.
 
 **Failure kinds**, and the exit code `deploy` maps each one to:
 
@@ -174,26 +175,31 @@ from v0.2** (D13; D-005 superseded). The CLI writes the spec and the annotations
 | `FetchFailed` | 6 | the fetch Job failed |
 | `StartFailed` | 7 | the model can't start (D15) |
 
-**`Failed` means stopped** (D-027, D14). On a failure or a timeout the operator scales the
-Deployment to `replicas: 0` with a JSON merge patch, so Autopilot releases the GPU node, after
-writing the failure (so stopping can't lose the log). The ModelService and its other children stay.
-A new attempt restarts it: a spec change (`metadata.generation`) or a new `podserve.dev/restarted-at`.
-`podserve delete` removes the model.
+**`Failed` means stopped** (D-027, D14, P04 D1). On a failure or a timeout, after writing the failure
+(so stopping can't lose the log), the operator:
+- scales the Deployment to `replicas: 0` with a JSON merge patch, so Autopilot releases the GPU node;
+- deletes the model's gateway objects (marked in "Children" below), so a request naming the model gets
+  the responder's `model_stopped` and no endpoint picker runs for it.
+
+The ModelService and its status, its Service and its PodMonitoring stay. A new attempt restarts the
+model and creates the gateway objects again: a spec change (`metadata.generation`) or a new
+`podserve.dev/restarted-at`. `podserve delete` removes the model. `operator.md`, step 3, has the
+details.
 
 ## Children (D-021, D11)
 
-| Object | Name | Owner reference |
-|---|---|---|
-| Deployment | `NAME` | the ModelService |
-| Service (ClusterIP, port 8000) | `NAME` | the ModelService |
-| PodMonitoring | `NAME` | the ModelService |
-| InferencePool | `NAME` | the ModelService |
-| Deployment (endpoint picker) | `NAME-epp` | the ModelService |
-| Service (endpoint picker, ports 9002 and 9090) | `NAME-epp` | the ModelService |
-| HealthCheckPolicy (on the pool) | `NAME` | the ModelService |
-| GCPBackendPolicy (on the pool, 300 s) | `NAME` | the ModelService |
-| HTTPRoute | `NAME` | the ModelService |
-| Job | `podserve-fetch-HASH` | none (per-revision cache object; see `platform.md`) |
+| Object | Name | Owner reference | When the model stops |
+|---|---|---|---|
+| Deployment | `NAME` | the ModelService | scaled to 0 |
+| Service (ClusterIP, port 8000) | `NAME` | the ModelService | stays |
+| PodMonitoring | `NAME` | the ModelService | stays |
+| InferencePool | `NAME` | the ModelService | deleted |
+| Deployment (endpoint picker) | `NAME-epp` | the ModelService | deleted |
+| Service (endpoint picker, ports 9002 and 9090) | `NAME-epp` | the ModelService | deleted |
+| HealthCheckPolicy (on the pool) | `NAME` | the ModelService | deleted |
+| GCPBackendPolicy (on the pool, 300 s) | `NAME` | the ModelService | deleted |
+| HTTPRoute | `NAME` | the ModelService | deleted |
+| Job | `podserve-fetch-HASH` | none (per-revision cache object; see `platform.md`) | stays |
 
 Deleting the ModelService deletes all but the Job through Kubernetes garbage collection.
 `platform.md` gives each object's contents.

@@ -12,7 +12,7 @@ literal. Normal output goes to stdout; errors go to stderr, prefixed `podserve: 
 | 1 | unexpected error (a bug, or an unclassified API error) |
 | 2 | usage: bad arguments or flags, or an invalid spec |
 | 3 | refused: the settings engine won't serve this model here (any refusal code, or `NOT_DEPLOYABLE`), or there's no GPU quota for it (`NO_GPU_QUOTA`) |
-| 4 | not found or unreachable: no such model on the Hub, no such ModelService, platform not initialised, cluster unreachable |
+| 4 | not found or unreachable: no such model on the Hub, no such ModelService (one deleted while `deploy` follows it included), platform not initialised, cluster unreachable |
 | 5 | timed out waiting |
 | 6 | the fetch Job failed (`GATED_NO_TOKEN`, `NO_SAFETENSORS`, size mismatch, other) |
 | 7 | the model failed to start (`deploy`: a crash loop, an image that can't be pulled, a container that can't be created; D-028) |
@@ -78,7 +78,7 @@ Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project
 - **No pipeline tag:** the Model line shows `(no pipeline tag, <LICENSE>)`.
 - **Missing licence:** shown as `unknown licence`.
 - **Not deployable:** the `Deployable` line is
-  `Deployable:   no (podserve v0.1 deploys nvidia-l4 only)`. Exit 0, since `plan` succeeded.
+  `Deployable:   no (podserve deploys nvidia-l4 only)`. Exit 0, since `plan` succeeded.
 - **Quota:** the line after `Deployable`; see "Quota" below.
 - **Warnings:** each `Result.Warnings` entry follows, last, as `warning: <TEXT>`.
 
@@ -172,14 +172,14 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 
 | Code | Message |
 |---|---|
-| `NOT_TEXT_GENERATION` | `its Hub pipeline tag is <PIPELINE_TAG>; podserve v0.1 serves text-generation models only` |
+| `NOT_TEXT_GENERATION` | `its Hub pipeline tag is <PIPELINE_TAG>; podserve serves text-generation models only` |
 | `GATED_NO_TOKEN` | `the model is gated; set HF_TOKEN to a token whose owner has accepted its licence` |
 | `INVALID_CONFIG` | `config.json is unreadable or incomplete: <DETAIL>` |
 | `UNSUPPORTED_ARCHITECTURE` | `architecture <ARCH> is not supported by vLLM v0.32.0` |
 | `NO_SAFETENSORS` | `the repository has no .safetensors weights; podserve does not load pickle (.bin) weights` |
 | `UNKNOWN_GPU_TYPE` | `unknown GPU type <TYPE>; known types: <T1>, <T2>, ...` (catalogue order) |
 | `DOES_NOT_FIT` | `needs about <W> GiB for weights; the largest option tried (<N>x <TYPE>) has room for <R> GiB`, or, when no shape suits the attention heads, `needs about <W> GiB for weights; no catalogued GPU shape suits its <H> attention heads` |
-| `NOT_DEPLOYABLE` | (CLI only) `it needs <N>x <TYPE>, which podserve v0.1 does not deploy (v0.1 deploys nvidia-l4 only)` |
+| `NOT_DEPLOYABLE` | (CLI only) `it needs <N>x <TYPE>, which podserve does not deploy (it deploys nvidia-l4 only)` |
 | `NO_GPU_QUOTA` | (`deploy` only) `project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try …`, or for spot `project <PROJECT> has no <SPOT METRIC> or <METRIC> quota in <REGION> (both limits 0); request either one`: see `deploy`, "Quota preflight" |
 
 `<DETAIL>` for `INVALID_CONFIG`:
@@ -411,6 +411,14 @@ status or scales a Deployment itself.
   podserve: no operator answered: <NAME>'s status hasn't changed for <D>; check the operator with: kubectl -n podserve logs deploy/podserve-operator
   ```
 - A status from an older attempt is never read as this one's.
+- **If the model is deleted under it** (P04 D6), by `podserve delete` in another shell for one,
+  `deploy` prints this and exits 4:
+  ```
+  podserve: no model named <NAME>: it was deleted while deploy followed it
+  ```
+  That holds for every read of the model from here on: waiting for its attempt, following its
+  status, and waiting for its stop. Any other error of those reads prints `podserve: <ERROR>` and
+  exits 1.
 
 **Steps.** A stage line is printed each time `status.stage` changes, with the elapsed time since
 `deploy` started as `m:ss` and the stage name padded to 10 columns. The texts are v0.1's, plus
@@ -479,6 +487,9 @@ podserve: stopped <NAME> (replicas 0) so its GPU is released; fix it and run pod
   `failure.stopError`. With `stopError`, the last line is
   `podserve: could not stop <NAME>: <failure.stopError>; run podserve delete <NAME>`. With neither,
   it prints the stopped line.
+- **The same line when only a delete failed** (P04 D2): a stop also deletes the model's gateway
+  objects, and the error then names one, `deleting <KIND> <NAME>: <ERROR>`. The GPU is already
+  released, the operator retries every 30 s, and `podserve delete <NAME>` still finishes the job.
 - **A timeout's stop line** ends `see: podserve status <NAME>`, as in v0.1.
 
 **Which reason counts** (D15, D-026), as the operator classifies.
@@ -518,8 +529,9 @@ An unchanged spec of a running model follows its current attempt.
 ## `podserve list [-o text|json]`
 
 ```
-NAME       MODEL                REVISION      GPU            PHASE   ENDPOINT
-qwen3-8b   hf://Qwen/Qwen3-8B   b968826d9c46  1x nvidia-l4   Ready   http://qwen3-8b.podserve.svc:8000/v1
+NAME       MODEL                REVISION      GPU           PHASE      ENDPOINT
+qwen3-14b  hf://Qwen/Qwen3-14B  40c069824f4f  2x nvidia-l4  Deploying  -
+qwen3-8b   hf://Qwen/Qwen3-8B   b968826d9c46  1x nvidia-l4  Ready      http://10.10.0.5/v1
 ```
 - **Layout:** written with `tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)`, so each column is as wide as
   its longest cell plus two spaces, and the last column isn't padded. Rows are sorted by name. A
@@ -527,7 +539,8 @@ qwen3-8b   hf://Qwen/Qwen3-8B   b968826d9c46  1x nvidia-l4   Ready   http://qwen
   the first 12 characters of `status.resolvedRevision`, and `MODEL` the spec's source.
 - **Empty:** `No models deployed.`
 - **JSON:** an array of `{"name", "source", "revision", "gpuType", "gpuCount", "phase", "endpoint"}`.
-- **v0.2:** unchanged. `ENDPOINT` is `status.endpoint`, the gateway's URL once the model is `Ready`.
+- **`ENDPOINT`** is `status.endpoint`: from v0.2 the gateway's URL, `http://<GATEWAY_ADDRESS>/v1`,
+  the same for every model. It is `-` until the model has been `Ready`.
 
 ## `podserve status NAME [-o text|json]`
 
@@ -539,7 +552,14 @@ GPU:       1x nvidia-l4, spot
 Phase:     Deploying
 Stage:     node
 Reason:    TriggeredScaleUp: Autopilot is adding a node
-Endpoint:  http://qwen3-8b.podserve.svc:8000/v1
+Endpoint:  -
+```
+Once it is `Ready`, the last four lines are:
+```
+Phase:     Ready
+Stage:     ready
+Reason:    -
+Endpoint:  http://10.10.0.5/v1
 ```
 - **Layout:** label and value, the labels padded to 11 columns. A missing value prints `-`.
   - `Model` is the spec's source, `@`, and the first 12 characters of `status.resolvedRevision`.
@@ -611,6 +631,19 @@ Why the namespace, and the wait:
 - **Why it matters:** in P03 T19, deleting only the Gateway and waiting for its forwarding rule
   wasn't enough. The cluster went with the router's and the responder's NEGs still in place, and
   `destroy` failed on the network they held.
+
+**Upgrading v0.2.0 to v0.2.1** (P04):
+1. Upgrade the CLI, and check out v0.2.1 of the repository.
+2. From that checkout's root, run `podserve init --config FILE` with the v0.2.1 CLI, where `FILE` is
+   the same `terraform output -json` as at the install. `init` builds the operator from the current
+   directory and tags it with the CLI's version, so a v0.2.0 checkout would give v0.2.0's operator
+   under a v0.2.1 tag.
+
+`init` re-applies the operator's Role, which gains `delete` on the gateway objects, and then its
+Deployment. No `terraform apply` is needed. `init` doesn't touch the models' own Deployments, and
+v0.2.1's operator renders them as v0.2.0's did, so the upgrade gives a running model no new pod. A
+model that v0.2.0 stopped loses its HTTPRoute, InferencePool and endpoint picker on the new
+operator's first pass.
 
 **Upgrading a v0.1.x install:**
 1. Upgrade the CLI first. A v0.1.x CLI against the operator is unsupported, since both would write

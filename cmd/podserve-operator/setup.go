@@ -1,0 +1,53 @@
+package main
+
+// setup.go is the part of the operator's start-up a test can call (setup_test.go): its logging, and
+// the clients it builds from the in-cluster config (P04 D4). run calls setupLogging before anything
+// else, rest.InClusterConfig included, since client-go logs too.
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/klog/v2"
+
+	"github.com/ryanymt/podserve/pkg/kube"
+)
+
+// setupLogging makes every line the operator writes one JSON object on w (docs/design/operator.md,
+// "Logs"), with "ts" for the time, and returns the logger it made. It sets that logger as slog's
+// default, which the standard library's log package then writes through too (http.Server's errors),
+// and as klog's (klog.SetSlogLogger), which client-go logs through.
+func setupLogging(w io.Writer) *slog.Logger {
+	logger := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				a.Key = "ts"
+			}
+			return a
+		},
+	}))
+	slog.SetDefault(logger)
+	klog.SetSlogLogger(logger)
+	return logger
+}
+
+// newKube builds the operator's only Kubernetes clients, the dynamic client and the pod-log reader,
+// from a copy of base with kube.LogWarnings(log) installed as its WarningHandler first: both clients
+// copy the config, so a handler set after they are built is never used. run passes
+// rest.InClusterConfig()'s result, and builds no client of its own.
+func newKube(base *rest.Config, log *slog.Logger) (*kube.Client, error) {
+	cfg := rest.CopyConfig(base)
+	cfg.WarningHandler = kube.LogWarnings(log)
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("building the dynamic client: %w", err)
+	}
+	logs, err := kube.NewLogReader(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("building the log reader: %w", err)
+	}
+	return &kube.Client{Dynamic: dyn, Logs: logs}, nil
+}

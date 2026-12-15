@@ -37,6 +37,9 @@ import (
 	_ "k8s.io/client-go/tools/cache"
 	_ "k8s.io/client-go/util/workqueue"
 
+	// client-go's logger, which the operator routes through slog (P04 D4).
+	_ "k8s.io/klog/v2"
+
 	// YAML <-> JSON for Kubernetes objects, and the CLI framework.
 	_ "github.com/spf13/cobra"
 	_ "sigs.k8s.io/yaml"

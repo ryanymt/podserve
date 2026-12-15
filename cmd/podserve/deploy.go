@@ -314,6 +314,17 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	return follow(ctx, kc, d, o, start, ms, src, m, res, plat, cur)
 }
 
+// modelReadErr maps an error of one of the follow's three reads of the model: a model deleted under
+// a running deploy (P04 D6) — by `podserve delete` in another shell, for one — exits 4 and says so
+// instead of reading as a bug; any other error of those reads stays exit 1 (docs/design/cli.md,
+// "deploy as a client").
+func modelReadErr(name string, err error) error {
+	if errors.Is(err, kube.ErrNotFound) {
+		return failf(exitNotFound, "no model named %s: it was deleted while deploy followed it", name)
+	}
+	return failf(exitUnexpected, "%s", err)
+}
+
 // waitForAttempt reads every 2 s until the operator takes this deploy's attempt: a status.attempt
 // with its generation and restarted-at value (v0.2, D13, D14). After 60 seconds without one, no
 // operator answered and deploy exits 8.
@@ -324,7 +335,7 @@ func waitForAttempt(ctx context.Context, kc *kube.Client, d deps, name string, g
 		d.Sleep(attemptPoll)
 		cur, err := kc.Get(ctx, name)
 		if err != nil {
-			return nil, failf(exitUnexpected, "%s", err)
+			return nil, modelReadErr(name, err)
 		}
 		if a := cur.Status.Attempt; a != nil && a.Generation == gen && a.RestartedAt == restartedAt {
 			return cur, nil
@@ -366,7 +377,7 @@ func follow(ctx context.Context, kc *kube.Client, d deps, o *deployOpts, start t
 		}
 		d.Sleep(followPoll)
 		if cur, err = kc.Get(ctx, ms.Name); err != nil {
-			return failf(exitUnexpected, "%s", err)
+			return modelReadErr(ms.Name, err)
 		}
 	}
 }
@@ -540,7 +551,7 @@ func (f *follower) waitForStop(cur *v1alpha1.ModelService) (stopErr, err error) 
 		}
 		f.d.Sleep(stopPoll)
 		if cur, err = f.kc.Get(f.ctx, f.name); err != nil {
-			return nil, failf(exitUnexpected, "%s", err)
+			return nil, modelReadErr(f.name, err)
 		}
 	}
 }

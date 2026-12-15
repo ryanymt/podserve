@@ -22,7 +22,7 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 
 	// The checks of docs/design/profile.md, in order: the first failure wins.
 	if tag := m.PipelineTag; tag != "" && tag != "text-generation" {
-		return Result{}, &Refusal{NotTextGeneration, fmt.Sprintf("its Hub pipeline tag is %s; podserve v0.1 serves text-generation models only", tag)}
+		return Result{}, &Refusal{NotTextGeneration, fmt.Sprintf("its Hub pipeline tag is %s; podserve serves text-generation models only", tag)}
 	}
 	if m.Gated && !req.HasToken {
 		return Result{}, &Refusal{GatedNoToken, "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence"}

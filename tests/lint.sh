@@ -19,6 +19,16 @@ if command -v shellcheck >/dev/null; then
 else
   echo "lint: shellcheck not installed; ran bash -n only"
 fi
+# Only GA gcloud (P04 D5): on a gcloud without the component, a pre-release command group stops at an
+# install prompt, which hung hack/leftovers.sh on the public v0.2.0. The pattern doesn't match itself.
+mapfile -t shfiles < <(git ls-files --cached --others --exclude-standard "*.sh")
+if (( ${#shfiles[@]} == 0 )); then
+  echo "lint: git lists no shell scripts, so the GA gcloud check can't run"
+  rc=1
+elif grep -nE 'gcloud[[:space:]]+(beta|alpha)([[:space:]]|$)' -- "${shfiles[@]}"; then
+  echo "lint: these lines need gcloud's pre-release components; use the GA command"
+  rc=1
+fi
 
 # --- Go ------------------------------------------------------------------------
 go vet ./... || { echo "lint: go vet failed"; rc=1; }
