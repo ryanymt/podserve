@@ -28,7 +28,7 @@ writes the spec and reads the status (`cli.md`). `modelservice.md` defines the s
   - one worker calls `Reconcile(ctx, name)` and re-adds the name after the returned
     `RequeueAfter`;
   - an error is logged and the name is requeued with the queue's rate limit.
-- **Three servers in the pod:**
+- **Two servers in the pod:**
   - the TCP forwarder on `:8080` (D12);
   - the HTTP responder on `:8081` (D19);
   - nothing else listens.

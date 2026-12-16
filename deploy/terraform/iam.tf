@@ -1,8 +1,9 @@
 # IAM (D-013, D-023). Workloads are Workload Identity Federation principals — the Kubernetes service
-# accounts podserve/podserve-fetch and podserve/podserve-model — with no Google service account and
-# no key. Two Google service accounts remain, for infrastructure only: the GKE node account and
-# Cloud Build's. `roles/storage.legacyBucketReader` on the model bucket is required: Run:ai's GCS
-# client calls get_bucket() before listing files, which no object role allows (found live in T0).
+# accounts podserve/podserve-fetch, podserve/podserve-model and podserve/podserve-operator — with no
+# Google service account and no key. Two Google service accounts remain, for infrastructure only: the
+# GKE node account and Cloud Build's. `roles/storage.legacyBucketReader` on the model bucket is
+# required: Run:ai's GCS client calls get_bucket() before listing files, which no object role allows
+# (found live in T0).
 
 # --- Workload Identity Federation principals ------------------------------------------------
 
@@ -29,7 +30,8 @@ resource "google_secret_manager_secret_iam_member" "fetch" {
   depends_on = [google_project_service.services]
 }
 
-# The operator reads the HF token itself, to hand to the fetch Job it creates (v0.2, D9).
+# The operator reads the HF token itself, to plan gated models against the Hub; the fetch Job reads
+# the secret independently under podserve-fetch (v0.2, D9).
 resource "google_secret_manager_secret_iam_member" "operator" {
   secret_id = google_secret_manager_secret.hf_token.id
   role      = "roles/secretmanager.secretAccessor"

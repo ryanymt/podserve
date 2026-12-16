@@ -298,7 +298,7 @@ sha256("ORG/MODEL@SHA"). The Job has the annotation `podserve.dev/repo: ORG/MODE
 | `PODSERVE_DEST` | `gs://BUCKET/models/hf/Qwen/Qwen3-8B/SHA` (no trailing slash) |
 | `PODSERVE_HF_TOKEN_SECRET` | `projects/P/secrets/S` |
 | `PODSERVE_SCRATCH` | `/scratch` |
-| `PODSERVE_VERSION` | `v0.1.2`: the CLI's version (`podserve version`), from `render.Input.Version`; the marker records it |
+| `PODSERVE_VERSION` | `v0.2.1`: the operator's version (set from `podserve version` when `podserve init` built the image), from `render.Input.Version`; the marker records it |
 | `HF_HUB_DISABLE_PROGRESS_BARS` | `1` |
 
 **Behaviour:**
@@ -357,11 +357,14 @@ secrets.latest(secret_name) -> str, or None when the secret has no (enabled) ver
 |---|---|
 | `podserve plan` | `HF_TOKEN` from the local environment, to read a gated model's `config.json` |
 | `podserve deploy` | `HF_TOKEN` from the local environment, to plan, as `plan` does. Without it, a gated model is refused with `GATED_NO_TOKEN` before anything is created |
-| the fetch Job | the platform's secret (`hfTokenSecret`, `podserve-hf-token`) in Secret Manager, to copy the weights |
+| the operator (`podserve-operator`) | the platform's secret (`hfTokenSecret`, `podserve-hf-token`) in Secret Manager, to read a gated model's `config.json` and resolve its revision when reconciling |
+| the fetch Job (`podserve-fetch`) | the platform's secret (`hfTokenSecret`, `podserve-hf-token`) in Secret Manager, to copy the weights |
 
-So a gated model needs the token in both places. A deploy whose secret has no version fails in the
-fetch Job with `GATED_NO_TOKEN`, and the CLI shows that message with the `gcloud secrets versions
-add` hint.
+The serving pods (`podserve-model`) have no access to the secret. So a gated model needs the token
+in both places (local `HF_TOKEN` for the CLI, and `podserve-hf-token` in Secret Manager for the
+operator and fetch Job). A deploy whose secret has no version fails with `GATED_NO_TOKEN` when the
+operator plans the model (before any fetch Job is created), and the CLI shows that message with the
+`gcloud secrets versions add` hint.
 
 ## Data files and how they're regenerated
 

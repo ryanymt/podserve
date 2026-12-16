@@ -1,7 +1,7 @@
 # Quickstart: serve a Hugging Face model on GKE
 
 This is the README's quickstart with each step explained. The commands are the same and in the same
-order. A few optional extras are marked as such. Times are from a real benchmark run in `us-central1`.
+order. A few optional extras are marked as such. Times are from real benchmark runs in `us-central1`.
 
 **What you'll have at the end:** Qwen3-8B on a spot NVIDIA L4 in a private GKE Autopilot cluster in
 your project, answering OpenAI-compatible requests. Then you'll remove all of it.
@@ -43,8 +43,8 @@ cd podserve
 go build -o podserve ./cmd/podserve
 ```
 
-Run every later command from this directory. `podserve init` builds the fetch image from
-`images/fetch/` here.
+Run every later command from this directory. `podserve init` builds two images from here:
+`images/fetch/` and `images/operator/`.
 
 ## 3. Choose your project and region
 
@@ -78,7 +78,8 @@ terraform -chdir=deploy/terraform output -json > platform.json
 
 `apply` shows its plan and asks for `yes`. It takes about **10 minutes**; the cluster is 8 of them.
 It creates:
-- **Network:** a VPC and subnet with Cloud NAT and Private Google Access. Nodes have no public IPs.
+- **Network:** a VPC, a private subnet with Cloud NAT and Private Google Access, and a proxy-only
+  subnet for the internal load balancer. Nodes have no public IPs.
 - **Cluster:** a regional GKE Autopilot cluster with private nodes and Workload Identity. Its
   control plane is reached through its DNS endpoint.
 - **Storage:** a Cloud Storage bucket for model weights.
@@ -86,8 +87,9 @@ It creates:
   for podserve's own images.
 - **Secret Manager:** a secret for a Hugging Face token. It is empty; you need it only for gated
   models.
-- **Identity:** permissions for the two workloads, as Workload Identity principals, so there are no
-  service-account keys. Plus a node service account and a Cloud Build service account.
+- **Identity:** permissions for the three workloads (`podserve-fetch`, `podserve-model`,
+  `podserve-operator`), as Workload Identity principals, so there are no service-account keys.
+  Plus a node service account and a Cloud Build service account.
 - **Monitoring:** the Cloud Monitoring dashboard "podserve - model service".
 
 It creates **no GPU capacity.** Autopilot adds a GPU machine when a model's pod asks for one, and
@@ -148,13 +150,15 @@ goes on, since quota in use can free up. `deploy` prints each stage as it happen
 
 | Stage | Took | What's happening |
 |---|---|---|
-| `fetch` | 6:47 | A Job copies 16 GB of safetensors from the Hub into your bucket, pinned to the commit |
-| `node` | 2:28 | Autopilot provisions a spot g2-standard-8 with one L4 |
-| `image` | 2:01 | The node pulls vLLM through your Docker Hub mirror. It took 5 s once the mirror was warm |
-| `loading` | 4:29 | vLLM streams the weights from GCS, profiles memory, and warms up |
-| **Ready** | **15:48** | |
+| `fetch` | 4:58 | A Job copies 16 GB of safetensors from the Hub into your bucket, pinned to the commit |
+| `node` | 2:13 | Autopilot provisions a spot g2-standard-8 with one L4 |
+| `image` | 0:05 | The node pulls vLLM through your Docker Hub mirror (about 2 min on a cold mirror) |
+| `loading` | 4:47 | vLLM streams the weights from GCS, profiles memory, and warms up |
+| `route` | 0:15 | The operator probes the model through the gateway until a request reaches it |
+| **Ready** | **12:22** | Total wall time (including 4 s to record the `ModelService`) |
 
-A second deploy of the same model and revision skips the copy: the cached run took 7:12.
+A second deploy of the same model and revision skips the copy: a cached redeploy took 6:55
+(on-demand: `fetch` 0:05, `node` 1:53, `image` 0:05, `loading` 4:36, `route` 0:11).
 
 While it waits, `deploy` also prints why, under the current stage, each time the reason changes.
 Two examples:
@@ -173,8 +177,9 @@ If the model can't start, `deploy` doesn't wait out its timeout:
 See [When something goes wrong](#when-something-goes-wrong). `./podserve status qwen3-8b` shows a
 model's phase, its stage and the reason at any time.
 
-The operator does the work; `deploy` shows its progress. The last stage, `route`, waits until a
-request through the gateway reaches the model, which can take a few minutes for a new model.
+The operator does the work; `deploy` shows its progress. The load balancer programs a new model's
+route in the background while the pod starts, so the final `route` stage typically finishes in
+under a minute (measured 5–46 s) once vLLM is serving.
 
 ### Talk to it
 
@@ -254,8 +259,10 @@ printf %s "$HF_TOKEN" | gcloud secrets versions add podserve-hf-token --project 
 ```
 
 - The CLI uses `HF_TOKEN` to read the model's config when planning.
-- The fetch Job reads the secret when it copies the weights. Only the fetch Job's Kubernetes
-  service account is granted access to it; the serving pods are not.
+- Both the operator (`podserve-operator`, when it plans the model against the Hub) and the fetch
+  Job (`podserve-fetch`, when it copies the weights) read the secret from Secret Manager. Only
+  those two Kubernetes service accounts are granted access to it; the serving pods (`podserve-model`)
+  are not.
 
 This path is covered by tests but hasn't yet been run against the live Hub.
 
@@ -263,7 +270,7 @@ This path is covered by tests but hasn't yet been run against the live Hub.
 
 | What you see | What it means |
 |---|---|
-| `deploy` sits at `node` and prints `FailedScaleUp` or `NotTriggerScaleUp` | Autopilot can't add a GPU node: no spot L4 is free in your region right now, or the project has no L4 quota there. (Autopilot's events don't say which.) It keeps trying. Wait, check your L4 quota, try another region, or deploy on demand with `--spot=false`, which needs on-demand L4 quota. |
+| `deploy` sits at `node` and prints `FailedScaleUp` or `NotTriggerScaleUp` | Autopilot can't add a GPU node: no spot L4 is free in your region right now, or the project has no L4 quota there. `deploy` appends an `(autoscaler: …)` suffix from the cluster autoscaler's logs naming the cause (quota vs. stockout). It keeps trying. Wait, check your L4 quota, try another region, or deploy on demand with `--spot=false`, which needs on-demand L4 quota. |
 | `podserve: platform not initialised` | Run `./podserve init --config platform.json` against this cluster. |
 | `podserve plan` refuses a model | The message names the reason: not a text-generation model, an architecture vLLM doesn't support, no safetensors, gated without a token, or too big for 8 L4s. |
 | `deploy` prints `TerminationByKubelet` | A spot node was reclaimed. Kubernetes starts the pod again on a new node, and `deploy` keeps waiting. |

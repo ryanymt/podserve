@@ -32,19 +32,20 @@ Endpoint (in the VPC): http://10.10.0.5/v1 (model "Qwen/Qwen3-8B")
 Try it: podserve port-forward   then   curl localhost:8000/v1/models
 ```
 
-## What's new in v0.2.0
+## What's new in v0.2.1
 
-A short summary of the features added in **v0.2.0** (full details and upgrade steps from `v0.1.x` in [CHANGELOG.md](CHANGELOG.md)):
+**v0.2.1** hardens the v0.2 operator and gateway release based on live validation (full details and upgrade steps from `v0.1.x` in [CHANGELOG.md](CHANGELOG.md)):
 
-- **In-cluster operator (`podserve-operator`):** reconciles `ModelService` resources directly (`kubectl apply` works on its own without the CLI), runs weight caching and workload creation, stops failed or timed-out models (30 min start timeout) to release GPUs, and surfaces Autopilot quota vs. stockout causes from cluster autoscaler logs.
-- **One VPC endpoint for many models (GKE Inference Gateway):** `podserve init` deploys `podserve-gateway` on a regional internal Application Load Balancer with body-based `model` routing (300 s timeout for long streams), per-model `InferencePool` + llm-d endpoint picker, aggregated `GET /v1/models`, and OpenAI-style `404`/`503`/`400` responses for unknown, unready, or stopped models.
-- **CLI as operator client:** `podserve init` builds and installs the operator and gateway; `podserve deploy` streams the new `route` stage and prints the VPC gateway address; `podserve port-forward` with no name forwards directly to the shared gateway; spot GPU quota checks fall back to standard quota when preemptible quota is `0`.
+- **Stopped-model gateway cleanup and `503` clarity:** stopping a failed or timed-out model now tears down all six per-model gateway objects (releasing its idle endpoint picker) so requests return JSON `503` (`model_stopped`) from podserve's responder; models still starting past the fetch stage return a plain-text load-balancer `503` (`unconditional drop overload` or `no healthy upstream`) until routed.
+- **Operator and CLI polish:** `podserve-operator` emits strictly JSON logs (filtering Autopilot admission warnings), `podserve deploy` exits `4` with a clear message if a model is deleted mid-deploy, `.gcloudignore` trims the operator Cloud Build upload from 315 files (2.1 MiB) to 114 files (720 KiB), and `hack/leftovers.sh` uses GA `gcloud` commands.
+- **Core v0.2 capabilities:** in-cluster `podserve-operator` reconciling `ModelService` CRs directly (`kubectl apply` works without the CLI), Autopilot quota vs. stockout cause lookup from cluster autoscaler logs, one shared VPC endpoint via GKE Inference Gateway (`model`-based routing, 300 s streaming timeout, per-model `InferencePool` + llm-d endpoint picker, aggregated `/v1/models`, and OpenAI-style `404`/`503`/`400` responder errors for unknown, fetching, or stopped models), and standard-quota fallback when preemptible GPU quota is `0`.
 
-## What is included in v0.2.0
+## What is included in v0.2.1
 
 v0.1 delivered the single-model, one-command end-to-end foundation on GKE Autopilot; v0.1.1 hardened
-it; v0.1.2 added the GPU quota check and cost labels; v0.2.0 adds an in-cluster operator and one
-gateway endpoint for every model (see [CHANGELOG.md](CHANGELOG.md)):
+it; v0.1.2 added the GPU quota check and cost labels; v0.2.0 added an in-cluster operator and one
+gateway endpoint for every model; v0.2.1 hardened stopped-model cleanup, operator logging, and build
+packaging (see [CHANGELOG.md](CHANGELOG.md)):
 
 - **Terraform platform ([`deploy/terraform`](deploy/terraform)):** provisions a VPC and private subnet with Cloud NAT, a proxy-only subnet for the internal load balancer, a private regional GKE Autopilot cluster, a Cloud Storage model-cache bucket, an Artifact Registry Docker Hub mirror + custom image repository, a Secret Manager slot for optional Hugging Face tokens, Workload Identity Federation bindings (no service-account keys), and a Cloud Monitoring dashboard.
 - **Cost attribution:** every resource Terraform creates that takes labels carries `managed-by=podserve` and `podserve-install=<name>`, and GKE cost allocation is on, so podserve's spend can be read on its own in a shared project.
@@ -104,7 +105,7 @@ gcloud container clusters get-credentials podserve --region $REGION --project $P
 > **Gated models (e.g., Llama, Gemma):** if your model requires a Hugging Face license agreement, export `HF_TOKEN` locally and store it in the `podserve-hf-token` Secret Manager secret before running `plan` and `deploy` — see [Hugging Face token in Secret Manager](#hugging-face-token-in-secret-manager).
 
 ```bash
-# Serve a model (~16 min the first time, mostly copying 16 GB from the Hub)
+# Serve a model (~12-16 min the first time, mostly copying 16 GB from the Hub)
 ./podserve plan hf://Qwen/Qwen3-8B --project $PROJECT --region $REGION
 ./podserve deploy hf://Qwen/Qwen3-8B
 ```
@@ -173,6 +174,7 @@ flowchart LR
   ms -- watched by --> op
   op -- "3 starts" --> job
   hub -- weights --> job
+  sm -.-> op
   sm -.-> job
   job -- "pinned commit" --> gcs
   op -- "4 creates" --> vllm
@@ -191,7 +193,7 @@ flowchart LR
 4. **Serves:** the operator applies a Deployment, Service, and `PodMonitoring` resource. GKE Autopilot provisions a spot L4 node when scheduled and releases it after deletion; vLLM runs offline (`HF_HUB_OFFLINE=1`) streaming weights directly from GCS.
 5. **Routes:** the operator gives the model an InferencePool, an llm-d endpoint picker, and an HTTPRoute on the shared Gateway, whose body-based router matches the request's `model` field. The model is Ready once a request through the Gateway reaches it; `deploy` streams each stage (`record` -> `fetch` -> `node` -> `image` -> `loading` -> `route` -> `ready`) with Autopilot's waiting reasons.
 
-A model that can't start, or isn't Ready within its start timeout (30 minutes by default), is stopped with Kubernetes' reason and scaled to zero, so no GPU keeps running. Requests for a model that isn't deployed or isn't routed yet get an OpenAI-style error from podserve's responder.
+A model that can't start, or isn't Ready within its start timeout (30 minutes by default), is stopped with Kubernetes' reason, scaled to zero, and has its gateway objects removed so neither a GPU nor an endpoint picker keeps running. Requests for an unknown, fetching, or stopped model get an OpenAI-style JSON error from podserve's responder; while a model is starting past fetch, the load balancer returns a plain-text `503` until its route is ready.
 
 **Platform design defaults** ([`docs/design/platform.md`](docs/design/platform.md)):
 - **Workload Identity Federation:** workloads authenticate directly as Kubernetes service accounts with zero exported service-account keys.
@@ -216,7 +218,7 @@ Load test (`deploy/examples/loadtest-job.yaml`, Qwen3-8B on 1x L4, 200 prompts o
 - **Inter-token latency:** p50 `66 ms`
 - **Throughput:** `105` output tok/s
 
-v0.1.1's live run measured Qwen3-8B again: first deploy `16:16`, a cached redeploy `3:40`, and the same load test at `105` output tok/s with a median TTFT of `988 ms`. v0.1.2's: first deploy `19:48` (`7:50` of it waiting for a spot node through a stockout), and the load test at `105.6` output tok/s with a median TTFT of `955 ms`. v0.2's, with the operator and the gateway: first deploy `12:26` (`2:08` of it waiting for a spot node through a stockout, `15 s` for the route), the load test at `104.9` and `105.7` output tok/s in two runs with a median TTFT of `999` and `1,052 ms`, and a 1,500-token stream through the gateway in `90.8 s`, past the load balancer's 30 s default.
+v0.1.1's live run measured Qwen3-8B again: first deploy `16:16`, a cached redeploy `3:40`, and the same load test at `105` output tok/s with a median TTFT of `988 ms`. v0.1.2's: first deploy `19:48` (`7:50` of it waiting for a spot node through a stockout), and the load test at `105.6` output tok/s with a median TTFT of `955 ms`. v0.2.0's, with the operator and the gateway: first deploy `12:26` (`2:08` of it waiting for a spot node through a stockout, `15 s` for the route), the load test at `104.9` and `105.7` output tok/s in two runs with a median TTFT of `999` and `1,052 ms`, and a 1,500-token stream through the gateway in `90.8 s`, past the load balancer's 30 s default. v0.2.1's live run measured Qwen3-8B at `12:22` fresh on spot (`15 s` for the route) and `6:55` for a cached on-demand redeploy.
 
 ## Supported models and GPUs
 
@@ -237,12 +239,13 @@ The long-term goal is a complete, self-hosted GCP model-serving platform from si
 | v0.1 | One model, one command: Terraform platform, CLI planner & deployer, text models on spot L4, Cloud Monitoring dashboard |
 | v0.1.1 | Hardening: `deploy` fails fast and says why, `podserve status`, `go install` from the tag |
 | v0.1.2 | GPU quota check in `plan` and `deploy`, cost-attribution labels, fixes from public validation |
-| **v0.2** | Kubernetes operator reconciling `ModelService`, GKE Inference Gateway: many models behind one endpoint inside the VPC |
-| **v0.3** | Autoscaling & scale-to-zero, fast loading (`ModelCache`, snapshots, prewarm), cold-start and capacity dashboards |
-| **v0.4** | Multimodal vision, embeddings, rerankers, quantized weights, tool calling, LoRA adapters, and compatibility support matrix |
-| **v0.5** | Multi-tenancy & GPU quotas, API keys & rate limits, model governance, Model Armor integration |
-| **v0.6** | Web console: model catalogue, deploy wizard, and interactive playground |
-| **v0.7** | Canary rollouts, automated benchmarking, latency SLOs, alerts, and cost dashboard |
+| **v0.2** | Kubernetes operator reconciling `ModelService`, GKE Inference Gateway: many models behind one endpoint inside the VPC (`v0.2.1`: stopped-model cleanup, JSON logs, build trim) |
+| **v0.3** | Autoscaling & scale-to-zero: scale on load, scale to zero when idle and wake on request, cold-start and capacity dashboards |
+| **v0.4** | Fast loading: `ModelCache`, Pod snapshots, image prewarm, GCS read cache, pipelined copy |
+| **v0.5** | Multimodal vision, embeddings, rerankers, quantized weights, tool calling, LoRA adapters, and compatibility support matrix |
+| **v0.6** | Multi-tenancy & GPU quotas, API keys & rate limits, model governance, Model Armor integration |
+| **v0.7** | Web console: model catalogue, deploy wizard, and interactive playground |
+| **v0.8** | Canary rollouts, automated benchmarking, latency SLOs, alerts, and cost dashboard |
 | **v1.0** | General availability: upgrade path, end-to-end CI, signed releases, security hardening |
 | **v1.1** | Cloud TPU serving, unified GPU and TPU fleet behind one endpoint |
 | **v1.2** | Multi-cluster & multi-region routing, multi-host models, disaggregated prefill/decode |
