@@ -28,6 +28,15 @@ func Default(ms *ModelService) {
 		one := int32(1)
 		ms.Spec.Replicas = &one
 	}
+	if a := ms.Spec.Autoscaling; a != nil {
+		if a.MinReplicas == nil {
+			one := int32(1)
+			a.MinReplicas = &one
+		}
+		if *a.MinReplicas == 0 && a.IdleAfter == "" {
+			a.IdleAfter = DefaultIdleAfter
+		}
+	}
 }
 
 // repoID is the ORG/MODEL part of an hf://ORG/MODEL source, or "" if the source doesn't parse.

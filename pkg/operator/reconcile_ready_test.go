@@ -28,8 +28,10 @@ func TestReconcileAReadyModelThatLosesItsPods(t *testing.T) {
 	_ = h.cluster.SetGatewayAddress(ns, platform.GatewayName, "10.10.0.5")
 	h.prober.result = operator.ProbeResult{Reached: true, Status: 200}
 	readyAt := t0.Add(5 * time.Minute)
-	h.clock.now = readyAt
-	h.reconcile("qwen3-8b")
+	for i := 3; i >= 0; i-- { // four probes over 15 s (P05 D12)
+		h.clock.now = readyAt.Add(-time.Duration(i) * 5 * time.Second)
+		h.reconcile("qwen3-8b")
+	}
 	st := h.status("qwen3-8b")
 	if st.Phase != v1alpha1.PhaseReady || st.Attempt.ReadyAt == nil || !st.Attempt.ReadyAt.Time.Equal(readyAt) {
 		t.Fatalf("ready: phase %s, readyAt %v", st.Phase, st.Attempt.ReadyAt)
@@ -64,7 +66,10 @@ func TestReconcileAReadyModelThatLosesItsPods(t *testing.T) {
 
 	// Its pods come back: Ready again through the probe, readyAt unchanged.
 	_ = h.cluster.SetServingPods(ns, "qwen3-8b", fakekube.StageReady)
-	h.reconcile("qwen3-8b")
+	for i := 0; i < 4; i++ {
+		h.reconcile("qwen3-8b")
+		h.clock.now = h.clock.now.Add(5 * time.Second)
+	}
 	st = h.status("qwen3-8b")
 	if st.Phase != v1alpha1.PhaseReady || st.Stage != v1alpha1.StageReady || !st.Attempt.ReadyAt.Time.Equal(readyAt) {
 		t.Errorf("back to Ready: phase %s, stage %s, readyAt %v (want %v)", st.Phase, st.Stage, st.Attempt.ReadyAt, readyAt)

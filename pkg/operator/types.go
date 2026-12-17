@@ -36,6 +36,11 @@
 //	// http://<address>/v1/completions with Content-Type application/json and the body
 //	// {"model":"<SERVED>","prompt":"ping","max_tokens":1}, with a ProbeTimeout deadline.
 //	func HTTPProber(client *http.Client) Prober
+//
+// P05 adds (docs/design/operator.md): how a start is recorded (D9), Ready after a streak of probes (D12),
+// the start deadline's node grace (D13), the replica count and its floor (D15, D16), the sleep and the
+// wake (idle.go; D5-D8), and the operator's own metrics (metrics.go; D10). The constants, reasons,
+// messages and in-memory state they need are below.
 package operator
 
 import (
@@ -68,8 +73,26 @@ const (
 	RequeueRetry   = 1 * time.Second  // after deleting an old failed fetch Job
 	DefaultTimeout = 30 * time.Minute // the start timeout when the annotation is missing or invalid
 	ProbeTimeout   = 10 * time.Second
-	CauseInterval  = time.Minute // at most one autoscaler-log query per model per minute (D16)
+	CauseInterval  = time.Minute // between two autoscaler-log queries about the same event (D16, P05 V5)
+	CauseWindow    = time.Hour   // how long before the event a query looks
 	LogTailLines   = 20
+)
+
+// What P05 counts and waits for (operator.md; the numbers are T1's, P05 evidence/t1-spike).
+const (
+	// ReadyStreak probes in a row must reach the model, the last at least ReadyStreakSpan after the
+	// first, before the model is Ready (D12): the load balancer's parts don't learn a route together,
+	// and answers still flapped after four good ones in four seconds.
+	ReadyStreak     = 4
+	ReadyStreakSpan = 15 * time.Second
+	// DrainStreak probes in a row must reach the responder, over DrainStreakSpan, before a model that
+	// is going idle has no route left (D6).
+	DrainStreak     = 4
+	DrainStreakSpan = 15 * time.Second
+	// DrainLimit ends a drain whose route never seems to go. The slowest seen took 5 min 54 s.
+	DrainLimit = 10 * time.Minute
+	// NodeGrace is the least time a start has left once its node has arrived (D13).
+	NodeGrace = 15 * time.Minute
 )
 
 // Reasons the operator adds to v0.1's (docs/design/cli.md, waiting reasons).
@@ -77,6 +100,10 @@ const (
 	ReasonRouteNotReady          = "RouteNotReady"
 	ReasonPlatformNotInitialised = "PlatformNotInitialised"
 	ReasonHubUnavailable         = "HubUnavailable"
+	// ReasonGoingIdle is the reason of a Ready model that is going to sleep (P05 D6): its route is
+	// deleted and its last requests are finishing. It is the only record of that state, so that a
+	// restarted operator goes on with it.
+	ReasonGoingIdle = "GoingIdle"
 )
 
 // Messages, word for word (operator.md).
@@ -86,7 +113,15 @@ const (
 	MsgOtherStatus  = "the gateway answered %d"
 	MsgTransport    = "the gateway didn't answer: %s"
 	NoAddressLog    = "gateway podserve/podserve-gateway has no address yet"
-	CauseQuota      = " (autoscaler: a scale-up%s hit a quota; this model counts against %s in %s)" // %s: " in <ZONE>" or "", the metric, the region
+	AddressLog      = "gateway podserve/podserve-gateway has an address" // once, when it comes back (P05)
+	// MsgSettling is RouteNotReady's message while the probes reach the model and the streak isn't
+	// complete (D12). It has no count, since a status that changes starts the next pass at once.
+	MsgSettling  = "the gateway reaches the model; checking that it keeps reaching it"
+	MsgGoingIdle = "no request for %s; going to sleep" // %s: spec.autoscaling.idleAfter as the (defaulted) spec has it
+	// The responder's words for a model with minReplicas 0 (P05 D6, D7). %s: the served model name.
+	MsgModelWaking    = "The model '%s' was asleep and is starting, which takes minutes; retry in a moment."
+	MsgModelGoingIdle = "The model '%s' was going to sleep and stays up for this request; retry in a moment."
+	CauseQuota        = " (autoscaler: a scale-up%s hit a quota; this model counts against %s in %s)" // %s: " in <ZONE>" or "", the metric, the region
 	// CauseQuotaSpot is CauseQuota for a spot model (D16, D3; P03 T19 finding 5): the operator can't
 	// read quota values, so it names both metrics. %s: " in <ZONE>" or "", the spot metric, the
 	// region, the on-demand metric.
@@ -109,22 +144,31 @@ type Prober interface {
 }
 
 // ProbeResult is one probe's outcome. Reached is true only for HTTP 200 without ResponderHeader.
+// Responder is true when the answer has ResponderHeader, whatever its status: the gateway has no route to
+// the model (P05 D6). A timeout is neither: a busy model can keep a probe waiting longer than that.
 // Message is RouteNotReady's message when not Reached (MsgResponderHit, MsgOtherStatus or
 // MsgTransport, filled in).
 type ProbeResult struct {
-	Reached bool
-	Status  int // 0 for a transport error
-	Message string
+	Reached   bool
+	Responder bool
+	Status    int // 0 for a transport error
+	Message   string
 }
 
 // Model is what the responder knows of one ModelService (D19).
 type Model struct {
+	Name       string // the ModelService's name: what Requested and the metrics take
 	ServedName string // spec.servedModelName, or the repo id when empty
 	Phase      v1alpha1.Phase
-	Created    time.Time
+	Reason     string // status.reason; ReasonGoingIdle for a model that is going to sleep
+	// Start is the kind of the start under way: status.lastStart.kind while lastStart has no readyAt,
+	// "" otherwise.
+	Start   v1alpha1.StartKind
+	Created time.Time
 }
 
-// Reconciler holds what Reconcile needs. Every field is required except Logs.
+// Reconciler holds what Reconcile needs. Every field is required except Kube's Logs, Recorder, and
+// PodMetrics for models that never sleep.
 type Reconciler struct {
 	Kube    *kube.Client // its Logs field may be nil: a crash loop is then reported without its log
 	GCP     gcp.API
@@ -132,6 +176,11 @@ type Reconciler struct {
 	Prober  Prober
 	Clock   Clock
 	Version string // podserve's version, for the fetch Job's PODSERVE_VERSION
+
+	// PodMetrics reads the serving pods' vLLM metrics, for the idle check and the drain (P05 D5, D6).
+	PodMetrics kube.PodMetrics
+	// Recorder is told of each model's latest start, its wakes and its sleeps (P05 D10). nil: nobody is.
+	Recorder Recorder
 
 	// In-memory state, per process (operator.md): the plan of each attempt, keyed by
 	// "<name>/<uid>/<generation>/<restartedAt>", and the last autoscaler query per model name, for
@@ -147,18 +196,89 @@ type Reconciler struct {
 	// process starts empty and cleans every Failed model once, which is how a model that v0.2.0's
 	// operator stopped gives its gateway objects back.
 	cleaned map[string]bool
+
+	// unscaled holds the attempts whose autoscaling objects this process has deleted (P05 D15), keyed
+	// and kept as cleaned is: a model that doesn't scale out asks for them once per attempt.
+	unscaled map[string]bool
+
+	// memories is what this process remembers of each model between passes, by name (P05). Only the
+	// loop's one worker uses it; a new process starts with none.
+	memories map[string]*memory
+
+	// requested holds when a client last asked for a model that was idle or going idle (Requested),
+	// by name, until a pass has acted on it. The responder's goroutines write it, so it is read and
+	// written under mu. enqueue is the loop's queue, set by Run; nil until then.
+	requested map[string]time.Time
+	enqueue   func(name string)
+}
+
+// memory is what one process remembers of one model between passes. All of it may be lost: a restart
+// only delays Ready or a sleep.
+type memory struct {
+	ready streak // the probes in a row that reached the model (D12)
+	drain streak // the probes in a row that reached the responder (D6)
+	// drainAt is when this process first saw the drain under way; zero when there is none.
+	drainAt time.Time
+	idle    idleClock
+	// unread is true while the model's last metrics read had a pod that couldn't be read, so that the
+	// WARN is logged once per change.
+	unread bool
+}
+
+// idleClock is how long a model has had nothing to do (D5). The zero value has seen nothing yet: the
+// next reading starts it.
+type idleClock struct {
+	since time.Time // when something last moved
+	total int64     // the Ready pods' finished requests, summed, at the last reading
+}
+
+// streak counts probes in a row with the same outcome.
+type streak struct {
+	n           int
+	first, last time.Time
+}
+
+// add counts one more probe, at now.
+func (s *streak) add(now time.Time) {
+	if s.n == 0 {
+		s.first = now
+	}
+	s.n, s.last = s.n+1, now
+}
+
+// done says whether the streak has at least n probes, the last at least span after the first.
+func (s *streak) done(n int, span time.Duration) bool {
+	return s.n >= n && s.last.Sub(s.first) >= span
+}
+
+// memoryOf is this process' memory of the model called name, made on first use.
+func (r *Reconciler) memoryOf(name string) *memory {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.memories[name]
+	if m == nil {
+		m = &memory{}
+		if r.memories == nil {
+			r.memories = make(map[string]*memory)
+		}
+		r.memories[name] = m
+	}
+	return m
+}
+
+// forget drops everything this process remembers of the model called name between passes: for a new
+// attempt, and for a model that is gone.
+func (r *Reconciler) forget(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.memories, name)
+	delete(r.requested, name)
 }
 
 // plan is one attempt's planning result, kept in memory (operator.md, step 5).
 type plan struct {
 	model  profile.Model
 	result profile.Result
-}
-
-// causeMemo is the last autoscaler query for a model (D16), at most one per CauseInterval.
-type causeMemo struct {
-	at    time.Time
-	cause gcp.Cause
 }
 
 // Rules is the operator's Role in the podserve namespace: every verb on every kind it reads or
@@ -173,9 +293,12 @@ var Rules = []rbacv1.PolicyRule{
 	{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	{APIGroups: []string{"apps"}, Resources: []string{"deployments/scale"}, Verbs: []string{"get", "patch", "update"}},
 	{APIGroups: []string{"apps"}, Resources: []string{"replicasets"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"monitoring.googleapis.com"}, Resources: []string{"podmonitorings"}, Verbs: []string{"get", "list", "watch", "create", "patch"}},
+	{APIGroups: []string{"autoscaling"}, Resources: []string{"horizontalpodautoscalers"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	{APIGroups: []string{"autoscaling.gke.io"}, Resources: []string{"autoscalingmetrics"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"inference.networking.k8s.io"}, Resources: []string{"inferencepools"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"gateways"}, Verbs: []string{"get", "list", "watch"}},

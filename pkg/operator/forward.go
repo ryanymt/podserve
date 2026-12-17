@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -16,16 +17,44 @@ import (
 const dialTimeout = 10 * time.Second
 
 // Forward accepts TCP connections on l until ctx ends, then closes l and returns nil. For each
-// connection it calls target(): "" closes the connection at once and logs NoAddressLog at warn
-// level; otherwise it dials target (HOST:PORT; the binary passes the Gateway's address + ":80")
-// with a 10 s timeout and copies bytes both ways until either side closes (D12). A failed dial
-// is logged and closes the connection.
+// connection it calls target(): "" closes the connection at once; otherwise it dials target
+// (HOST:PORT; the binary passes the Gateway's address + ":80") with a 10 s timeout and copies bytes
+// both ways until either side closes (D12). A failed dial is logged and closes the connection.
+//
+// That the Gateway has no address is logged once, at WARN, when it goes missing, and once, at INFO,
+// when a connection finds one again — however many connections come in between (D12). What is
+// remembered belongs to this call of Forward, so a forwarder that starts with the process logs
+// again from the beginning.
 func Forward(ctx context.Context, l net.Listener, target func() string, log *slog.Logger) error {
 	// Closing the listener unblocks Accept when ctx ends.
 	go func() {
 		<-ctx.Done()
 		_ = l.Close()
 	}()
+
+	// Whether the last connection found no address: the two lines go out on a change of that. The
+	// lookup happens before the lock, since it may block on a request to the API server and each
+	// connection must wait for its own lookup only; the comparison, the change and the line are
+	// under the mutex, the line too, so the two lines can't swap.
+	var mu sync.Mutex
+	missing := false
+	address := func() string {
+		addr := target()
+		mu.Lock()
+		defer mu.Unlock()
+		if addr == "" {
+			if !missing {
+				missing = true
+				log.Warn(NoAddressLog)
+			}
+			return ""
+		}
+		if missing {
+			missing = false
+			log.Info(AddressLog)
+		}
+		return addr
+	}
 
 	for {
 		conn, err := l.Accept()
@@ -36,17 +65,17 @@ func Forward(ctx context.Context, l net.Listener, target func() string, log *slo
 		if err != nil {
 			return err
 		}
-		go relay(conn, target, log)
+		go relay(conn, address, log)
 	}
 }
 
-// relay serves one connection: dial the target, then copy both ways until one side closes.
+// relay serves one connection: dial the target, then copy both ways until one side closes. Without
+// an address it closes at once; the forwarder logs why, once, on the change (D12).
 func relay(conn net.Conn, target func() string, log *slog.Logger) {
 	defer conn.Close()
 
 	addr := target()
 	if addr == "" {
-		log.Warn(NoAddressLog)
 		return
 	}
 	up, err := net.DialTimeout("tcp", addr, dialTimeout)

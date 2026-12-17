@@ -1,12 +1,13 @@
 // Command podserve-operator is the v0.2 operator (docs/design/operator.md): it reconciles every
 // ModelService in the podserve namespace from informers and a workqueue (D7), relays the Gateway
 // Service's connections to the Gateway itself (D12), answers what the Gateway's catch-all route
-// sends it (D19), and probes each model through the Gateway to decide Ready (D11).
+// sends it (D19), probes each model through the Gateway to decide Ready (D11), and serves its own
+// metrics (v0.3, P05 D10).
 //
-// Three listeners in the pod: the TCP forwarder on :8080, the HTTP responder on :8081, nothing else
-// (operator.md "Runtime"). Logs are one JSON line per event on stderr. SIGTERM ends the loop and
-// the servers; a server that fails for its own reasons exits non-zero, so Kubernetes restarts the
-// pod.
+// Three servers in the pod: the TCP forwarder on :8080, the HTTP responder on :8081, the metrics
+// page on :8082, nothing else (operator.md "Runtime"). Logs are one JSON line per event on stderr.
+// SIGTERM ends the loop and the servers; a server that fails for its own reasons exits non-zero, so
+// Kubernetes restarts the pod.
 package main
 
 import (
@@ -19,15 +20,20 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 
+	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/gcp"
 	"github.com/ryanymt/podserve/pkg/hf"
+	"github.com/ryanymt/podserve/pkg/kube"
 	"github.com/ryanymt/podserve/pkg/modelservice"
 	"github.com/ryanymt/podserve/pkg/operator"
 	"github.com/ryanymt/podserve/pkg/platform"
@@ -57,33 +63,28 @@ func run() int {
 		return 1
 	}
 
-	r := &operator.Reconciler{
-		Kube:    kc,
-		GCP:     gcp.New(),
-		Hubs:    func(token string) modelservice.Hub { return hf.New(token) },
-		Prober:  operator.HTTPProber(&http.Client{}),
-		Clock:   realClock{},
-		Version: buildVersion(),
-	}
+	// One Metrics serves the page and takes what the reconciler and the responder tell it.
+	metrics := operator.NewMetrics()
+	r := newReconciler(kc, metrics)
 
-	// The loop's informers, already namespaced to podserve.
-	informers := dynamicinformer.NewFilteredDynamicSharedInformerFactory(kc.Dynamic, 0, platform.Namespace, nil)
+	// The informers of the podserve namespace (P05 T22): the loop's, and the ones the servers read.
+	informers := newInformers(kc)
 
 	// Everything below serves until ctx ends; the first server that fails for its own reasons ends
 	// the process non-zero.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	failed := make(chan error, 3)
+	failed := make(chan error, 4)
 
-	// The TCP forwarder on :8080 (D12): each connection reads the Gateway's address again, so the
-	// relay follows the load balancer the Gateway points at.
+	// The TCP forwarder on :8080 (D12): each connection reads the Gateway's address from the
+	// informers' cache (P05 T22), so the relay follows the load balancer the Gateway points at.
 	forward, err := net.Listen("tcp", fmt.Sprintf(":%d", platform.ForwardPort))
 	if err != nil {
 		slog.Error("listening on the forwarder port", "err", err.Error())
 		return 1
 	}
 	go func() {
-		if err := operator.Forward(ctx, forward, gatewayTarget(ctx, r), slog.Default()); err != nil {
+		if err := operator.Forward(ctx, forward, gatewayTarget(ctx, informers), slog.Default()); err != nil {
 			failed <- err
 		}
 	}()
@@ -91,7 +92,7 @@ func run() int {
 	// The HTTP responder on :8081 (D19), behind the catch-all route and the pod's probes.
 	responder := &http.Server{
 		Addr:              fmt.Sprintf(":%d", platform.RespondPort),
-		Handler:           operator.Responder(models(ctx, r)),
+		Handler:           newResponder(ctx, informers, r, metrics),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -104,6 +105,23 @@ func run() int {
 		_ = responder.Shutdown(context.Background())
 	}()
 
+	// The metrics page on :8082 (v0.3, P05 D10), scraped by the install's PodMonitoring. Never on
+	// the responder's port, which the catch-all route opens to the VPC.
+	metricsServer := &http.Server{
+		Addr:              fmt.Sprintf(":%d", platform.MetricsPort),
+		Handler:           operator.MetricsHandler(metrics),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failed <- err
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		_ = metricsServer.Shutdown(context.Background())
+	}()
+
 	// The reconcile loop (D7).
 	go func() {
 		if err := operator.Run(ctx, r, informers); err != nil {
@@ -113,7 +131,8 @@ func run() int {
 
 	slog.Info("podserve operator started",
 		"version", r.Version, "namespace", platform.Namespace,
-		"forwardPort", platform.ForwardPort, "respondPort", platform.RespondPort)
+		"forwardPort", platform.ForwardPort, "respondPort", platform.RespondPort,
+		"metricsPort", platform.MetricsPort)
 
 	select {
 	case err := <-failed:
@@ -126,44 +145,133 @@ func run() int {
 	}
 }
 
-// gatewayTarget is what the forwarder relays to: the Gateway's first status address on port 80, or
-// "" while there is none (D12).
-func gatewayTarget(ctx context.Context, r *operator.Reconciler) func() string {
-	return func() string {
-		addr, err := r.Kube.GatewayAddress(ctx)
-		if err != nil {
-			slog.Warn("reading the gateway's address", "err", err.Error())
-			return ""
-		}
-		if addr == "" {
-			return ""
-		}
-		return addr + ":80"
+// newReconciler is the reconciler the binary runs, which tells metrics what it does.
+func newReconciler(kc *kube.Client, metrics *operator.Metrics) *operator.Reconciler {
+	return &operator.Reconciler{
+		Kube:    kc,
+		GCP:     gcp.New(),
+		Hubs:    func(token string) modelservice.Hub { return hf.New(token) },
+		Prober:  operator.HTTPProber(&http.Client{}),
+		Clock:   realClock{},
+		Version: buildVersion(),
+
+		// The v0.3 parts (P05): what reads the serving pods' metrics, so a model with
+		// minReplicas 0 can go to sleep, and what the page of its own shows it.
+		PodMetrics: &kube.HTTPPodMetrics{},
+		Recorder:   metrics,
 	}
 }
 
-// models is what the responder knows (D19): every ModelService, as its served name, phase and
-// creation time. A failing list is logged and answered as no models at all.
-func models(ctx context.Context, r *operator.Reconciler) func() []operator.Model {
+// cacheWait is how long a request waits for a cache that the informers haven't filled yet
+// (operator.md "Runtime"): while the pod starts the caches are empty, and only GET / needs none.
+const cacheWait = 5 * time.Second
+
+// newInformers are the informers of the podserve namespace: the loop's, and the ones the servers
+// read (P05 T22). It asks for the two the servers read itself, since a factory starts only the
+// informers it was asked for before Start, and run builds the servers in goroutines that race with
+// the loop's Start. run passes this one factory to operator.Run, the responder and the forwarder.
+func newInformers(kc *kube.Client) dynamicinformer.DynamicSharedInformerFactory {
+	informers := dynamicinformer.NewFilteredDynamicSharedInformerFactory(kc.Dynamic, 0, platform.Namespace, nil)
+	informers.ForResource(kube.ModelServices).Informer()
+	informers.ForResource(kube.Gateways).Informer()
+	return informers
+}
+
+// cacheReady says whether the informer's cache is there to read, waiting for it as operator.md
+// "Runtime" says: at most cacheWait, and no longer than ctx. A cache the wait didn't bring is one
+// WARN with the resource's name, and the servers answer as if there were nothing: no models, and no
+// address. One helper serves both.
+func cacheReady(ctx context.Context, informer cache.SharedIndexInformer, resource string) bool {
+	if informer.HasSynced() {
+		return true
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, cacheWait)
+	defer cancel()
+	if !cache.WaitForCacheSync(syncCtx.Done(), informer.HasSynced) {
+		slog.Warn("cache missing", "resource", resource)
+		return false
+	}
+	return true
+}
+
+// newResponder is the handler on :8081: a request for an asleep or going-idle model is told to the
+// reconciler, which wakes it or cancels its sleep, and every answer about a model is counted. The
+// models come from the informers' cache (P05 T22), not from the API.
+func newResponder(ctx context.Context, informers dynamicinformer.DynamicSharedInformerFactory,
+	r *operator.Reconciler, metrics *operator.Metrics,
+) http.Handler {
+	return operator.Responder(models(ctx, informers),
+		operator.OnRequest(r.Requested),
+		operator.OnAnswer(metrics.Answered))
+}
+
+// gatewayTarget is what the forwarder relays to: the Gateway's first status address on port 80, or
+// "" while there is none (D12). The Gateway comes from the informers' cache (P05 T22), which the
+// loop keeps, not from the API again for each connection.
+func gatewayTarget(ctx context.Context, informers dynamicinformer.DynamicSharedInformerFactory) func() string {
+	informer := informers.ForResource(kube.Gateways).Informer()
+	return func() string {
+		if !cacheReady(ctx, informer, kube.Gateways.Resource) {
+			return ""
+		}
+		obj, found, err := informer.GetStore().GetByKey(platform.Namespace + "/" + platform.GatewayName)
+		if err != nil || !found {
+			return ""
+		}
+		gw, ok := obj.(*unstructured.Unstructured)
+		if !ok {
+			return ""
+		}
+		if addr := kube.AddressOf(gw); addr != "" {
+			return addr + ":80"
+		}
+		return ""
+	}
+}
+
+// models is what the responder knows (D19): every ModelService in the informers' cache, as its name,
+// served name, phase, reason, the start under way and its creation time. The cache is the loop's
+// (P05 T22), so a client's request makes no Kubernetes API request. A cache that hasn't come is
+// answered as no models at all, and an object that can't be converted is logged and left out. A
+// store's objects are shared: none of them is changed. They come sorted by name: a store has no order, and
+// of two models with one served name the responder takes the first.
+func models(ctx context.Context, informers dynamicinformer.DynamicSharedInformerFactory) func() []operator.Model {
+	informer := informers.ForResource(kube.ModelServices).Informer()
 	return func() []operator.Model {
-		list, err := r.Kube.List(ctx)
-		if err != nil {
-			slog.Warn("listing modelservices", "err", err.Error())
+		if !cacheReady(ctx, informer, kube.ModelServices.Resource) {
 			return nil
 		}
-		out := make([]operator.Model, 0, len(list))
-		for i := range list {
-			ms := &list[i]
+		items := informer.GetStore().List()
+		out := make([]operator.Model, 0, len(items))
+		for _, item := range items {
+			u, ok := item.(*unstructured.Unstructured)
+			if !ok {
+				continue
+			}
+			ms, err := kube.AsModelService(u)
+			if err != nil {
+				slog.Warn("reading a cached modelservice", "model", u.GetName(), "err", err.Error())
+				continue
+			}
 			served := ms.Spec.ServedModelName
 			if served == "" {
 				served = strings.TrimPrefix(ms.Spec.Model.Source, "hf://")
 			}
+			// The start under way: its kind while it hasn't ended with the model Ready.
+			var start v1alpha1.StartKind
+			if ls := ms.Status.LastStart; ls != nil && ls.ReadyAt == nil {
+				start = ls.Kind
+			}
 			out = append(out, operator.Model{
+				Name:       ms.Name,
 				ServedName: served,
 				Phase:      ms.Status.Phase,
+				Reason:     ms.Status.Reason,
+				Start:      start,
 				Created:    ms.CreationTimestamp.Time,
 			})
 		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 		return out
 	}
 }

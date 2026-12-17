@@ -1,5 +1,85 @@
 # Changelog
 
+## v0.3.0
+
+A model can now scale out under load, go to zero when nobody uses it, and wake on the next request. Two new
+dashboards show capacity and cold starts. A `ModelService` from v0.2.1 works unchanged: without
+`spec.autoscaling` it keeps its fixed number of pods.
+
+### Added
+
+- **Autoscaling.** `podserve deploy hf://Qwen/Qwen3-8B --min-replicas 1 --max-replicas 3`, or
+  `spec.autoscaling` in the `ModelService`. A HorizontalPodAutoscaler adds pods, up to the maximum, when
+  requests queue in vLLM or its KV cache fills up, and removes them after 5 quiet minutes.
+  - The model stays `Ready` while it scales. Only its minimum of pods has to be ready.
+  - A pod of an autoscaled model finishes its requests before it stops: up to 120 seconds on demand, and 20 on spot (15 at
+    most when Google takes the node back). A model with a fixed number of pods still cuts them off, as in v0.2.1.
+  - In our live run, 64 concurrent clients took Qwen3-8B from 1 pod to 3: 3 seconds after the queue formed the
+    autoscaler asked for two more, and they served 5 min 37 s later.
+- **Scale to zero.** With `--min-replicas 0`, a model that gets no request for `--idle-after` (15 minutes
+  unless you say otherwise, 5 at least) goes to zero pods, and Autopilot removes its GPU node.
+  - `podserve status` and `podserve list` show it as `Idle`, and it keeps its endpoint.
+  - **The next request wakes it.** The client gets a `503` until the model is up: first podserve's JSON, with
+    code `model_waking` and `Retry-After: 30`, then the load balancer's plain-text `503`. Retry on any `503`
+    unless its code is `model_stopped`. `docs/design/operator.md` has the table of who answers at each stage.
+  - Measured on one on-demand L4, the first answer came about 7 minutes after the first request. Nearly all of it is the
+    new GPU node (2 minutes) and loading the weights (5). When Google has no free GPU, a wake waits for one.
+    After the start timeout (30 minutes by default) the model goes back to sleep, and the next request tries again.
+  - `podserve deploy` wakes it too, and follows it to Ready.
+- **Cold starts, recorded.** Every start (a deploy, a restart, a wake, a recovery) writes how long each stage
+  took into the status, and `podserve status` shows it:
+  `Start:     wake, 7:07 (node 1:59, image 0:05, loading 4:46, route 0:17)`.
+- **Two dashboards,** created by `terraform apply`:
+  - **podserve - capacity:** pods asked for and ready, what the autoscaler wants, pending pods, node startup
+    time, spot interruptions, wakes and sleeps;
+  - **podserve - cold start:** the seconds of each stage of a model's latest start.
+- **`podserve status` and `podserve list`** show the replicas, ready and asked for.
+
+### Changed
+
+- **The cluster needs GKE 1.37,** for the autoscaler's custom metrics. Terraform now asks for it.
+- **Names that podserve uses itself are refused:** a model can't be called `podserve-…` or `…-epp`.
+- **`podserve init` checks its checkout.** It builds the operator from the current directory, so a v0.3.0 CLI
+  refuses to run from another release's checkout.
+
+### Fixed
+
+- **Busy clients no longer hold the operator up.** For each client request to a model that wasn't ready, the
+  operator asked the Kubernetes API for the models again, out of the 5 requests a second it could make in all. In
+  v0.2.1, 20 such requests a second could delay its work by half a minute. It now answers them from memory.
+- **The operator may send 20 Kubernetes API requests a second,** up from 5, so more models don't slow it down.
+- **The gateway survives the loss or pause of one node.** Its two router pods could share a node, and when that node paused,
+  every request to every model failed for a moment. They now run on two.
+- **Saving a node doesn't cut answers.** GKE could move a model's endpoint picker to empty a node, and the answers being
+  streamed were cut a few minutes later. The autoscaler now leaves the pickers where they are.
+- **A model is `Ready` after four good answers through the gateway in a row,** not one. The load balancer's
+  parts learn a new route at different times, so a model could be called Ready and still answer `503`.
+- **A start isn't stopped just as its node arrives.** After a long wait for a GPU, the model still gets 15
+  minutes to load.
+- **The reason a model waits for a GPU** stays the same until the cause does, and names the zone it was seen in.
+- **`--spot=false` on a spot model** removes the spot toleration from its pods.
+- **A stopped model's endpoint** is cleared from its status.
+- **The operator's log:** no error when a model is deleted while the operator works on it, and one line, not one
+  every few seconds, while the gateway has no address.
+
+### Upgrading from v0.2.1
+
+1. Check out v0.3.0 of this repository, and build its CLI. Use only this CLI from now on: v0.2.1's `deploy` would
+   remove a model's autoscaling.
+2. `terraform -chdir=deploy/terraform apply`. It raises the cluster's minimum version to 1.37, so GKE upgrades a 1.36
+   control plane, in about half an hour, and then the nodes. **Your models' pods restart with the nodes.** It
+   also adds the two dashboards.
+3. `terraform -chdir=deploy/terraform output -json > platform.json`, then `./podserve init --config platform.json`
+   from the checkout's root. It installs the new `ModelService` definition and the new operator.
+
+We haven't run this upgrade on a live cluster; we tested v0.3.0 on a fresh install.
+
+**Check before you start:** a model named `podserve-…` or `…-epp` is stopped after the upgrade. Deploy it again under
+another name.
+
+**To turn autoscaling on** for a model you already run, deploy it again with the new flags. Turning it on or off restarts
+the model's pods, so it doesn't answer for the minutes a start takes.
+
 ## v0.2.1
 
 Fixes from the validation of v0.2.0. The `ModelService`'s spec and status fields don't change.

@@ -65,7 +65,8 @@ func TestInitV02(t *testing.T) {
 			t.Fatalf("exit %d\n%s", code, e.stderr.String())
 		}
 		operatorImage := imagesRepo + "/operator@" + initDigest
-		want := "Building the fetch image with Cloud Build...\n" +
+		want := "note: no release in CHANGELOG.md here, so init can't check that this checkout is v0.1.0-test\n" +
+			"Building the fetch image with Cloud Build...\n" +
 			"Fetch image: " + imagesRepo + "/fetch@" + initDigest + "\n" +
 			"Building the operator image with Cloud Build...\n" +
 			"Operator image: " + operatorImage + "\n" +
@@ -162,7 +163,7 @@ func TestInitV02(t *testing.T) {
 		if !reflect.DeepEqual(e.execs, operatorBuild("v0.1.0-test", "v0.1.0-test")) {
 			t.Errorf("execs: got %v, want the operator build only", e.execs)
 		}
-		if !strings.HasPrefix(e.stdout.String(), "Fetch image: "+fetch+" (given)\nBuilding the operator image with Cloud Build...\nOperator image: ") {
+		if !strings.HasPrefix(e.stdout.String(), "note: no release in CHANGELOG.md here, so init can't check that this checkout is v0.1.0-test\nFetch image: "+fetch+" (given)\nBuilding the operator image with Cloud Build...\nOperator image: ") {
 			t.Errorf("stdout %q", e.stdout.String())
 		}
 	})

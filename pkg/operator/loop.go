@@ -27,6 +27,8 @@ const repoAnnotation = "podserve.dev/repo"
 func Run(ctx context.Context, r *Reconciler, informers dynamicinformer.DynamicSharedInformerFactory) error {
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())
 	defer q.ShutDown()
+	// A client's request for a sleeping model starts a pass (Reconciler.Requested, P05 D7).
+	r.setEnqueue(q.Add)
 
 	// A change to a ModelService enqueues itself; one to a Deployment or Pod, the ModelService named
 	// by its model label; one to a Job, every ModelService whose source and resolvedRevision match

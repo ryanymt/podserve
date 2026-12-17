@@ -96,6 +96,40 @@ spec:
                     - nvidia-h100-80gb
                     type: string
                 type: object
+              autoscaling:
+                description: |-
+                  Autoscaling makes the number of serving pods follow the traffic (v0.3). Without it the model
+                  keeps Replicas pods.
+                properties:
+                  idleAfter:
+                    description: |-
+                      IdleAfter is how long a model with MinReplicas 0 goes without a request before it sleeps: a Go
+                      duration from 5m to 24h, 15m when omitted. It has no default here, because it is refused when
+                      MinReplicas is 1 or more. A string, so that a duration that doesn't parse is a problem Validate
+                      reports, not an object nothing can read.
+                    maxLength: 32
+                    pattern: ^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$
+                    type: string
+                  maxReplicas:
+                    description: MaxReplicas is the most serving pods the model gets
+                      under load; at least MinReplicas.
+                    format: int32
+                    maximum: 8
+                    minimum: 1
+                    type: integer
+                  minReplicas:
+                    default: 1
+                    description: |-
+                      MinReplicas is the fewest serving pods the model keeps. 0 lets it sleep: with no requests for
+                      IdleAfter it goes to zero pods, and the next request wakes it. A pointer, so that a requested 0
+                      survives omitempty and an omitted field never means 0.
+                    format: int32
+                    maximum: 8
+                    minimum: 0
+                    type: integer
+                required:
+                - maxReplicas
+                type: object
               engine:
                 description: Engine tunes the vLLM engine. Omitted fields are chosen
                   by the settings engine.
@@ -149,8 +183,8 @@ spec:
                 type: object
               replicas:
                 default: 1
-                description: Replicas is the fixed number of serving pods. v0.1 has
-                  no autoscaling.
+                description: Replicas is the fixed number of serving pods. It is ignored
+                  while Autoscaling is set (v0.3).
                 format: int32
                 maximum: 8
                 minimum: 1
@@ -272,6 +306,71 @@ spec:
                 required:
                 - outcome
                 type: object
+              lastStart:
+                description: |-
+                  LastStart is the model's latest start and how long each of its stages took (v0.3, P05 D9). A
+                  model that v0.2's operator started has none.
+                properties:
+                  kind:
+                    description: Kind is deploy, restart, wake or recover.
+                    enum:
+                    - deploy
+                    - restart
+                    - wake
+                    - recover
+                    type: string
+                  readyAt:
+                    description: ReadyAt is when the start ended with the model Ready.
+                    format: date-time
+                    type: string
+                  stages:
+                    description: |-
+                      Stages are the stages the start has been through, in order, the last one being where it is until
+                      ReadyAt is set. A start that falls back to an earlier stage (a reclaimed node) lists it again;
+                      after MaxStartStages entries the oldest goes. The operator notes a stage when a pass finds the
+                      model there, so the times are good to one pass, about 5 s.
+                    items:
+                      description: StartStage is one visit of a start to a stage.
+                      properties:
+                        seconds:
+                          description: Seconds is how long the start stayed, in whole
+                            seconds, set when it left the stage.
+                          format: int64
+                          type: integer
+                        stage:
+                          description: Stage is fetch, node, image, loading or route.
+                          enum:
+                          - fetch
+                          - node
+                          - image
+                          - loading
+                          - route
+                          - ready
+                          - idle
+                          - stopped
+                          type: string
+                        startedAt:
+                          description: StartedAt is when the operator first saw the
+                            start at this stage.
+                          format: date-time
+                          type: string
+                      required:
+                      - stage
+                      - startedAt
+                      type: object
+                    maxItems: 20
+                    type: array
+                  startedAt:
+                    description: |-
+                      StartedAt is when the start began: the attempt's start for a deploy or a restart (so the fetch
+                      is one of its stages), the wake's pass for a wake, and the pass that found too few pods Ready
+                      for a recover.
+                    format: date-time
+                    type: string
+                required:
+                - kind
+                - startedAt
+                type: object
               message:
                 description: Message is a human-readable note on the current phase,
                   e.g. why it failed.
@@ -288,6 +387,7 @@ spec:
                 - Caching
                 - Deploying
                 - Ready
+                - Idle
                 - Failed
                 type: string
               profile:
@@ -343,6 +443,9 @@ spec:
                 - tokenCapacity
                 - weightsBytes
                 type: object
+              readyReplicas:
+                format: int32
+                type: integer
               reason:
                 description: Reason is the current waiting or failure reason code
                   (docs/design/cli.md); "" for none.
@@ -352,13 +455,19 @@ spec:
                   ReasonMessage is Reason's message: Kubernetes' text with whitespace collapsed, plus the
                   autoscaler's cause for a failed scale-up (D16).
                 type: string
+              replicas:
+                description: |-
+                  Replicas and ReadyReplicas are copied from the model's Deployment on each pass (v0.3): the pods
+                  asked for (its spec.replicas), and the pods that are Ready.
+                format: int32
+                type: integer
               resolvedRevision:
                 description: ResolvedRevision is the commit SHA spec.model.revision
                   resolved to.
                 type: string
               stage:
-                description: 'Stage is where the current attempt is: fetch, node,
-                  image, loading, route, ready or stopped.'
+                description: 'Stage is where the model is: fetch, node, image, loading,
+                  route, ready, idle or stopped.'
                 enum:
                 - fetch
                 - node
@@ -366,6 +475,7 @@ spec:
                 - loading
                 - route
                 - ready
+                - idle
                 - stopped
                 type: string
             type: object

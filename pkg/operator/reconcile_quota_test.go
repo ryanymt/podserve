@@ -30,7 +30,7 @@ func TestReconcileNamesTheQuota(t *testing.T) {
 	if st.Reason != "NotTriggerScaleUp" || !strings.HasSuffix(st.ReasonMessage, suffix) {
 		t.Errorf("quota: %s %q, want the message to end %q", st.Reason, st.ReasonMessage, suffix)
 	}
-	// At most one query a minute.
+	// One query for one event, whose cause was found (P05 V5).
 	h.reconcile("qwen3-8b")
 	h.clock.now = h.clock.now.Add(30 * time.Second)
 	h.reconcile("qwen3-8b")
@@ -39,12 +39,13 @@ func TestReconcileNamesTheQuota(t *testing.T) {
 	}
 	h.clock.now = h.clock.now.Add(31 * time.Second)
 	h.reconcile("qwen3-8b")
-	if h.gcp.causeCalls != 2 {
-		t.Errorf("after a minute: want 2 Logging queries, got %d", h.gcp.causeCalls)
+	if h.gcp.causeCalls != 1 {
+		t.Errorf("after a minute, the same event: want 1 Logging query, got %d", h.gcp.causeCalls)
 	}
 
 	h.gcp.cause = gcp.Cause{Kind: gcp.CauseOutOfResources, MessageID: gcp.MsgOutOfResources, Zone: "us-central1-b", At: t0}
 	h.clock.now = h.clock.now.Add(2 * time.Minute)
+	h.event(0, "NotTriggerScaleUp", "Pod didn't trigger scale-up: 3 in backoff after failed scale-up", h.clock.now)
 	h.reconcile("qwen3-8b")
 	if st := h.status("qwen3-8b"); !strings.HasSuffix(st.ReasonMessage, " (autoscaler: no capacity for a scale-up in us-central1-b)") {
 		t.Errorf("stockout: %q", st.ReasonMessage)

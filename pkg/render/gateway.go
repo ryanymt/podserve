@@ -41,26 +41,38 @@ const (
 // the pool's HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute matching the served model
 // name (docs/design/platform.md "The gateway"; the manifests are T9's, with podserve's names).
 func ModelGateway(in Input, owner Owner) ([]*unstructured.Unstructured, error) {
-	if in.Service == nil {
-		return nil, fmt.Errorf("render: nil ModelService")
-	}
-	name := in.Service.Name
-	served := in.Service.Spec.ServedModelName
-	if served == "" {
-		return nil, fmt.Errorf("render: %s: spec.servedModelName is empty (the spec is not defaulted)", name)
-	}
-	refs, err := ownerRefs(owner)
+	name, served, refs, err := servedModel(in, owner)
 	if err != nil {
-		return nil, fmt.Errorf("render: %s: %w", name, err)
+		return nil, err
 	}
+	drain, _ := drainSeconds(in.Service)
 	return []*unstructured.Unstructured{
 		gatewayPool(name, refs),
 		gatewayPickerDeployment(name, refs),
 		gatewayPickerService(name, refs),
 		gatewayPoolHealth(name, refs),
-		gatewayPoolBackendPolicy(name, refs),
+		gatewayPoolBackendPolicy(name, drain, refs),
 		gatewayRoute(name, served, refs),
 	}, nil
+}
+
+// servedModel reads what every model child needs and checks what they all assume: a Service, a
+// served name to route on (the spec is not defaulted on the client), and the owner reference to
+// build. ModelGateway and ModelRoute share it, so they reject the same Service alike.
+func servedModel(in Input, owner Owner) (name, served string, refs []any, err error) {
+	if in.Service == nil {
+		return "", "", nil, fmt.Errorf("render: nil ModelService")
+	}
+	name = in.Service.Name
+	served = in.Service.Spec.ServedModelName
+	if served == "" {
+		return "", "", nil, fmt.Errorf("render: %s: spec.servedModelName is empty (the spec is not defaulted)", name)
+	}
+	refs, err = ownerRefs(owner)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("render: %s: %w", name, err)
+	}
+	return name, served, refs, nil
 }
 
 // ModelGatewayRefs names the six objects ModelGateway renders for the model called name, in the order
@@ -83,7 +95,8 @@ func ModelGatewayRefs(name string) []*unstructured.Unstructured {
 
 // Install renders the install-wide objects `podserve init` applies after the platform ConfigMap
 // (docs/design/platform.md "The operator's install"), in apply order: the operator (ServiceAccount,
-// Role, RoleBinding, Deployment, and the Services to its gateway proxy, D12, and responder, D19),
+// Role, RoleBinding, Deployment, the Services to its gateway proxy, D12, and responder, D19, and
+// its PodMonitoring, D10),
 // the endpoint pickers' shared ConfigMap, ServiceAccount, Role and RoleBinding, the body-based
 // router (ConfigMap, ServiceAccount, Role, RoleBinding, Deployment, Service, HealthCheckPolicy),
 // and the Gateway with its GCPRoutingExtension and the catch-all HTTPRoute. Every object is in the
@@ -104,7 +117,8 @@ func Install(operatorImage string, rules []rbacv1.PolicyRule) ([]*unstructured.U
 }
 
 // installOperator is the operator's identity, its Role, and the one-replica Recreate Deployment
-// with its two Services: the gateway proxy (D12) and the responder (D19).
+// with its two Services — the gateway proxy (D12) and the responder (D19) — and the PodMonitoring
+// on the metrics port (D10), which no Service fronts.
 func installOperator(operatorImage string, rules []any) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
 		serviceAccount(platform.OperatorName),
@@ -125,6 +139,7 @@ func installOperator(operatorImage string, rules []any) []*unstructured.Unstruct
 					"ports": []any{
 						containerPort(platform.ForwardPort, "forward"),
 						containerPort(platform.RespondPort, "respond"),
+						containerPort(platform.MetricsPort, "metrics"),
 					},
 					"readinessProbe": map[string]any{
 						"httpGet": map[string]any{"path": "/", "port": int64(platform.RespondPort)},
@@ -139,7 +154,23 @@ func installOperator(operatorImage string, rules []any) []*unstructured.Unstruct
 			[]any{servicePort("forward", platform.ForwardPort)}),
 		installService(platform.ResponderName, operatorComponent,
 			[]any{servicePort("respond", platform.RespondPort)}),
+		operatorPodMonitoring(),
 	}
+}
+
+// operatorPodMonitoring has Cloud Monitoring scrape the operator's own page (D10): port metrics,
+// every 15 s. No Service carries the port, so no client of the gateway can reach it.
+func operatorPodMonitoring() *unstructured.Unstructured {
+	return newObject("monitoring.googleapis.com/v1", "PodMonitoring", metadata(platform.OperatorName, managedLabels(), nil), map[string]any{
+		"spec": map[string]any{
+			"selector": map[string]any{"matchLabels": componentLabels(operatorComponent)},
+			"endpoints": []any{map[string]any{
+				"port":     "metrics",
+				"path":     "/metrics",
+				"interval": "15s",
+			}},
+		},
+	})
 }
 
 // installPickerConfig is what every model's picker pod shares: the plugins ConfigMap and the
@@ -210,8 +241,9 @@ func installRouter() []*unstructured.Unstructured {
 					},
 					"volumeMounts": []any{configVolumeMount()},
 				}},
-				"serviceAccountName": platform.RouterName,
-				"volumes":            []any{configVolume(platform.RouterName)},
+				"serviceAccountName":        platform.RouterName,
+				"topologySpreadConstraints": []any{routerSpread()},
+				"volumes":                   []any{configVolume(platform.RouterName)},
 			}),
 		installService(platform.RouterName, routerComponent, []any{map[string]any{
 			"appProtocol": "HTTP2",
@@ -304,8 +336,26 @@ func gatewayPool(name string, refs []any) *unstructured.Unstructured {
 	})
 }
 
+// routerSpread keeps the router's two pods on two nodes, so that one node's pause, drain or loss can't
+// take both: every request to every model goes through the router (P05 T19: both sat on one VM when
+// Google moved it to another host). minDomains counts a missing second node as an empty one, so a
+// cluster with a single node gets another instead of both pods; matchLabelKeys spreads each rollout's
+// pods among themselves, not against the pods they replace.
+func routerSpread() map[string]any {
+	return map[string]any{
+		"labelSelector":     map[string]any{"matchLabels": map[string]any{platform.ComponentLabel: routerComponent}},
+		"matchLabelKeys":    []any{"pod-template-hash"},
+		"maxSkew":           int64(1),
+		"minDomains":        int64(platform.RouterReplicas),
+		"topologyKey":       "kubernetes.io/hostname",
+		"whenUnsatisfiable": "DoNotSchedule",
+	}
+}
+
 // gatewayPickerDeployment is the model's endpoint picker: one replica, Recreate, with D11's labels
-// and llm-d's container `epp`.
+// and llm-d's container `epp`. The autoscaler doesn't move it to save a node (safe-to-evict): when the
+// model's only picker changed zones, GKE set its backend up again and the load balancer cut the
+// answers it was streaming (P05 T19).
 func gatewayPickerDeployment(name string, refs []any) *unstructured.Unstructured {
 	return newObject(appsAPIVersion, "Deployment", metadata(platform.EPPObjectName(name), modelLabels(name), refs), map[string]any{
 		"spec": map[string]any{
@@ -316,6 +366,7 @@ func gatewayPickerDeployment(name string, refs []any) *unstructured.Unstructured
 			"strategy": map[string]any{"type": "Recreate"},
 			"template": map[string]any{
 				"metadata": map[string]any{
+					"annotations": map[string]any{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"},
 					// D11: never the model label, or the pool would select the pickers.
 					"labels": map[string]any{
 						platform.ManagedByLabel:      platform.ManagedByValue,
@@ -406,14 +457,20 @@ func gatewayPoolHealth(name string, refs []any) *unstructured.Unstructured {
 }
 
 // gatewayPoolBackendPolicy is the pool's GCPBackendPolicy: platform.BackendTimeoutSecs (T9's
-// streams stopped at 31 s without it) and logging on.
-func gatewayPoolBackendPolicy(name string, refs []any) *unstructured.Unstructured {
+// streams stopped at 31 s without it), logging on, and — for a model whose pods drain (D3) — a
+// draining timeout as long as vLLM's, so the load balancer keeps a removed pod's connections while
+// it finishes instead of closing them.
+func gatewayPoolBackendPolicy(name string, drain int64, refs []any) *unstructured.Unstructured {
+	def := map[string]any{
+		"logging":    map[string]any{"enabled": true},
+		"timeoutSec": int64(platform.BackendTimeoutSecs),
+	}
+	if drain > 0 {
+		def["connectionDraining"] = map[string]any{"drainingTimeoutSec": drain}
+	}
 	return newObject(policyAPIVersion, "GCPBackendPolicy", metadata(name, modelLabels(name), refs), map[string]any{
 		"spec": map[string]any{
-			"default": map[string]any{
-				"logging":    map[string]any{"enabled": true},
-				"timeoutSec": int64(platform.BackendTimeoutSecs),
-			},
+			"default":   def,
 			"targetRef": map[string]any{"group": poolGroup, "kind": "InferencePool", "name": name},
 		},
 	})

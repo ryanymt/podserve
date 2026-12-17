@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -160,17 +161,86 @@ type logEntry struct {
 // zoneRe picks the zone out of an instance group URL (…/zones/<ZONE>/instanceGroups/…).
 var zoneRe = regexp.MustCompile(`/zones/([^/]+)/`)
 
-// verdict is the pod's latest scale-up result: its entry's timestamp and, when it failed, its error.
+// verdict is one of the pod's scale-up results: its entry's timestamp and, when it failed, its
+// error and the zone the error names ("" when none does).
 type verdict struct {
 	at     time.Time
 	errMsg *errorMsg
+	zone   string
 }
 
-// ScaleUpCause returns the cause of pod's latest scale-up in project between from and to: the
-// latest resultInfo result (by entry timestamp) joined to the pod's decisions by eventId decides —
-// with an errorMsg its messageId and zone are the Cause, without one (the scale-up worked), or
-// with no result at all, it is Cause{} and no error.
-func (c *Client) ScaleUpCause(ctx context.Context, project, pod string, from, to time.Time) (Cause, error) {
+// zoneOf reads the zone out of an error's parameters: the instance group URL's /zones/<ZONE>/ part,
+// "" when no parameter has one.
+func zoneOf(parameters []string) string {
+	for _, p := range parameters {
+		if m := zoneRe.FindStringSubmatch(p); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// causeOf picks which of the pod's failures is the cause of ev (V5):
+//
+//   - an event with a zero time (only the tests give one) has no time to compare with: no filter by
+//     time, and the latest failure wins;
+//   - one that names zones (a FailedScaleUp): only failures in one of those zones, no more than
+//     EventSlack before or after the event; the nearest in time wins;
+//   - one that names none (a NotTriggerScaleUp): only failures up to EventSlack after the event,
+//     however old; the latest wins, the one the autoscaler is backing off from.
+func causeOf(failures []verdict, ev ScaleUpEvent) (verdict, bool) {
+	latest := func(fs []verdict) (verdict, bool) {
+		var best verdict
+		found := false
+		for _, f := range fs {
+			if !found || f.at.After(best.at) {
+				best, found = f, true
+			}
+		}
+		return best, found
+	}
+	switch {
+	case ev.At.IsZero():
+		return latest(failures)
+	case len(ev.Zones) > 0:
+		var best verdict
+		found := false
+		for _, f := range failures {
+			if !slices.Contains(ev.Zones, f.zone) ||
+				f.at.Before(ev.At.Add(-EventSlack)) || f.at.After(ev.At.Add(EventSlack)) {
+				continue
+			}
+			if !found || f.at.Sub(ev.At).Abs() < best.at.Sub(ev.At).Abs() {
+				best, found = f, true
+			}
+		}
+		return best, found
+	default:
+		var till []verdict
+		for _, f := range failures {
+			if !f.at.After(ev.At.Add(EventSlack)) {
+				till = append(till, f)
+			}
+		}
+		return latest(till)
+	}
+}
+
+// ScaleUpCause returns the cause of the scale-up failure ev is about in project between from and
+// to. Every decision.scaleUp entry whose triggeringPods name ev.Pod gives an eventId; the
+// resultInfo.results[] entries with those eventIds and an errorMsg are the pod's failures. A result
+// without an errorMsg is a scale-up that worked: no failure, and it clears nothing. One entry can
+// hold several results, so all of them are read. Of the failures, ev's cause is
+//
+//   - with a zero time (only the tests give one): the latest, there being no time to compare with;
+//   - with zones (a FailedScaleUp names them): a failure in one of those zones no more than
+//     EventSlack before or after ev.At, the nearest in time winning;
+//   - with none (a NotTriggerScaleUp): the latest failure up to EventSlack after ev.At, however old
+//     it is: the one the autoscaler is backing off from.
+//
+// With none left it is Cause{} and no error. Kind is CauseOther for a messageId podserve doesn't
+// name.
+func (c *Client) ScaleUpCause(ctx context.Context, project string, ev ScaleUpEvent, from, to time.Time) (Cause, error) {
 	token, err := c.Token(ctx)
 	if err != nil {
 		return Cause{}, err
@@ -234,49 +304,37 @@ func (c *Client) ScaleUpCause(ctx context.Context, project, pod string, from, to
 			continue
 		}
 		for _, p := range e.Payload.Decision.ScaleUp.TriggeringPods {
-			if p.Name == pod && e.Payload.Decision.EventID != "" {
+			if p.Name == ev.Pod && e.Payload.Decision.EventID != "" {
 				events[e.Payload.Decision.EventID] = true
 			}
 		}
 	}
 
-	// The latest of those results, by its entry's timestamp, decides; an entry's first matching
-	// result is its verdict (a result without an errorMsg is a scale-up that worked).
-	var latest verdict
-	found := false
+	// The pod's failures: every result with one of those eventIds and an errorMsg (a result without
+	// one is a scale-up that worked, and clears nothing).
+	var failures []verdict
 	for _, raw := range entries {
 		var e logEntry
 		if json.Unmarshal(raw, &e) != nil || e.Payload.ResultInfo == nil {
 			continue
 		}
 		for _, r := range e.Payload.ResultInfo.Results {
-			if !events[r.EventID] {
-				continue
+			if events[r.EventID] && r.ErrorMsg != nil {
+				failures = append(failures, verdict{e.Timestamp, r.ErrorMsg, zoneOf(r.ErrorMsg.Parameters)})
 			}
-			if !found || e.Timestamp.After(latest.at) {
-				latest = verdict{e.Timestamp, r.ErrorMsg}
-				found = true
-			}
-			break
 		}
 	}
-	if !found || latest.errMsg == nil {
+	chosen, found := causeOf(failures, ev)
+	if !found {
 		return Cause{}, nil
 	}
 
 	kind := CauseOther
-	switch latest.errMsg.MessageID {
+	switch chosen.errMsg.MessageID {
 	case MsgQuotaExceeded:
 		kind = CauseQuota
 	case MsgOutOfResources:
 		kind = CauseOutOfResources
 	}
-	zone := ""
-	for _, p := range latest.errMsg.Parameters {
-		if m := zoneRe.FindStringSubmatch(p); m != nil {
-			zone = m[1]
-			break
-		}
-	}
-	return Cause{Kind: kind, MessageID: latest.errMsg.MessageID, Zone: zone, At: latest.at}, nil
+	return Cause{Kind: kind, MessageID: chosen.errMsg.MessageID, Zone: chosen.zone, At: chosen.at}, nil
 }

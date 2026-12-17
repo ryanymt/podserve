@@ -2,16 +2,19 @@ package kube
 
 // classify.go holds Diagnose, the pure classifier from one model's serving objects and the time to
 // a Diagnosis (D-025): where the pods are, whether they have failed, and why. WaitReady, `podserve
-// status` and the v0.2 operator all read it; docs/design/cli.md ("Readiness", "Waiting reasons",
-// "A model that can't start") is the contract, and the states in testdata/kube/failures/ are the
-// examples.
+// status` and the v0.2 operator all read it; docs/design/cli.md ("Readiness", "Which reason counts",
+// "Waiting reasons", "A model that can't start") is the contract, and the states in
+// testdata/kube/failures/ are the examples.
 
 import (
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 // revisionAnnotation is how a Deployment's ReplicaSets are ordered: the highest revision is the
@@ -32,77 +35,126 @@ type livePod struct {
 
 // Diagnose says where a model's serving pods are, whether they have failed, and why (D-025). It is
 // pure: it reads s and now, and touches nothing. Only the newest pod template's pods count (D-036).
+// With a Floor, Ready is that many Ready pods of the newest template, whatever the pods above it do
+// (P05 D16); without one, every replica of it.
 func Diagnose(s Serving, now time.Time) Diagnosis {
 	if s.Deployment == nil {
 		return Diagnosis{Stage: StageNode}
 	}
+	if s.Floor > 0 {
+		return diagnoseFloor(s, now)
+	}
+	return diagnoseAllReplicas(s, now)
+}
+
+// diagnoseAllReplicas is D-036's rule, which Floor 0 keeps: ready when every replica of the newest
+// template is Ready.
+func diagnoseAllReplicas(s Serving, now time.Time) Diagnosis {
 	// D-036: until the controller has observed this generation, no status says anything about the
 	// new template yet.
 	observed, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "observedGeneration")
 	if observed < s.Deployment.GetGeneration() {
 		return Diagnosis{Stage: StageNode}
 	}
-	// D-036: ready when every replica of the newest template is Ready.
-	want := int64(1)
-	if n, ok, _ := unstructured.NestedInt64(s.Deployment.Object, "spec", "replicas"); ok {
-		want = n
-	}
+	want := replicas(s.Deployment)
 	updated, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "updatedReplicas")
 	ready, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "readyReplicas")
-	replicas, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "replicas")
-	if want > 0 && updated == want && ready == want && replicas == want {
+	total, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "replicas")
+	if want > 0 && updated == want && ready == want && total == want {
 		return Diagnosis{Stage: StageReady, Ready: true}
 	}
 
 	live, ended := newestPods(s)
-
-	// The diagnosis's stage is the earliest among the live pods, node when there are none.
-	stage := StageNode
-	best := stageRank[StageLoading] + 1 // nothing live yet, so node wins
-	at := make([]livePod, 0, len(live))
-	for _, p := range live {
-		lp := livePod{pod: p, stage: podStage(p)}
-		at = append(at, lp)
-		if stageRank[lp.stage] < best {
-			stage, best = lp.stage, stageRank[lp.stage]
-		}
+	at := liveStages(live)
+	stage := earliestStage(at)
+	fail, retry := firstFailure(at, stage, s.Events, now)
+	if fail != nil {
+		return *fail
 	}
+	return waitingReason(at, ended, stage, s.Events, now, retry)
+}
 
-	// A failure stops the deploy; the first failing pod wins. An image pull still inside the grace
-	// period is no failure: it is kept as the ErrImagePull waiting reason for below.
-	var retry *Diagnosis
-	for _, lp := range at {
-		d, done := containerFailure(lp.pod, stage, s.Events, now)
-		if !done {
-			continue
-		}
-		if d.Failed {
-			return d
-		}
-		if retry == nil {
-			retry = &d
-		}
+// diagnoseFloor is D16's rule (Serving.Floor > 0): Ready once the floor's pods of the newest
+// template are all Ready, whatever the pods above the floor do (docs/design/cli.md, "Which reason
+// counts": a scale alone never makes a Ready model not Ready, and a pod above the floor shows in the
+// reason at most).
+func diagnoseFloor(s Serving, now time.Time) Diagnosis {
+	// The Deployment's template has no ReplicaSet of its own — none at all, or the newest one's is
+	// another template's — so no pod is its yet: not Ready, stage node. This is where a generation
+	// the controller hasn't observed counts: a scale alone changes the generation and not the
+	// template, and must not stop a serving model.
+	if newestTemplateDiffers(s) {
+		return Diagnosis{Stage: StageNode}
 	}
 
-	// Waiting reasons, when nothing failed: the first rule that applies wins (D-026).
-	// 1. Autopilot could not or would not add a node for a pod still waiting for one.
-	if d, ok := scaleUpReason(at, s.Events, []string{"FailedScaleUp", "NotTriggerScaleUp"}, ""); ok {
+	live, ended := newestPods(s)
+	ordered := floorOrder(liveStages(live), s.Events, now)
+	floor := ordered[:min(int(s.Floor), len(ordered))] // the floor's pods; the rest are above it
+	above := ordered[len(floor):]
+
+	asked := replicas(s.Deployment)
+	updated, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "updatedReplicas")
+
+	// Ready with the floor's pods all Ready, while the Deployment asks for the floor's worth and its
+	// status has that many pods of this template up ("a new template isn't Ready on an old pod"). A
+	// pod above the floor gives the reason, if any; it never fails the model.
+	if len(live) >= int(s.Floor) && floorReady(floor) && asked >= int64(s.Floor) && updated >= int64(s.Floor) {
+		d := Diagnosis{Stage: StageReady, Ready: true}
+		for _, lp := range above {
+			if r, ok := podReason(lp, s.Events, now); ok {
+				d.Reason, d.Message, d.Pod, d.EventAt, d.Zones = r.Reason, r.Message, r.Pod, r.EventAt, r.Zones
+				break
+			}
+		}
 		return d
 	}
-	// 2. A pod of the newest template ended before Ready (a spot reclaim); its ReplicaSet starts
-	// another.
-	if d, ok := reclaimed(ended, stage); ok {
-		return d
+
+	// Not ready: today's rules on the floor's pods alone. While the Deployment asks for fewer pods
+	// than the floor, or fewer live pods than the floor exist, the model isn't even making up its
+	// floor: its stage is node then.
+	stage := earliestStage(floor)
+	if len(live) < int(s.Floor) || asked < int64(s.Floor) {
+		stage = StageNode
 	}
-	// 3. An image pull that has been failing for less than ImagePullGrace.
-	if retry != nil {
-		return *retry
+	fail, retry := firstFailure(floor, stage, s.Events, now)
+	if fail != nil {
+		return *fail
 	}
-	// 4. Autopilot is adding a node for a pod still waiting for one.
-	if d, ok := scaleUpReason(at, s.Events, []string{"TriggeredScaleUp"}, "Autopilot is adding a node"); ok {
-		return d
+	return waitingReason(floor, ended, stage, s.Events, now, retry)
+}
+
+// newestTemplateDiffers says whether the newest ReplicaSet's pod template differs from the
+// Deployment's, and true with no ReplicaSet: then no pod is the Deployment's template's yet
+// (docs/design/cli.md, "Which reason counts"). The pod-template-hash label is left out of both, as
+// the controller itself does when it finds the new ReplicaSet: it marks the template's pods, it
+// isn't a difference in the template.
+func newestTemplateDiffers(s Serving) bool {
+	rs := newestReplicaSet(s.ReplicaSets)
+	if rs == nil {
+		return true
 	}
-	return Diagnosis{Stage: stage}
+	want, _, _ := unstructured.NestedMap(s.Deployment.Object, "spec", "template")
+	have, _, _ := unstructured.NestedMap(rs.Object, "spec", "template")
+	return !reflect.DeepEqual(templateWithoutHash(want), templateWithoutHash(have))
+}
+
+// templateWithoutHash copies a pod template without its pod-template-hash label; nothing of s is
+// touched. The nested maps are read with plain type assertions: NestedMap hands out a copy, and the
+// label has to come off the copy's own tree.
+func templateWithoutHash(template map[string]any) map[string]any {
+	out := runtime.DeepCopyJSON(template)
+	md, _ := out["metadata"].(map[string]any)
+	labels, _ := md["labels"].(map[string]any)
+	delete(labels, "pod-template-hash")
+	return out
+}
+
+// replicas is a Deployment's spec.replicas, 1 when it has none.
+func replicas(d *unstructured.Unstructured) int64 {
+	if n, ok, _ := unstructured.NestedInt64(d.Object, "spec", "replicas"); ok {
+		return n
+	}
+	return 1
 }
 
 // newestPods splits the newest pod template's pods into the live and the ended ones (D-036): pods
@@ -153,6 +205,138 @@ func revision(rs *unstructured.Unstructured) int {
 		return 0
 	}
 	return n
+}
+
+// liveStages pairs the newest template's live pods with the stage each waits at.
+func liveStages(live []*unstructured.Unstructured) []livePod {
+	at := make([]livePod, 0, len(live))
+	for _, p := range live {
+		at = append(at, livePod{pod: p, stage: podStage(p)})
+	}
+	return at
+}
+
+// earliestStage is the earliest stage among the pods, node when there are none.
+func earliestStage(at []livePod) Stage {
+	stage, best := StageNode, stageRank[StageLoading]+1 // nothing live yet, so node wins
+	for _, lp := range at {
+		if stageRank[lp.stage] < best {
+			stage, best = lp.stage, stageRank[lp.stage]
+		}
+	}
+	return stage
+}
+
+// floorOrder orders the newest template's live pods for the floor (docs/design/cli.md, "Pods above
+// the floor"): Ready ones first, then the ones that aren't failing, the furthest along first, then
+// the failing ones. The sort is stable: within a group, the API's order stands. A pod is failing
+// when containerFailure says Failed.
+func floorOrder(at []livePod, events []unstructured.Unstructured, now time.Time) []livePod {
+	const (
+		failing = iota // stopped the deploy, or about to
+		waiting        // not failing: still getting there
+		ready
+	)
+	type ranked struct {
+		lp    livePod
+		group int
+	}
+	keys := make([]ranked, len(at))
+	for i, lp := range at {
+		group := waiting
+		if d, done := containerFailure(lp.pod, lp.stage, events, now); done && d.Failed {
+			group = failing
+		}
+		if conditionStatus(lp.pod.Object, "Ready") == "True" {
+			group = ready
+		}
+		keys[i] = ranked{lp, group}
+	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		if keys[i].group != keys[j].group {
+			return keys[i].group > keys[j].group
+		}
+		// among the ones that aren't failing, the furthest along first
+		return keys[i].group == waiting && stageRank[keys[i].lp.stage] > stageRank[keys[j].lp.stage]
+	})
+	out := make([]livePod, len(keys))
+	for i, k := range keys {
+		out[i] = k.lp
+	}
+	return out
+}
+
+// floorReady says whether every pod of the floor is Ready.
+func floorReady(floor []livePod) bool {
+	for _, lp := range floor {
+		if conditionStatus(lp.pod.Object, "Ready") != "True" {
+			return false
+		}
+	}
+	return true
+}
+
+// firstFailure scans the pods in order for one whose containers stop the deploy (D-026): fail is
+// the first failing pod's Diagnosis. An image pull still inside the grace period is no failure: the
+// first of those comes back as retry, the ErrImagePull waiting reason, for waiting below. stage is
+// the stage both carry.
+func firstFailure(at []livePod, stage Stage, events []unstructured.Unstructured, now time.Time) (fail, retry *Diagnosis) {
+	for _, lp := range at {
+		d, done := containerFailure(lp.pod, stage, events, now)
+		if !done {
+			continue
+		}
+		if d.Failed {
+			return &d, retry
+		}
+		if retry == nil {
+			retry = &d
+		}
+	}
+	return nil, retry
+}
+
+// podReason is one live pod's reason, in today's order: a failure, then a scale-up that failed or
+// was refused, then the image pull still inside the grace period, then a scale-up under way. A pod
+// above the floor shows the first such reason it has while the model stays Ready
+// (docs/design/cli.md, "Pods above the floor").
+func podReason(lp livePod, events []unstructured.Unstructured, now time.Time) (Diagnosis, bool) {
+	if d, done := containerFailure(lp.pod, lp.stage, events, now); done {
+		return d, true
+	}
+	if d, ok := scaleUpReason([]livePod{lp}, events, []string{"FailedScaleUp", "NotTriggerScaleUp"}, ""); ok {
+		return d, true
+	}
+	if d, ok := scaleUpReason([]livePod{lp}, events, []string{"TriggeredScaleUp"}, "Autopilot is adding a node"); ok {
+		return d, true
+	}
+	return Diagnosis{}, false
+}
+
+// waitingReason is today's order of the waiting reasons, when nothing failed (D-026); the first
+// rule that applies wins. Both readings of Ready share it — all of the newest template's pods, or
+// the floor's alone — and the ended pods count as they always did.
+func waitingReason(at []livePod, ended []*unstructured.Unstructured, stage Stage,
+	events []unstructured.Unstructured, now time.Time, retry *Diagnosis,
+) Diagnosis {
+	// 1. Autopilot could not or would not add a node for a pod still waiting for one.
+	if d, ok := scaleUpReason(at, events, []string{"FailedScaleUp", "NotTriggerScaleUp"}, ""); ok {
+		return d
+	}
+	// 2. A pod of the newest template ended before Ready (a spot reclaim); its ReplicaSet starts
+	// another.
+	if d, ok := reclaimed(ended, stage); ok {
+		return d
+	}
+	// 3. An image pull that has been failing for less than ImagePullGrace.
+	if retry != nil {
+		return *retry
+	}
+	// 4. Autopilot is adding a node for a pod still waiting for one.
+	if d, ok := scaleUpReason(at, events, []string{"TriggeredScaleUp"}, "Autopilot is adding a node"); ok {
+		return d
+	}
+	return Diagnosis{Stage: stage}
 }
 
 // podStage says how far one live pod has got, the earliest stage among its containers: node while
@@ -288,7 +472,9 @@ func imagePull(p *unstructured.Unstructured, waitingMsg string, stage Stage,
 // scaleUpReason reports a live pod that is still waiting for its node with an Autopilot scale-up
 // event about it, the latest by lastTimestamp; a scheduled pod's scale-up events are stale, and
 // FailedScheduling events never count. fixedMsg replaces the event's message when set
-// (TriggeredScaleUp: Autopilot's own text is a list of instance groups).
+// (TriggeredScaleUp: Autopilot's own text is a list of instance groups). A scale-up that failed or
+// was refused carries the event's time and, for a FailedScaleUp, the zones its message names (V5):
+// the operator matches the autoscaler's log with them.
 func scaleUpReason(live []livePod, events []unstructured.Unstructured, reasons []string, fixedMsg string) (Diagnosis, bool) {
 	for _, lp := range live {
 		if lp.stage != StageNode {
@@ -305,14 +491,46 @@ func scaleUpReason(live []livePod, events []unstructured.Unstructured, reasons [
 		if ev == nil {
 			continue
 		}
+		reason := firstString(ev.Object, "reason")
 		msg := collapse(firstString(ev.Object, "message"))
 		if fixedMsg != "" {
 			msg = fixedMsg
 		}
-		return Diagnosis{Stage: lp.stage, Reason: Reason(firstString(ev.Object, "reason")),
-			Message: msg, Pod: lp.pod.GetName()}, true
+		d := Diagnosis{Stage: lp.stage, Reason: Reason(reason), Message: msg, Pod: lp.pod.GetName()}
+		if d.Reason == ReasonScaleUpFailed || d.Reason == ReasonNoScaleUp {
+			d.EventAt, _ = timeAt(ev, "lastTimestamp")
+			if d.Reason == ReasonScaleUpFailed {
+				d.Zones = scaleUpZones(firstString(ev.Object, "message"))
+			}
+		}
+		return d, true
 	}
 	return Diagnosis{}, false
+}
+
+// scaleUpZones reads a FailedScaleUp message's zones, in its order: "Node scale up in zones
+// us-central1-b, us-central1-a associated with this pod failed: …". No such text: nil.
+func scaleUpZones(msg string) []string {
+	const (
+		mark   = "Node scale up in zones "
+		ending = " associated with this pod failed"
+	)
+	at := strings.Index(msg, mark)
+	if at < 0 {
+		return nil
+	}
+	list := msg[at+len(mark):]
+	end := strings.Index(list, ending)
+	if end < 0 {
+		return nil
+	}
+	var zones []string
+	for _, zone := range strings.Split(list[:end], ",") {
+		if zone = strings.TrimSpace(zone); zone != "" {
+			zones = append(zones, zone)
+		}
+	}
+	return zones
 }
 
 // reclaimed reports an ended pod the kubelet disrupted before it was Ready (its DisruptionTarget

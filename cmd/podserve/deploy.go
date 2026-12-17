@@ -50,7 +50,12 @@ const stallMargin = 2 * time.Minute
 var specFlags = []string{
 	"revision", "gpu", "gpus", "max-model-len", "gpu-memory-percent",
 	"name", "served-model-name", "spot", "replicas",
+	"min-replicas", "max-replicas", "idle-after",
 }
+
+// scalingFlags are deploy's autoscaling flags (v0.3, D4): any of them sets spec.autoscaling, with
+// only the fields whose flags were given.
+var scalingFlags = []string{"min-replicas", "max-replicas", "idle-after"}
 
 type deployOpts struct {
 	// plan's flags (without -o)
@@ -60,23 +65,29 @@ type deployOpts struct {
 	maxModelLen int
 	gpuMemPct   int
 	// deploy's own
-	name     string
-	served   string
-	spot     bool
-	replicas int32
-	timeout  time.Duration
-	dryRun   bool
-	file     string
+	name        string
+	served      string
+	spot        bool
+	replicas    int32
+	minReplicas int32
+	maxReplicas int32
+	idleAfter   string
+	timeout     time.Duration
+	dryRun      bool
+	file        string
 }
 
 func deployCmd(d deps) *cobra.Command {
 	opts := &deployOpts{
-		revision:  "main",
-		gpu:       "auto",
-		gpuMemPct: profile.DefaultGPUMemoryPercent,
-		spot:      true,
-		replicas:  1,
-		timeout:   30 * time.Minute,
+		revision:    "main",
+		gpu:         "auto",
+		gpuMemPct:   profile.DefaultGPUMemoryPercent,
+		spot:        true,
+		replicas:    1,
+		minReplicas: 1,
+		maxReplicas: 0,
+		idleAfter:   "",
+		timeout:     30 * time.Minute,
 	}
 	cmd := &cobra.Command{
 		Use:   "deploy (SOURCE [flags] | -f FILE)",
@@ -94,6 +105,9 @@ func deployCmd(d deps) *cobra.Command {
 	cmd.Flags().StringVar(&opts.served, "served-model-name", opts.served, "the model name clients send (default: the repo id)")
 	cmd.Flags().BoolVar(&opts.spot, "spot", opts.spot, "ask for spot GPU capacity")
 	cmd.Flags().Int32Var(&opts.replicas, "replicas", opts.replicas, "number of serving pods")
+	cmd.Flags().Int32Var(&opts.minReplicas, "min-replicas", opts.minReplicas, "fewest serving pods when the model autoscales")
+	cmd.Flags().Int32Var(&opts.maxReplicas, "max-replicas", opts.maxReplicas, "most serving pods when the model autoscales (default: none)")
+	cmd.Flags().StringVar(&opts.idleAfter, "idle-after", opts.idleAfter, "how long a model with --min-replicas 0 goes without a request before it sleeps (default 15m with --min-replicas 0)")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "how long to wait for the model to become ready")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "print the rendered objects as YAML instead of deploying")
 	cmd.Flags().StringVarP(&opts.file, "file", "f", opts.file, "load the ModelService from a YAML file")
@@ -126,6 +140,11 @@ func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.Mode
 		}
 		src = modelSource{repo: repo, rev: ms.Spec.Model.Revision}
 	} else {
+		// A fixed count and autoscaling disagree about the pods (v0.3, D4): a usage error, reported
+		// before the SOURCE argument is checked (docs/design/cli.md, "The autoscaling flags").
+		if anyChanged(cmd, scalingFlags...) && cmd.Flags().Changed("replicas") {
+			return nil, modelSource{}, failf(exitUsage, "--replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas or --idle-after")
+		}
 		if len(args) != 1 {
 			return nil, modelSource{}, failf(exitUsage, "want a model source (hf://ORG/MODEL) or -f FILE")
 		}
@@ -154,7 +173,24 @@ func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.Mode
 		ms.Spec.Accelerator.Spot = &o.spot
 		ms.Spec.Engine.MaxModelLen = int32(o.maxModelLen)
 		ms.Spec.Engine.GPUMemoryPercent = int32(o.gpuMemPct)
-		ms.Spec.Replicas = &o.replicas
+		if anyChanged(cmd, scalingFlags...) {
+			// Any of the three sets spec.autoscaling, with only the fields whose flags were given;
+			// Default and Validate do the rest. spec.replicas stays unset then, so the CRD's
+			// default of 1 shows — and is ignored.
+			a := &v1alpha1.AutoscalingSpec{}
+			if cmd.Flags().Changed("min-replicas") {
+				a.MinReplicas = &o.minReplicas
+			}
+			if cmd.Flags().Changed("max-replicas") {
+				a.MaxReplicas = o.maxReplicas
+			}
+			if cmd.Flags().Changed("idle-after") {
+				a.IdleAfter = o.idleAfter // as typed; Validate checks it
+			}
+			ms.Spec.Autoscaling = a
+		} else {
+			ms.Spec.Replicas = &o.replicas
+		}
 	}
 	v1alpha1.Default(&ms)
 	if errs := v1alpha1.Validate(&ms); len(errs) > 0 {
@@ -175,6 +211,14 @@ func anyChanged(cmd *cobra.Command, names ...string) bool {
 		}
 	}
 	return false
+}
+
+// restartsModel says whether deploy's annotations must start a new attempt (bump restarted-at)
+// whatever the spec: a stopped model does since v0.2 (D14), and since v0.3 (D17) so do a sleeping
+// model and one that is going to sleep (docs/design/cli.md, "Deploying a model that sleeps").
+func restartsModel(st v1alpha1.ModelServiceStatus) bool {
+	return st.Phase == v1alpha1.PhaseFailed || st.Phase == v1alpha1.PhaseIdle ||
+		(st.Phase == v1alpha1.PhaseReady && st.Reason == v1alpha1.ReasonGoingIdle)
 }
 
 // runDeploy walks deploy's order: spec, platform settings, plan, the quota preflight, then —
@@ -240,7 +284,10 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 			Capacity: capacity,
 			Metric:   quota.MetricFor(cat, res.GPUType, capacity),
 			Standard: quota.MetricFor(cat, res.GPUType, quota.OnDemand),
-			Need:     int64(res.GPUCount) * int64(*ms.Spec.Replicas),
+			// The GPUs this deploy may need: the profile's count times the most pods the model can
+			// have — spec.replicas for a fixed count, spec.autoscaling.maxReplicas for one that
+			// scales (v1alpha1.Ceiling; docs/design/cli.md, "Quota preflight").
+			Need: int64(res.GPUCount) * int64(v1alpha1.Ceiling(ms)),
 		})
 		if msg := check.RefusalMessage(); msg != "" {
 			return refusal{code: quota.RefusalCode, message: msg}.error(src.repo)
@@ -274,11 +321,20 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		if err != nil {
 			return failf(exitUnexpected, "%s", err)
 		}
+		// A model that scales out prints what scales it after the PodMonitoring, before the gateway
+		// objects (v0.3; docs/design/cli.md, --dry-run).
+		as, err := render.Autoscaling(in, dryRunOwner(ms.Name))
+		if err != nil {
+			return failf(exitUnexpected, "%s", err)
+		}
 		gw, err := render.ModelGateway(in, dryRunOwner(ms.Name))
 		if err != nil {
 			return failf(exitUnexpected, "%s", err)
 		}
 		objs := []runtime.Object{rec, job, dep, svc, pm}
+		for _, a := range as {
+			objs = append(objs, a)
+		}
 		for _, g := range gw {
 			objs = append(objs, g)
 		}
@@ -289,13 +345,14 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	// with one merge patch, and identifies its attempt by the record's generation and the
 	// restarted-at value it ended up with (D14) — so a status of an older attempt is never read
 	// as this one's. A model whose record exists with phase Failed restarts: its restarted-at is
-	// set even though the spec is unchanged.
+	// set even though the spec is unchanged. Since v0.3 (D17) so do a sleeping model and one that
+	// is going to sleep: deploy means "make it serve".
 	existing, _ := kc.Get(ctx, ms.Name)
 	if _, err := kc.ApplyRecord(ctx, ms); err != nil {
 		return failf(exitUnexpected, "%s", err)
 	}
 	annotations := map[string]string{v1alpha1.AnnotationStartTimeout: o.timeout.String()}
-	if existing != nil && existing.Status.Phase == v1alpha1.PhaseFailed {
+	if existing != nil && restartsModel(existing.Status) {
 		annotations[v1alpha1.AnnotationRestartedAt] = d.Now().UTC().Format(time.RFC3339)
 	}
 	if err := kc.PatchAnnotations(ctx, ms.Name, annotations); err != nil {
@@ -412,18 +469,25 @@ type follower struct {
 func (f *follower) step(cur *v1alpha1.ModelService) (bool, error) {
 	st := cur.Status
 
+	// The first read of an attempt that is already at stage fetch with the fetch final (T16b's
+	// edge): the stage's own line prints first, before the outcome's — the opposite of every later
+	// read, where the outcome's line comes before the next stage's (docs/design/cli.md, "Steps").
+	if f.lastStage == "" && st.Stage == v1alpha1.StageFetch && st.Phase != v1alpha1.PhaseFailed &&
+		st.Fetch != nil && fetchOutcomeText(st.Fetch.Outcome) != "" {
+		f.lastStage = st.Stage
+		f.lastReason = ""
+		f.fetchLine = true
+		f.line(string(st.Stage), f.stageText(st.Stage))
+	}
+
 	// The second fetch line, once: the weights were copied, or were already in GCS. The operator
 	// writes the outcome and the next stage together, so this prints before that read's stage line
 	// (docs/design/cli.md, "Steps"; found in T19) — except on the first read of an attempt that is
 	// already Ready: only its ready line and the endpoint lines print, no fetch line.
 	if !f.fetchDone && st.Fetch != nil && !(f.lastStage == "" && st.Phase == v1alpha1.PhaseReady) {
-		switch st.Fetch.Outcome {
-		case v1alpha1.FetchCopied:
+		if text := fetchOutcomeText(st.Fetch.Outcome); text != "" {
 			f.fetchDone = true
-			f.line(string(v1alpha1.StageFetch), "done")
-		case v1alpha1.FetchCached, v1alpha1.FetchReused:
-			f.fetchDone = true
-			f.line(string(v1alpha1.StageFetch), "cached")
+			f.line(string(v1alpha1.StageFetch), text)
 		}
 	}
 
@@ -442,8 +506,10 @@ func (f *follower) step(cur *v1alpha1.ModelService) (bool, error) {
 	}
 
 	// A reason line: each time the reason or its message changes, under the current stage, the
-	// message cut to 200 characters (docs/design/cli.md, "Waiting reasons").
-	if st.Reason != "" && st.Phase != v1alpha1.PhaseFailed {
+	// message cut to 200 characters (docs/design/cli.md, "Waiting reasons"). Not once the model is
+	// Ready (v0.3): a reason the status still carries is a pod's above the floor, and deploy isn't
+	// waiting for that one.
+	if st.Reason != "" && st.Phase != v1alpha1.PhaseFailed && st.Phase != v1alpha1.PhaseReady {
 		if key := string(st.Reason) + "\x00" + st.ReasonMessage; key != f.lastReason {
 			f.lastReason = key
 			f.line(string(st.Stage), string(st.Reason)+": "+cut(st.ReasonMessage))
@@ -463,6 +529,16 @@ func (f *follower) step(cur *v1alpha1.ModelService) (bool, error) {
 		return true, f.failure(st.Failure, cur)
 	}
 
+	// A wake that ran out of time: the operator put the model back to Idle (v0.3, D17), and the
+	// wait ends here, exit 5 (docs/design/cli.md, "Deploying a model that sleeps").
+	if st.Phase == v1alpha1.PhaseIdle {
+		msg := f.name + " went back to sleep: it was not ready in time"
+		if st.Reason != "" {
+			msg += fmt.Sprintf(" (%s: %s)", st.Reason, st.ReasonMessage)
+		}
+		return true, failf(exitTimeout, "%s; run podserve deploy again to start it", msg)
+	}
+
 	// A stall: a status that doesn't change for longer than an attempt may take means no operator
 	// is answering (D13).
 	if b, err := json.Marshal(st); err == nil {
@@ -475,6 +551,19 @@ func (f *follower) step(cur *v1alpha1.ModelService) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// fetchOutcomeText is the second fetch line's text: the weights were copied, or were already in
+// GCS (docs/design/cli.md, "Steps"). "" for an outcome with no line — the Job still running, or
+// failed (its failure block is the end of the attempt).
+func fetchOutcomeText(outcome v1alpha1.FetchOutcome) string {
+	switch outcome {
+	case v1alpha1.FetchCopied:
+		return "done"
+	case v1alpha1.FetchCached, v1alpha1.FetchReused:
+		return "cached"
+	}
+	return ""
 }
 
 // stageText is a stage line's text (docs/design/cli.md, "Steps"): v0.1's, plus route. The fetch and

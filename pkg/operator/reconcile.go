@@ -12,23 +12,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
-	"github.com/ryanymt/podserve/pkg/gcp"
 	"github.com/ryanymt/podserve/pkg/hf"
 	"github.com/ryanymt/podserve/pkg/kube"
 	"github.com/ryanymt/podserve/pkg/modelservice"
 	"github.com/ryanymt/podserve/pkg/platform"
 	"github.com/ryanymt/podserve/pkg/profile"
-	"github.com/ryanymt/podserve/pkg/quota"
 	"github.com/ryanymt/podserve/pkg/render"
 )
 
@@ -37,38 +35,81 @@ import (
 // failing an attempt. It takes at most one step that changes something, writes the status only when
 // it changed, and returns how soon to look again. It never blocks beyond one probe. An error is for
 // the loop to log and retry (an API call that failed); a model's own failure is a Failed status, not
-// an error.
+// an error. A pass that fails with a not-found (W13) reads the ModelService once more: gone, or
+// being deleted, the pass was overtaken by the delete and ends as step 1 does, with no error; any
+// other not-found is an error as before.
 func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error) {
-	// 1. Read. Gone, or being deleted: garbage collection removes its children (D-021).
+	res, err := r.pass(ctx, name)
+	if err == nil || !notFoundErr(err) {
+		return res, err
+	}
+	ms, readErr := r.Kube.Get(ctx, name)
+	if readErr != nil && !notFoundErr(readErr) {
+		return res, err // the read failed for another reason: the original error stands
+	}
+	if readErr == nil && ms.DeletionTimestamp == nil {
+		return res, err // the model is there: the not-found was one of its children's
+	}
+	return r.modelGone(name), nil
+}
+
+// notFoundErr says whether err is a not-found: of the ModelService itself (kube.ErrNotFound), or of
+// an object the pass touched (the API's own) (W13).
+func notFoundErr(err error) bool {
+	return errors.Is(err, kube.ErrNotFound) || apierrors.IsNotFound(err)
+}
+
+// modelGone is how a pass ends for a model that is gone, or being deleted (step 1; W13): forget
+// what this process remembers of it, tell the recorder it is Gone, and return Result{} — garbage
+// collection removes its children.
+func (r *Reconciler) modelGone(name string) Result {
+	r.forget(name)
+	r.recorder().Gone(name)
+	return Result{}
+}
+
+// pass is Reconcile's one pass, operator.md's steps in order.
+func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
+	// 1. Read. Gone, or being deleted: forget what this process remembers of it, tell the recorder
+	// it is Gone (v0.3), and return (garbage collection removes its children; D-021). Otherwise
+	// tell the recorder the model's lastStart, as the status has it (Seen).
 	ms, err := r.Kube.Get(ctx, name)
 	if err != nil {
 		if errors.Is(err, kube.ErrNotFound) {
-			return Result{}, nil
+			return r.modelGone(name), nil
 		}
 		return Result{}, err
 	}
 	if ms.DeletionTimestamp != nil {
-		return Result{}, nil
+		return r.modelGone(name), nil
 	}
+	r.recorder().Seen(name, ms.Status.LastStart)
 	now := r.Clock.Now()
 
 	// 2. The attempt (D13, D14): a spec change (the generation) or a new restarted-at annotation
-	// starts a new one.
+	// starts a new one, with a start record begun at now, at stage fetch — a restart when only the
+	// restarted-at differs from the attempt before it, a deploy otherwise.
 	restartedAt := ms.Annotations[v1alpha1.AnnotationRestartedAt]
 	if ms.Status.Attempt == nil || ms.Status.Attempt.Generation != ms.Generation || ms.Status.Attempt.RestartedAt != restartedAt {
+		kind := v1alpha1.StartDeploy
+		if a := ms.Status.Attempt; a != nil && a.Generation == ms.Generation {
+			kind = v1alpha1.StartRestart
+		}
 		st := v1alpha1.ModelServiceStatus{
 			Attempt: &v1alpha1.Attempt{
 				StartedAt:   metav1.NewTime(now),
 				Generation:  ms.Generation,
 				RestartedAt: restartedAt,
 			},
-			Phase:              v1alpha1.PhasePending,
-			Stage:              v1alpha1.StageFetch,
-			ObservedGeneration: ms.Generation,
+			Phase: v1alpha1.PhasePending,
+			Stage: v1alpha1.StageFetch,
 		}
+		beginStart(&st, kind, v1alpha1.StageFetch, now)
+		st.ObservedGeneration = ms.Generation
 		if err := r.writeStatus(ctx, ms, st); err != nil {
 			return Result{}, err
 		}
+		r.forget(name) // its streaks, its idle clock and any recorded request
 		return Result{Requeue: true}, nil
 	}
 
@@ -81,6 +122,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 	// The pass's working copy of the status; every later step writes through it once.
 	st := ms.Status.DeepCopy()
 	timeout := startTimeout(ms)
+
+	// 3a and 3b (v0.3, P05), on the status as it was read: a model that is asleep, or going to
+	// sleep, is never planned, validated or classified — the one exception is the wake's pass, which
+	// writes the status here and goes on with step 4.
+	switch {
+	case st.Phase == v1alpha1.PhaseIdle:
+		if !r.isRequested(name) {
+			// 3a. An idle pass: it reads no pods and no events, and nothing is planned, validated
+			// or classified.
+			return r.asleep(ctx, ms, st)
+		}
+		// 3a. The wake's pass (P05 D7): a start of kind wake begins and is written; the pass then
+		// goes on with step 4, and in the same pass step 7 applies the children with the route and
+		// step 8 raises the count to the floor. A write that failed ends the pass with its error,
+		// the request still recorded for the next pass to try again.
+		if err := r.wake(ctx, ms, st, now); err != nil {
+			return Result{}, err
+		}
+	case st.Phase == v1alpha1.PhaseReady && st.Reason == ReasonGoingIdle && r.isRequested(name):
+		// 3b. A client's request keeps the model up: the drain is cancelled.
+		return r.cancelDrain(ctx, ms, st, name)
+	case st.Phase == v1alpha1.PhaseReady && st.Reason == ReasonGoingIdle:
+		// 3b. A drain pass: it needs no plan, and no Hub after an operator restart, and nothing
+		// applies the route that it deletes.
+		return r.drain(ctx, ms, st, now)
+	}
+	// In any other phase, a recorded request is dropped: it was for a sleep that is over.
+	r.dropRequest(name)
 
 	// 4. Validate (D-019) a defaulted copy: kubectl apply skips the CLI's check.
 	def := ms.DeepCopy()
@@ -203,13 +272,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 		}
 		switch phase {
 		case kube.JobRunning:
-			// The fetch has its own limit of the same length, from startedAt (D14).
+			// The fetch has its own limit of the same length, from startedAt (D14). It has no grace
+			// and no start record but the one under way: the record's stage stays fetch.
 			if now.Sub(st.Attempt.StartedAt.Time) >= timeout {
 				st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureTimeout,
 					Message: fmt.Sprintf("not ready after %s (stage: %s)", timeout, v1alpha1.StageFetch)}
 				return r.failAndStop(ctx, ms, st)
 			}
 			st.Phase, st.Stage = v1alpha1.PhaseCaching, v1alpha1.StageFetch
+			noteStage(st, v1alpha1.StageFetch, now)
 			if st.Fetch == nil {
 				st.Fetch = &v1alpha1.FetchStatus{Outcome: v1alpha1.FetchRunning}
 			}
@@ -226,6 +297,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 				return Result{RequeueAfter: RequeueRetry}, nil
 			}
 			st.Fetch = &v1alpha1.FetchStatus{Outcome: v1alpha1.FetchFailed, Code: state.Code}
+			noteStage(st, v1alpha1.StageFetch, now) // the record ends where it failed
 			st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureFetchFailed,
 				Message: fmt.Sprintf("fetching %s failed: %s", repo, state.Code)}
 			return r.failAndStop(ctx, ms, st)
@@ -242,8 +314,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 		}
 	}
 
-	// 7. Children (D11, D-021): the serving objects and the model's gateway objects, owned by the
-	// ModelService, applied with server-side apply. Unconditional and idempotent.
+	// 7. Children (D11, D-021): the serving objects, the model's gateway objects and, for a model
+	// that scales out, its AutoscalingMetric and HPA — owned by the ModelService, applied with
+	// server-side apply. Unconditional and idempotent.
 	owner := ownerOf(ms)
 	objs, err := children(in, owner)
 	if err != nil {
@@ -252,17 +325,46 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 	if err := r.Kube.ApplyChildren(ctx, objs...); err != nil {
 		return Result{}, err
 	}
+	// A model that doesn't scale out has neither autoscaling object — render.Autoscaling gave none —
+	// so any that an earlier spec left are deleted: autoscaling was removed from the spec, or its
+	// maximum fell to the floor. Once per attempt, as step 3's deletes are, and the attempt is noted
+	// only once the delete has gone through.
+	if !v1alpha1.ScalesOut(def) && !r.hasUnscaled(ms) {
+		if err := r.Kube.DeleteOwned(ctx, ms.UID, render.AutoscalingRefs(ms.Name)...); err != nil {
+			return Result{}, err
+		}
+		r.noteUnscaled(ms)
+	}
 
-	// 8. Classify (D15).
+	// 8. Classify (D15; v0.3, P05 D16): where the pods are, and the Deployment's counts as this pass
+	// read them. Ready is the floor's pods of the newest template (cli.md, "Which reason counts"),
+	// so the diagnosis runs with the floor set.
 	serving, err := r.Kube.Serving(ctx, name)
 	if err != nil {
 		return Result{}, err
 	}
+	serving.Floor = v1alpha1.Floor(def)
 	d := kube.Diagnose(serving, now)
+	copyCounts(st, serving.Deployment)
+
+	// The count (v0.3, P05 D15): a model with spec.autoscaling whose Deployment sits below its floor
+	// is raised to it — how a restarted model leaves 0 and a floor of 2 is reached, the API server
+	// having created the Deployment at 1 and an HPA without a Ready pod never raising a count. It is
+	// never lowered here, and a model without spec.autoscaling is never scaled: its count is in the
+	// apply. The new number is what the status shows.
+	if def.Spec.Autoscaling != nil && serving.Deployment != nil {
+		if n, _, _ := unstructured.NestedInt64(serving.Deployment.Object, "spec", "replicas"); n < int64(serving.Floor) {
+			if err := r.Kube.Scale(ctx, name, serving.Floor); err != nil {
+				return Result{}, err
+			}
+			st.Replicas = serving.Floor
+		}
+	}
 
 	switch {
 	case d.Failed:
 		st.Stage = v1alpha1.Stage(d.Stage)
+		noteStage(st, st.Stage, now) // the record ends where it failed
 		f := &v1alpha1.Failure{Kind: v1alpha1.FailureStartFailed, Message: fmt.Sprintf("%s: %s", d.Reason, d.Message)}
 		if d.Last != nil {
 			f.LastExitCode = &d.Last.ExitCode
@@ -280,14 +382,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 		st.Failure = f // the waiting reason is cleared; the failure says why
 		return r.failAndStop(ctx, ms, st)
 	case !d.Ready:
+		r.memoryOf(name).ready = streak{} // the streak is only of Ready pods
 		st.Phase, st.Stage = v1alpha1.PhaseDeploying, v1alpha1.Stage(d.Stage)
 		st.Reason, st.ReasonMessage = string(d.Reason), d.Message
 		if d.Reason == kube.ReasonScaleUpFailed || d.Reason == kube.ReasonNoScaleUp {
 			st.ReasonMessage += r.scaleUpCause(ctx, ms, plat, p.result, d, now)
 		}
-		if message, failed := timedOut(st, now, timeout); failed {
-			st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureTimeout, Message: message}
-			return r.failAndStop(ctx, ms, st)
+		noteStage(st, st.Stage, now)
+		if message, failed := timedOut(def, st, now, timeout); failed {
+			return r.missedDeadline(ctx, ms, st, message)
 		}
 		if err := r.writeStatus(ctx, ms, *st); err != nil {
 			return Result{}, err
@@ -295,25 +398,55 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 		return Result{RequeueAfter: RequeueFetch}, nil
 	}
 
-	// 9. Route (D11): the pods are Ready; the model is Ready only once a request through the
-	// Gateway reaches it. Once attempt.readyAt is set, later passes run steps 7 to 9 with no
-	// deadline: a Ready model whose pods are still Ready is left alone until the next look, and one
-	// whose pods aren't goes back to Deploying for as long as it takes, isn't probed again until
-	// its pods are Ready. A failure (D15) still fails and stops it.
+	// 9. Route (D11): the pods are Ready; the model is Ready only once requests through the Gateway
+	// keep reaching it — ReadyStreak probes in a row, the last at least ReadyStreakSpan after the
+	// first (D12, W11), for the load balancer's parts learn a route at different times. The streak
+	// is this process' (memory.ready): a probe that doesn't reach the model, a missing address and
+	// pods that aren't ready (step 8) start it again. A Ready model whose pods are still Ready isn't
+	// probed, however busy it is (T1); its counts and its reason are written when they change. One
+	// whose pods aren't goes back to Deploying in step 8 for as long as it takes, and a failure
+	// (D15) still fails and stops it.
 	if st.Phase == v1alpha1.PhaseReady && st.Stage == v1alpha1.StageReady && d.Ready {
+		// The diagnosis may carry a reason all the same, about a pod above the floor — the HPA asked
+		// for a second pod and no node came. It shows, with the autoscaler's cause, exactly as step 8
+		// shows it, and goes when the diagnosis has none.
+		st.Reason, st.ReasonMessage = string(d.Reason), d.Message
+		if d.Reason == kube.ReasonScaleUpFailed || d.Reason == kube.ReasonNoScaleUp {
+			st.ReasonMessage += r.scaleUpCause(ctx, ms, plat, p.result, d, now)
+		}
+		// The idle check (P05 D5): a model that sleeps and has had nothing to do for its idle period
+		// gives its GPU back, and the pass ends in step 3b's drain. A model that never sleeps makes
+		// no PodMetrics call. Going idle ends the pass here, with the reason GoingIdle in the status
+		// and the route deleted (P05 D6).
+		if v1alpha1.Sleeps(def) && r.idleFor(ctx, def, kube.ReadyPods(serving), now) {
+			return r.goIdle(ctx, ms, st, now)
+		}
+		if err := r.writeStatus(ctx, ms, *st); err != nil {
+			return Result{}, err
+		}
 		return Result{RequeueAfter: RequeueReady}, nil
 	}
+	mem := r.memoryOf(name)
 	st.Phase, st.Stage = v1alpha1.PhaseDeploying, v1alpha1.StageRoute
 	st.Reason = ReasonRouteNotReady
+	noteStage(st, v1alpha1.StageRoute, now)
 	address, err := r.Kube.GatewayAddress(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	switch {
 	case address == "":
+		mem.ready = streak{} // nothing to probe through
 		st.ReasonMessage = MsgNoAddress
 	default:
-		if probe := r.Prober.Probe(ctx, address, def.Spec.ServedModelName); probe.Reached {
+		probe := r.Prober.Probe(ctx, address, def.Spec.ServedModelName)
+		if !probe.Reached {
+			mem.ready = streak{}
+			st.ReasonMessage = probe.Message
+			break
+		}
+		mem.ready.add(now)
+		if mem.ready.done(ReadyStreak, ReadyStreakSpan) {
 			st.Phase, st.Stage = v1alpha1.PhaseReady, v1alpha1.StageReady
 			st.Reason, st.ReasonMessage = "", ""
 			st.Endpoint = "http://" + address + "/v1"
@@ -321,17 +454,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 				at := metav1.NewTime(now)
 				st.Attempt.ReadyAt = &at
 			}
+			endStart(st, now)                           // the start record ends with the model Ready
+			mem.ready, mem.idle = streak{}, idleClock{} // the streak and the idle clock are forgotten
 			if err := r.writeStatus(ctx, ms, *st); err != nil {
 				return Result{}, err
 			}
 			return Result{RequeueAfter: RequeueReady}, nil
-		} else {
-			st.ReasonMessage = probe.Message
 		}
+		st.ReasonMessage = MsgSettling
 	}
-	if message, failed := timedOut(st, now, timeout); failed {
-		st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureTimeout, Message: message}
-		return r.failAndStop(ctx, ms, st)
+	if message, failed := timedOut(def, st, now, timeout); failed {
+		return r.missedDeadline(ctx, ms, st, message)
 	}
 	if err := r.writeStatus(ctx, ms, *st); err != nil {
 		return Result{}, err
@@ -353,15 +486,20 @@ func ownerOf(ms *v1alpha1.ModelService) metav1.OwnerReference {
 }
 
 // children renders everything one model needs applied: from render.Serving the Deployment, the
-// Service and the PodMonitoring, and from render.ModelGateway the InferencePool, the endpoint
-// picker's Deployment and Service, the pool's HealthCheckPolicy and GCPBackendPolicy, and the
-// HTTPRoute — each owned by owner.
+// Service and the PodMonitoring, from render.ModelGateway the InferencePool, the endpoint picker's
+// Deployment and Service, the pool's HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute, and
+// from render.Autoscaling the AutoscalingMetric and the HPA after the gateway's objects — each owned
+// by owner. A model that doesn't scale out gets none of those last two.
 func children(in render.Input, owner metav1.OwnerReference) ([]*unstructured.Unstructured, error) {
 	dep, svc, pm, err := render.Serving(in, owner)
 	if err != nil {
 		return nil, err
 	}
 	gw, err := render.ModelGateway(in, owner)
+	if err != nil {
+		return nil, err
+	}
+	as, err := render.Autoscaling(in, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +511,7 @@ func children(in render.Input, owner metav1.OwnerReference) ([]*unstructured.Uns
 	if err != nil {
 		return nil, err
 	}
-	return append([]*unstructured.Unstructured{depU, svcU, pm}, gw...), nil
+	return append(append([]*unstructured.Unstructured{depU, svcU, pm}, gw...), as...), nil
 }
 
 // asChild converts a typed object for ApplyChildren: unstructured, with apiVersion and kind set,
@@ -409,29 +547,17 @@ func startTimeout(ms *v1alpha1.ModelService) time.Duration {
 	return DefaultTimeout
 }
 
-// deadlineOf is when the start deadline began: servingSince once the fetch is done, startedAt
-// before.
-func deadlineOf(a *v1alpha1.Attempt) time.Time {
-	if a.ServingSince != nil {
-		return a.ServingSince.Time
+// missedDeadline is what becomes of a start that ran past its deadline (D14's table): a wake, or a
+// recover of a model that may sleep, goes back to Idle ("Wake"), with the deadline's message; any
+// other start — a deploy, a restart, and a status without a lastStart — fails the attempt with kind
+// Timeout, as step 10 has it, the message in it. timedOut gives a recover a deadline only when the
+// model may sleep, so a recover that gets here is one that sleeps.
+func (r *Reconciler) missedDeadline(ctx context.Context, ms *v1alpha1.ModelService, st *v1alpha1.ModelServiceStatus, message string) (Result, error) {
+	if st.LastStart != nil && (st.LastStart.Kind == v1alpha1.StartWake || st.LastStart.Kind == v1alpha1.StartRecover) {
+		return r.backToIdle(ctx, ms, st, message)
 	}
-	return a.StartedAt.Time
-}
-
-// timedOut says whether the attempt ran past its deadline (D14). The deadline is decided by
-// attempt.readyAt, never by the current phase: it applies only until readyAt is set — a model that
-// was Ready and loses its pods later (a spot reclaim) waits, however long it takes. The message is
-// v0.1's wording, plus the last reason when one is current, so `podserve deploy` prints the same
-// lines.
-func timedOut(st *v1alpha1.ModelServiceStatus, now time.Time, timeout time.Duration) (string, bool) {
-	if st.Attempt.ReadyAt != nil || now.Sub(deadlineOf(st.Attempt)) < timeout {
-		return "", false
-	}
-	message := fmt.Sprintf("not ready after %s (stage: %s)", timeout, st.Stage)
-	if st.Reason != "" {
-		message += fmt.Sprintf("; last reason: %s: %s", st.Reason, st.ReasonMessage)
-	}
-	return message, true
+	st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureTimeout, Message: message}
+	return r.failAndStop(ctx, ms, st)
 }
 
 // writeStatus sets observedGeneration and writes the status through /status, skipping the write
@@ -453,8 +579,10 @@ func (r *Reconciler) writeStatus(ctx context.Context, ms *v1alpha1.ModelService,
 // Deployment, once per attempt: a later pass of an attempt in cleaned sends no request about them.
 // An error — a scale-down or a delete that failed — is recorded in failure.stopError with the stage
 // left as it is, and the next pass starts again from the scale-down, in 30 s. Otherwise stopError is
-// cleared and the stage becomes stopped, but only when the model has its own Deployment: one that
-// failed before it had one keeps the stage it reached.
+// cleared, the endpoint is forgotten — nothing answers there (v0.3) — and the counts are the
+// Deployment's as the pass read them, with replicas 0 when it has just scaled it there; the stage becomes
+// stopped, but only when the model has its own Deployment: one that failed before it had one keeps
+// the stage it reached.
 func (r *Reconciler) stop(ctx context.Context, ms *v1alpha1.ModelService, st *v1alpha1.ModelServiceStatus) (Result, error) {
 	serving, err := r.Kube.Serving(ctx, ms.Name)
 	if err != nil {
@@ -462,10 +590,12 @@ func (r *Reconciler) stop(ctx context.Context, ms *v1alpha1.ModelService, st *v1
 	}
 	own := serving.Deployment != nil && metav1.IsControlledBy(serving.Deployment, ms)
 	var stopErr error
+	scaled := false
 	if own {
 		replicas, _, _ := unstructured.NestedInt64(serving.Deployment.Object, "spec", "replicas")
 		if replicas != 0 {
 			stopErr = r.Kube.Stop(ctx, ms.Name)
+			scaled = stopErr == nil
 		}
 	}
 	if stopErr == nil && !r.hasCleaned(ms) {
@@ -485,8 +615,15 @@ func (r *Reconciler) stop(ctx context.Context, ms *v1alpha1.ModelService, st *v1
 	if st.Failure != nil {
 		st.Failure.StopError = ""
 	}
+	st.Endpoint = ""
 	if own {
 		st.Stage = v1alpha1.StageStopped
+		copyCounts(st, serving.Deployment)
+		if scaled { // the count the pass itself has just set; the pod may still be there
+			st.Replicas = 0
+		}
+	} else {
+		copyCounts(st, nil)
 	}
 	return Result{}, r.writeStatus(ctx, ms, *st)
 }
@@ -548,73 +685,21 @@ func (r *Reconciler) noteCleaned(ms *v1alpha1.ModelService) {
 	r.cleaned[attemptKey(ms)] = true
 }
 
-// lastCause returns the model's last autoscaler query, if this process made one.
-func (r *Reconciler) lastCause(name string) (causeMemo, bool) {
+// hasUnscaled says whether this process has already deleted an attempt's autoscaling objects (step
+// 7), for a model that doesn't scale out.
+func (r *Reconciler) hasUnscaled(ms *v1alpha1.ModelService) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	memo, ok := r.causes[name]
-	return memo, ok
+	return r.unscaled[attemptKey(ms)]
 }
 
-// noteCause records one autoscaler query: at most one per CauseInterval per model (D16).
-func (r *Reconciler) noteCause(name string, memo causeMemo) {
+// noteUnscaled records an attempt whose autoscaling objects have gone through: a later pass of it
+// sends no request about the two. Kept, and keyed, as cleaned is.
+func (r *Reconciler) noteUnscaled(ms *v1alpha1.ModelService) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.causes == nil {
-		r.causes = make(map[string]causeMemo)
+	if r.unscaled == nil {
+		r.unscaled = make(map[string]bool)
 	}
-	r.causes[name] = memo
-}
-
-// scaleUpCause is the autoscaler's cause for a failed or refused scale-up (D16), word for word, to
-// add to the reason message; "" for none. Cloud Logging is asked at most once per CauseInterval per
-// model, over the window from servingSince to now. A Logging error is logged, and the reason stays
-// without a cause.
-func (r *Reconciler) scaleUpCause(ctx context.Context, ms *v1alpha1.ModelService, plat platform.Platform,
-	res profile.Result, d kube.Diagnosis, now time.Time,
-) string {
-	if memo, ok := r.lastCause(ms.Name); ok && now.Sub(memo.at) < CauseInterval {
-		return causeText(memo.cause, plat, res, ms)
-	}
-	from := ms.Status.Attempt.StartedAt.Time
-	if ms.Status.Attempt.ServingSince != nil {
-		from = ms.Status.Attempt.ServingSince.Time
-	}
-	cause, err := r.GCP.ScaleUpCause(ctx, plat.Project, d.Pod, from, now)
-	if err != nil {
-		slog.Warn("cloud logging failed; the reason stays without its cause", "model", ms.Name, "err", err.Error())
-	}
-	r.noteCause(ms.Name, causeMemo{at: now, cause: cause})
-	return causeText(cause, plat, res, ms)
-}
-
-// causeText renders one Cause as operator.md's table gives it: the quota names its metric (the
-// catalogue's for the profile's GPU type, spot unless the spec says otherwise), a stockout doesn't,
-// and anything else says nothing. A spot model with both metrics names both (CauseQuotaSpot): the
-// operator can't read quota values, and a spot limit of 0 runs on the standard one (D3, D16).
-func causeText(c gcp.Cause, plat platform.Platform, res profile.Result, ms *v1alpha1.ModelService) string {
-	zone := ""
-	if c.Zone != "" {
-		zone = " in " + c.Zone
-	}
-	switch c.Kind {
-	case gcp.CauseQuota:
-		spot := ms.Spec.Accelerator.Spot == nil || *ms.Spec.Accelerator.Spot
-		cat, _, err := modelservice.Catalog()
-		if err != nil {
-			return fmt.Sprintf(CauseQuotaNoMetr, zone) // the embedded catalogue is broken; it names no metric
-		}
-		spotMetric, odMetric := quota.MetricFor(cat, res.GPUType, quota.Spot), quota.MetricFor(cat, res.GPUType, quota.OnDemand)
-		if spot && spotMetric != "" && odMetric != "" {
-			return fmt.Sprintf(CauseQuotaSpot, zone, spotMetric, plat.Region, odMetric)
-		}
-		if metric := quota.MetricFor(cat, res.GPUType, quota.CapacityOf(spot)); metric != "" {
-			return fmt.Sprintf(CauseQuota, zone, metric, plat.Region)
-		}
-		return fmt.Sprintf(CauseQuotaNoMetr, zone)
-	case gcp.CauseOutOfResources:
-		return fmt.Sprintf(CauseNoCapacity, zone)
-	default:
-		return ""
-	}
+	r.unscaled[attemptKey(ms)] = true
 }

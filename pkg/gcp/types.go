@@ -21,13 +21,21 @@
 //
 //	// ScaleUpCause reads the autoscaler's visibility log in project between from and to (RFC 3339,
 //	// UTC) with POST LoggingURL + "/v2/entries:list", the body operator.md gives, following
-//	// nextPageToken, and returns the cause for pod: the latest decision.scaleUp entry whose
-//	// triggeringPods names pod gives an eventId; the resultInfo.results[] entries with those eventIds
-//	// are its results, and the latest of them (by entry timestamp) decides: with an errorMsg, its
-//	// messageId and its parameters (the instance group URL, whose /zones/<ZONE>/ part is the zone)
-//	// give the Cause, At being that entry's timestamp; without one (the scale-up worked), or with no
-//	// result at all, it is Cause{} and no error. Kind is CauseOther for any other messageId.
-//	func (c *Client) ScaleUpCause(ctx context.Context, project, pod string, from, to time.Time) (Cause, error)
+//	// nextPageToken, and returns the cause of the scale-up failure ev is about (V5, P05). Every
+//	// decision.scaleUp entry whose triggeringPods names ev.Pod gives an eventId; the
+//	// resultInfo.results[] entries with those eventIds and an errorMsg are the pod's failures, each
+//	// with its messageId, the zone in its parameters (the instance group URL's /zones/<ZONE>/ part)
+//	// and its entry's timestamp. A result without an errorMsg (a scale-up that worked) is no failure
+//	// and clears nothing. Of those failures:
+//	//   - with ev.Zones, only the ones in one of those zones count, and the one nearest in time to ev.At
+//	//     wins;
+//	//   - without any (a NotTriggerScaleUp event names no zone), the latest one at or before ev.At
+//	//     plus EventSlack wins: the failure the autoscaler is backing off from;
+//	//   - a failure more than EventSlack after ev.At never counts, nor, with zones, one more than
+//	//     EventSlack before it.
+//	// With none left it is Cause{} and no error. Kind is CauseOther for a messageId podserve doesn't
+//	// name.
+//	func (c *Client) ScaleUpCause(ctx context.Context, project string, ev ScaleUpEvent, from, to time.Time) (Cause, error)
 //
 // Errors name the call ("metadata token", "secret manager", "cloud logging") and the HTTP status,
 // and never include the token.
@@ -65,7 +73,17 @@ const (
 	CauseOther          CauseKind = "other"            // another scale.up.error.* messageId
 )
 
-// Cause is the autoscaler's verdict on the latest scale-up a pod triggered.
+// ScaleUpEvent is the Kubernetes event a cause is asked for: kube.Diagnosis' Pod, Zones and EventAt.
+type ScaleUpEvent struct {
+	Pod   string
+	Zones []string  // the zones a FailedScaleUp names, nil for a NotTriggerScaleUp
+	At    time.Time // the event's lastTimestamp
+}
+
+// EventSlack is how far an event's time and its log entry's may differ.
+const EventSlack = 2 * time.Minute
+
+// Cause is why the scale-up an event is about failed, from the autoscaler's log.
 type Cause struct {
 	Kind      CauseKind
 	MessageID string    // the raw messageId
@@ -76,7 +94,7 @@ type Cause struct {
 // API is what the reconcile needs from Google (T14 tests use a fake).
 type API interface {
 	AccessSecret(ctx context.Context, secret string) (value []byte, found bool, err error)
-	ScaleUpCause(ctx context.Context, project, pod string, from, to time.Time) (Cause, error)
+	ScaleUpCause(ctx context.Context, project string, ev ScaleUpEvent, from, to time.Time) (Cause, error)
 }
 
 // Client calls the three endpoints over HTTP. Its URL fields default to the constants above.

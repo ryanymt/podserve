@@ -21,6 +21,14 @@
 #   - LOADTEST=1 (default): before `podserve delete`, run the load-test Job so the dashboard has
 #     data (AC6). Its image comes from the platform's podserve-platform ConfigMap (vllmImage), so
 #     the load test works in any project and region, not just the one the example was written for.
+#   - LOADTEST_TARGET=service|gateway (default service): where the load goes. `service` keeps the
+#     example's --base-url, the model's in-cluster Service; `gateway` sends it through
+#     podserve-gateway instead (its first address), where a big enough load makes requests queue
+#     and the model scale out (P05 T18). No address yet, and the run stops.
+#   - LOADTEST_CONCURRENCY=N: the Job's --max-concurrency. Default: the example's (64 for gateway).
+#   - LOADTEST_PROMPTS=N: the Job's --num-prompts. Default: the example's (4500 for gateway); the
+#     wait for the Job grows with it: 15 min for the benchmark client to start, then a minute per
+#     60 prompts.
 #   - PAUSE_MIN=N: before the clean-up's first command (`./podserve delete`, after the load test),
 #     wait up to N minutes for "$WORK/continue" to exist: time for a dashboard screenshot, and in
 #     v0.2 for checks that need the models and the Gateway still up (P03 T19).
@@ -35,6 +43,20 @@ LOADTEST=${LOADTEST:-1}
 PAUSE_MIN=${PAUSE_MIN:-0}
 SOURCE=${SOURCE:-}
 RESUME_FROM=${RESUME_FROM:-}
+# The load test's target and size (Extras above). A bad value stops the run here, before the first
+# quickstart line.
+LOADTEST_TARGET=${LOADTEST_TARGET:-service}
+LOADTEST_CONCURRENCY=${LOADTEST_CONCURRENCY:-}
+LOADTEST_PROMPTS=${LOADTEST_PROMPTS:-}
+case $LOADTEST_TARGET in
+  service|gateway) ;;
+  *) echo "quickstart-run: LOADTEST_TARGET is '$LOADTEST_TARGET', want service or gateway" >&2; exit 2 ;;
+esac
+for v in LOADTEST_CONCURRENCY LOADTEST_PROMPTS; do
+  val=${!v}
+  [[ $val =~ ^([1-9][0-9]*)?$ ]] ||
+    { echo "quickstart-run: $v is '$val', want a positive whole number" >&2; exit 2; }
+done
 here=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$WORK/work"
 
@@ -83,9 +105,31 @@ while IFS= read -r line <&3; do
     deleting=1
     if [ "$LOADTEST" = 1 ]; then
       note "EXTRA (not a quickstart step): load test, so the dashboard has data"
+      job=deploy/examples/loadtest-job.yaml
+      # The example's own values are the defaults, so with no options the Job is the example's; the
+      # gateway gets the spike's load instead, enough for requests to queue so the model scales out.
+      base_url=$(sed -nE 's/^ *- --base-url=(.*)/\1/p' "$job")
+      if [ "$LOADTEST_TARGET" = gateway ]; then
+        addr=$(kubectl -n podserve get gateway podserve-gateway -o jsonpath='{.status.addresses[0].value}')
+        if [ -z "$addr" ]; then
+          note "STOPPED: the Gateway podserve-gateway has no address, so the load has no target"
+          stop_pf
+          exit 1
+        fi
+        base_url="http://$addr"
+        conc=${LOADTEST_CONCURRENCY:-64}; prompts=${LOADTEST_PROMPTS:-4500}
+      else
+        conc=${LOADTEST_CONCURRENCY:-$(sed -nE 's/^ *- --max-concurrency=(.*)/\1/p' "$job")}
+        prompts=${LOADTEST_PROMPTS:-$(sed -nE 's/^ *- --num-prompts=(.*)/\1/p' "$job")}
+      fi
       img=$(kubectl -n podserve get configmap podserve-platform -o jsonpath='{.data.vllmImage}')
-      sed -E "s|^( *image: ).*|\1$img|" deploy/examples/loadtest-job.yaml | kubectl apply -f - 2>&1 | grep -v warnings.go
-      kubectl -n podserve wait --for=condition=complete job/loadtest-qwen3-8b --timeout=20m 2>&1 | grep -v warnings.go
+      sed -E -e "s|^( *image: ).*|\1$img|" -e "s|^( *- --base-url=).*|\1$base_url|" \
+        -e "s|^( *- --max-concurrency=).*|\1$conc|" -e "s|^( *- --num-prompts=).*|\1$prompts|" \
+        "$job" | kubectl apply -f - 2>&1 | grep -v warnings.go
+      # The client needs about 3 min to start, and one full L4 serves about 2 requests a second
+      # (P05 T1), so the wait is 15 min plus a minute per 60 prompts.
+      kubectl -n podserve wait --for=condition=complete job/loadtest-qwen3-8b \
+        --timeout=$(( 15 + prompts / 60 ))m 2>&1 | grep -v warnings.go
       kubectl -n podserve logs job/loadtest-qwen3-8b 2>/dev/null | sed -n '/Serving Benchmark Result/,$p'
       kubectl -n podserve delete job loadtest-qwen3-8b 2>&1 | grep -v warnings.go
       note "EXTRA done"

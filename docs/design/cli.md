@@ -258,6 +258,27 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
   - the Gateway and its catch-all route.
 
   `platform.md` names each object. `pkg/render` renders them (T12) and `kube.Install` applies them.
+- **Checks the checkout's version first** (v0.3, P05). `init` builds both images from the current
+  directory and tags them with the CLI's version, so a v0.2.1 checkout under a v0.3.0 CLI would
+  install v0.2.1's operator under a v0.3.0 tag. After the two directory checks, and before any build,
+  it compares `<VERSION>` with the checkout's release: the second word of the first line of
+  `CHANGELOG.md`, in the current directory, that starts with `## `, when that word is `vX.Y.Z`.
+
+  | `<VERSION>` | The checkout | `init` |
+  |---|---|---|
+  | `dev` | anything | says nothing and goes on |
+  | a development build: anything but a plain `vX.Y.Z` (a pseudo-version such as `v0.0.0-20261119024823-322d7cb47438` or `v0.3.1-0.20270105…`, a pre-release, or any version with `+dirty`) | has a release | prints the warning and goes on |
+  | `vX.Y.Z` | the same release | says nothing and goes on |
+  | `vX.Y.Z` | another release | prints the error on stderr and exits 2 |
+  | `vX.Y.Z`, or a development build | no `CHANGELOG.md`, or no release at its top | prints the note and goes on |
+
+  ```
+  warning: this CLI is a development build (<VERSION>); the images are built from this checkout (<RELEASE>)
+  podserve: this CLI is <VERSION>, but this checkout is <RELEASE> (CHANGELOG.md); run init from a checkout of <VERSION>, or pass both --fetch-image and --operator-image
+  note: no release in CHANGELOG.md here, so init can't check that this checkout is <VERSION>
+  ```
+  The warning and the note are the first lines `init` prints on stdout. With both `--fetch-image` and
+  `--operator-image` given, nothing is built, so `init` needs no checkout and checks nothing.
 - **Doesn't wait for the Gateway.** In T9 a new Gateway took about 10 minutes to answer, which is
   less than the first model's fetch. The forwarder refuses connections until it has an address
   (D12).
@@ -309,6 +330,9 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 | `--served-model-name N` | the repo id | `spec.servedModelName` |
 | `--spot BOOL` | `true` | `spec.accelerator.spot` |
 | `--replicas N` | `1` | `spec.replicas` |
+| `--min-replicas N` | `1` | `spec.autoscaling.minReplicas` (v0.3) |
+| `--max-replicas N` | none | `spec.autoscaling.maxReplicas` (v0.3) |
+| `--idle-after D` | `15m` with `--min-replicas 0` | `spec.autoscaling.idleAfter` (v0.3) |
 | `--timeout D` | `30m` | |
 | `--dry-run` | | |
 
@@ -323,7 +347,16 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
   ending in `-`). `Qwen/Qwen3-8B` becomes `qwen3-8b`, `org/3B-model` becomes `m-3b-model`, and a
   model part of only invalid characters becomes `m`.
 - **`-f FILE`** loads a ModelService (YAML). Combining `-f` with `SOURCE` or with spec flags is a
-  usage error.
+  usage error: `podserve: -f FILE cannot be combined with SOURCE or spec flags`.
+- **The autoscaling flags** (v0.3, P05 D4). Any of the three sets `spec.autoscaling`, with only the
+  fields whose flags were given; `Default` and `Validate` do the rest. So `--min-replicas 0` without
+  `--max-replicas` fails with
+  `podserve: invalid spec: spec.autoscaling.maxReplicas: required, between 1 and 8`.
+  - **`--idle-after`** goes into the spec as typed. `Validate` checks it, so a value that isn't a
+    duration is an invalid spec, not a flag error.
+  - **With `--replicas`** they are a usage error, exit 2, before anything else runs:
+    `podserve: --replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas or --idle-after`.
+  - **`spec.replicas`** stays unset by `deploy` then, so the CRD's default of 1 shows. It is ignored.
 
 **Order.** Parse, default and validate the spec, then read the platform ConfigMap, then plan, then
 (unless `--dry-run`) check the quota, then touch the cluster.
@@ -344,7 +377,8 @@ Planned: <N>x <TYPE>, tensor-parallel <N>, context <LEN> (<ORG/MODEL> @ <SHA12>)
 - the project and region from the platform ConfigMap (`project`, `region`), never from gcloud's
   config, so it runs one `gcloud compute regions describe` and no `gcloud config`;
 - the capacity from `spec.accelerator.spot`;
-- `need` = the profile's GPU count × `spec.replicas`.
+- `need` = the profile's GPU count × `spec.replicas`, or × `spec.autoscaling.maxReplicas` for a model
+  that scales (`v1alpha1.Ceiling`): the most GPUs it can use.
 
 What it prints, by case:
 - **Enough room:** nothing.
@@ -375,7 +409,8 @@ when it needn't. `--dry-run` skips the preflight.
 
 **`--dry-run`** prints the rendered objects as YAML documents separated by `---`: the ModelService
 (with the annotations `deploy` would set), the fetch Job, the Deployment, the Service, the
-PodMonitoring, then the InferencePool, the endpoint picker's Deployment and Service, the pool's
+PodMonitoring, for a model that scales out the AutoscalingMetric and the HorizontalPodAutoscaler
+(v0.3), then the InferencePool, the endpoint picker's Deployment and Service, the pool's
 HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute. The operator renders the same objects with
 the same functions (`platform.md`). Owner references carry uid
 `00000000-0000-0000-0000-000000000000`. It writes nothing to the cluster, but it reads the platform
@@ -394,7 +429,8 @@ status or scales a Deployment itself.
 3. Set the annotations with one JSON merge patch on `metadata.annotations` (`modelservice.md`):
    - `podserve.dev/start-timeout` is `--timeout` as a Go duration (`30m0s`);
    - `podserve.dev/restarted-at` is the current time in RFC 3339, set only when the existing model's
-     `status.phase` was `Failed`. A stopped model restarts even with an unchanged spec (D14).
+     `status.phase` was `Failed`, or (v0.3, P05 D17) when it was `Idle`, or `Ready` with the reason
+     `GoingIdle`. A stopped or sleeping model restarts even with an unchanged spec (D14).
 4. Read back `metadata.generation` (`<G>`) and the `restarted-at` value (`<R>`, `""` for none).
    **Its attempt** is a `status.attempt` with `generation` `<G>` and `restartedAt` `<R>`.
 5. Print `[m:ss] record    applied podserve/<NAME>`.
@@ -452,6 +488,8 @@ reason line:
 - **When:** each time the reason or its message changes, and for the first reason after each stage
   line.
 - **Cutting:** the message is cut to 200 characters, as in v0.1.
+- **Not once it is Ready** (v0.3): a reason the status still carries is a pod's above the floor, and
+  `deploy` isn't waiting for that one. `status` shows it.
 
 The reasons are v0.1's, which the operator now computes with the same rules (D15, "Which reason
 counts" below), plus:
@@ -492,7 +530,7 @@ podserve: stopped <NAME> (replicas 0) so its GPU is released; fix it and run pod
   released, the operator retries every 30 s, and `podserve delete <NAME>` still finishes the job.
 - **A timeout's stop line** ends `see: podserve status <NAME>`, as in v0.1.
 
-**Which reason counts** (D15, D-026), as the operator classifies.
+**Which reason counts** (D-080, after D-051 and D-026), as the operator classifies.
 - **Order:** when several reasons apply, the first in this order wins: `FailedScaleUp` or
   `NotTriggerScaleUp`, then `TerminationByKubelet`, then `ErrImagePull`, then `TriggeredScaleUp`.
 - **Scale-up events** count only while a pod of the newest template is unscheduled, and only that
@@ -507,9 +545,30 @@ podserve: stopped <NAME> (replicas 0) so its GPU is released; fix it and run pod
 - **The image-pull message** is the message of the pod's latest `Failed` event that starts with
   `Failed to pull image`, or the container's waiting message if there is no such event. It is used
   for the `ErrImagePull` waiting reason too. The 2 minutes count from the first `Failed` event.
-- **Readiness counts only the newest pod template's pods** (D-036): the Deployment's
-  `observedGeneration` has caught up with its `generation`, and `updatedReplicas` and `readyReplicas`
-  both equal `spec.replicas`.
+- **Readiness counts only the newest pod template's pods** (P05 D16, which supersedes D-036): at least
+  the model's floor of them are Ready. The floor is `max(1, minReplicas)` with `spec.autoscaling`, or
+  `spec.replicas` without. The newest template's pods are those of the ReplicaSet with the highest
+  revision. Two lags of the Deployment's controller matter:
+  - **A scale alone never makes a Ready model not Ready.** It changes the Deployment's `generation`, so
+    `observedGeneration` is behind for a moment. That counts only when the newest ReplicaSet's pod
+    template differs from the Deployment's, apart from the `pod-template-hash` label, which is how the
+    controller itself finds the new ReplicaSet. Then, or with no ReplicaSet, no pod is the new
+    template's yet: not Ready, stage `node`.
+  - **A new template isn't Ready on an old pod.** With strategy `Recreate` the controller writes the new
+    `observedGeneration` before it creates the new ReplicaSet. So Ready also needs the Deployment's
+    `status.updatedReplicas` to be at least the floor.
+
+  Ready needs a `spec.replicas` of at least the floor too: a model being scaled to 0 isn't Ready on the
+  pod that is about to go.
+- **Pods above the floor** (v0.3) never change the phase or the stage, and never fail the model,
+  whatever state they are in.
+  - **The floor's pods** are the first of the newest template's live pods, as many as the floor, in
+    this order: Ready ones, then those that aren't failing, the furthest along first, then the failing
+    ones.
+  - **Not Ready:** the stage and the reason are the floor's pods' alone. With fewer live pods than the
+    floor, the stage is `node`.
+  - **Ready:** the first reason of a pod above the floor shows in `reason` and `reasonMessage`, with
+    the model still Ready.
 - **`TerminationByKubelet`:** a pod of the newest template ended before Ready, for example when its
   spot node was reclaimed (its `DisruptionTarget` condition), and its ReplicaSet starts another. A
   reclaimed pod that Kubernetes removes before it is seen to end leaves no reason; the stage line
@@ -517,6 +576,20 @@ podserve: stopped <NAME> (replicas 0) so its GPU is released; fix it and run pod
 
 **Deploying again** applies the full spec. A changed spec, or a stopped model, starts a new attempt.
 An unchanged spec of a running model follows its current attempt.
+
+**Deploying a model that sleeps** (v0.3, P05 D17). `deploy` means "make it serve", so it also starts an
+`Idle` model, or one that is going idle, and follows it to `Ready`:
+- **It is a restart,** a new attempt, which is more than a wake does: the operator plans the model
+  again against the Hub, and runs the fetch Job's check of the cached weights.
+- **The model sleeps again** after `spec.autoscaling.idleAfter` without a request.
+- **Any change of the spec starts an `Idle` model too,** whoever makes it. Editing `idleAfter` or
+  `maxReplicas` with `kubectl` wakes the model, and a GPU starts.
+- **A model that is already waking** is followed as it is. If that wake runs out of time, the operator
+  puts the model back to `Idle`, and `deploy` prints this and exits 5:
+  ```
+  podserve: <NAME> went back to sleep: it was not ready in time (<REASON>: <REASON_MESSAGE>); run podserve deploy again to start it
+  ```
+  Without a reason, the part in parentheses and the space before it are left out.
 
 **Failures before the operator:**
 
@@ -529,18 +602,23 @@ An unchanged spec of a running model follows its current attempt.
 ## `podserve list [-o text|json]`
 
 ```
-NAME       MODEL                REVISION      GPU           PHASE      ENDPOINT
-qwen3-14b  hf://Qwen/Qwen3-14B  40c069824f4f  2x nvidia-l4  Deploying  -
-qwen3-8b   hf://Qwen/Qwen3-8B   b968826d9c46  1x nvidia-l4  Ready      http://10.10.0.5/v1
+NAME       MODEL                REVISION      GPU           REPLICAS  PHASE      ENDPOINT
+qwen3-14b  hf://Qwen/Qwen3-14B  40c069824f4f  2x nvidia-l4  0/1       Deploying  -
+qwen3-32b  hf://Qwen/Qwen3-32B  9216db5781bf  4x nvidia-l4  0/0       Idle       http://10.10.0.5/v1
+qwen3-8b   hf://Qwen/Qwen3-8B   b968826d9c46  1x nvidia-l4  1/3       Ready      http://10.10.0.5/v1
 ```
 - **Layout:** written with `tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)`, so each column is as wide as
   its longest cell plus two spaces, and the last column isn't padded. Rows are sorted by name. A
   missing status value prints `-`. `GPU` is `<COUNT>x <TYPE>` from the status profile, `REVISION`
   the first 12 characters of `status.resolvedRevision`, and `MODEL` the spec's source.
+- **`REPLICAS`** (v0.3) is `<READY>/<ASKED FOR>`, from `status.readyReplicas` and `status.replicas`.
+  It is `-` while the status has no `stage`, or while `stage` is `fetch`: there is no Deployment yet.
 - **Empty:** `No models deployed.`
-- **JSON:** an array of `{"name", "source", "revision", "gpuType", "gpuCount", "phase", "endpoint"}`.
+- **JSON:** an array of `{"name", "source", "revision", "gpuType", "gpuCount", "replicas",
+  "readyReplicas", "phase", "endpoint"}`. The two counts are numbers.
 - **`ENDPOINT`** is `status.endpoint`: from v0.2 the gateway's URL, `http://<GATEWAY_ADDRESS>/v1`,
-  the same for every model. It is `-` until the model has been `Ready`.
+  the same for every model. It is `-` until the model has been `Ready`, and for a stopped model
+  (v0.3). An `Idle` model keeps it: a request there wakes the model.
 
 ## `podserve status NAME [-o text|json]`
 
@@ -554,12 +632,14 @@ Stage:     node
 Reason:    TriggeredScaleUp: Autopilot is adding a node
 Endpoint:  -
 ```
-Once it is `Ready`, the last four lines are:
+From v0.3 two more lines follow `Endpoint`, here for a model that was woken:
 ```
 Phase:     Ready
 Stage:     ready
 Reason:    -
 Endpoint:  http://10.10.0.5/v1
+Replicas:  1 ready of 1 (autoscaling 0-3, idle after 15m)
+Start:     wake, 7:12 (node 1:46, image 0:03, loading 4:20, route 1:03)
 ```
 - **Layout:** label and value, the labels padded to 11 columns. A missing value prints `-`.
   - `Model` is the spec's source, `@`, and the first 12 characters of `status.resolvedRevision`.
@@ -571,14 +651,31 @@ Endpoint:  http://10.10.0.5/v1
   - **Otherwise:** `Stage` is `status.stage`, or `-` when empty. `Reason` is
     `<REASON>: <REASON_MESSAGE>` from `status.reason` and `status.reasonMessage`, or `-` when there's
     no reason.
-  - **For a ready model,** `Stage` is `ready` and `Reason` is `-`.
+  - **For a ready model,** `Stage` is `ready` and `Reason` is `-`, unless the status has a reason:
+    `GoingIdle` while it goes to sleep, or why a pod above the floor is waiting (v0.3).
+- **`Replicas`** (v0.3): `<READY> ready of <ASKED FOR>`, from `status.readyReplicas` and
+  `status.replicas`. `-` under `list`'s rule. For a model with `spec.autoscaling`, ` (autoscaling
+  <MIN>-<MAX>)` follows, or ` (autoscaling 0-<MAX>, idle after <IDLE_AFTER>)` with a minimum of 0.
+  These come from the spec, `<IDLE_AFTER>` as the spec has it, or `15m` when it has none.
+- **`Start`** (v0.3, P05 AC5): the latest start, from `status.lastStart`. `-` when there is none, as
+  for a model v0.2.1's operator started. Times are `m:ss`, as `deploy` prints them.
+  - **Finished:** `<KIND>, <TIME> (<STAGE> <TIME>, …)`, where the first time runs from `startedAt` to
+    `readyAt`, and each stage's is its `seconds`. The stages are in the status's order, with a stage
+    the start fell back to listed again.
+  - **Running, or never finished** (`readyAt` isn't set):
+    `<KIND>, not ready yet (<STAGE> <TIME>, <STAGE>)`. The last stage has no time, unless the status
+    has its `seconds`.
+  - With no stages, the parentheses and the space before them are left out.
 - **`-o json`** prints one object: `{"name", "source", "revision", "gpuType", "gpuCount", "spot",
-  "phase", "stage", "reason", "message", "endpoint"}`.
-  - `stage` is `status.stage`: one of `fetch`, `node`, `image`, `loading`, `route`, `ready`,
+  "phase", "stage", "reason", "message", "endpoint", "replicas", "readyReplicas", "lastStart"}`. The
+  last three are v0.3's.
+  - `stage` is `status.stage`: one of `fetch`, `node`, `image`, `loading`, `route`, `ready`, `idle`,
     `stopped`, or `""`.
   - `reason` is `status.reason`, `""` for none.
   - `message` is `status.reasonMessage`, or for a `Failed` model `status.message`.
   - `gpuCount` is a number, and `spot` is a boolean.
+  - `replicas` and `readyReplicas` are numbers. `lastStart` is `status.lastStart` as stored
+    (`modelservice.md`), or `null`.
 
 | Case | stderr | Exit |
 |---|---|---|
@@ -610,6 +707,8 @@ Default port `8000`. It execs `kubectl` and exits with kubectl's exit code (D-01
 - **With NAME:** that model's Service, as in v0.1. It checks that the ModelService exists (exit 4 as
   for `delete`), prints `Forwarding localhost:<N> -> <NAME> (Ctrl-C to stop)`, then execs
   `kubectl port-forward -n podserve svc/<NAME> <N>:8000`.
+  **An `Idle` model's Service has no pods,** so `kubectl` fails, and nothing wakes the model. Use the
+  gateway, with no NAME: a request there wakes it.
 
 The code lives in `cmd/podserve/portforward.go`.
 
@@ -631,6 +730,19 @@ Why the namespace, and the wait:
 - **Why it matters:** in P03 T19, deleting only the Gateway and waiting for its forwarding rule
   wasn't enough. The cluster went with the router's and the responder's NEGs still in place, and
   `destroy` failed on the network they held.
+
+**Upgrading v0.2.1 to v0.3** (P05):
+1. Upgrade the CLI, and check out the same v0.3 release of the repository. Use only this CLI from then
+   on: a v0.2.1 `deploy` writes with the same field manager, so it removes `spec.autoscaling`.
+2. `terraform -chdir=deploy/terraform apply`. It raises the cluster's minimum version to 1.37 (P05 D2),
+   so GKE upgrades a 1.36 control plane, in about half an hour, and then the nodes, which restarts the
+   models' pods. It also adds two dashboards.
+3. From the checkout's root, run `podserve init --config FILE` with the v0.3 CLI, where `FILE` is a
+   fresh `terraform output -json`. It applies the new CRD, the operator's Role and the operator.
+
+A v0.2.1 ModelService works unchanged: without `spec.autoscaling` it keeps its `spec.replicas`. A model
+named `podserve-…` or `…-epp` fails validation from v0.3 and is stopped (`modelservice.md`); deploy it
+under another name.
 
 **Upgrading v0.2.0 to v0.2.1** (P04):
 1. Upgrade the CLI, and check out v0.2.1 of the repository.

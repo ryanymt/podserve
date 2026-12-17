@@ -16,10 +16,11 @@ import (
 	"github.com/ryanymt/podserve/pkg/platform"
 )
 
-// Names podserve owns that platform leaves to the renderer: the serving component value and GKE's
-// node-selector keys. The fetch Job's own are in fetch.go.
+// Names podserve owns that platform leaves to the renderer: the serving component value, the
+// GPU toleration's key, and GKE's node-selector keys. The fetch Job's own are in fetch.go.
 const (
 	serverComponent         = "server"
+	gpuTaintKey             = "nvidia.com/gpu"
 	nodeSelectorAccelerator = "cloud.google.com/gke-accelerator"
 	nodeSelectorGPUDriver   = "cloud.google.com/gke-gpu-driver-version"
 	nodeSelectorSpot        = "cloud.google.com/gke-spot"
@@ -79,7 +80,7 @@ func Serving(in Input, owner Owner) (*appsv1.Deployment, *corev1.Service, *unstr
 			OwnerReferences: owners,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: replicas(in.Service.Spec.Replicas),
+			Replicas: replicas(in.Service),
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{platform.ModelLabel: name},
@@ -149,21 +150,35 @@ func Serving(in Input, owner Owner) (*appsv1.Deployment, *corev1.Service, *unstr
 }
 
 // podSpec is the serving pod: the podserve-model identity, the pinned vLLM container and its shm
-// volume, on the accelerator the profile chose.
+// volume, on the accelerator the profile chose. An on-demand pod names the one GPU toleration
+// (P05 V4): Autopilot's webhook adds the rest, and nothing owns what it adds, so a pod moved from
+// spot to on-demand kept spot's until podserve named its own. A spot pod names none.
 func podSpec(in Input) corev1.PodSpec {
 	nodeSelector := map[string]string{
 		nodeSelectorAccelerator: in.Profile.GPUType,
 		nodeSelectorGPUDriver:   "latest",
 	}
-	if spot := in.Service.Spec.Accelerator.Spot; spot == nil || *spot {
+	onDemand := in.Service.Spec.Accelerator.Spot != nil && !*in.Service.Spec.Accelerator.Spot
+	if !onDemand {
 		nodeSelector[nodeSelectorSpot] = "true"
 	}
 
+	var tolerations []corev1.Toleration
+	if onDemand {
+		tolerations = []corev1.Toleration{{
+			Key:      gpuTaintKey,
+			Operator: corev1.TolerationOpExists,
+			Effect:   corev1.TaintEffectNoSchedule,
+		}}
+	}
+
+	_, grace := drainSeconds(in.Service)
 	return corev1.PodSpec{
 		ServiceAccountName:            platform.ModelSA,
 		EnableServiceLinks:            ptr(false),
-		TerminationGracePeriodSeconds: ptr(int64(25)),
+		TerminationGracePeriodSeconds: ptr(grace),
 		NodeSelector:                  nodeSelector,
+		Tolerations:                   tolerations,
 		Containers:                    []corev1.Container{vllmContainer(in)},
 		Volumes: []corev1.Volume{{
 			Name: "shm",
@@ -201,6 +216,11 @@ func vllmContainer(in Input) corev1.Container {
 		"--dtype=" + in.Profile.Dtype,
 		"--port=" + strconv.Itoa(platform.ServingPort),
 	}
+	// The last of podserve's own arguments (D3): with autoscaling, a stopping pod finishes its
+	// running requests for this long before it goes.
+	if drain, _ := drainSeconds(in.Service); drain > 0 {
+		args = append(args, fmt.Sprintf("--shutdown-timeout=%d", drain))
+	}
 	args = append(args, in.Service.Spec.Engine.ExtraArgs...)
 
 	probe := corev1.Probe{
@@ -234,10 +254,32 @@ func vllmContainer(in Input) corev1.Container {
 	}
 }
 
-// replicas copies the spec's replica count, defaulting to 1 (the CRD's default) when nil.
-func replicas(p *int32) *int32 {
-	if p == nil {
+// replicas is the Deployment's count: none while spec.autoscaling is set (D15), whatever
+// spec.replicas says — server-side apply would otherwise put the count back over the HPA's on every
+// pass, and only the Deployment's scale subresource may change it. Otherwise it copies the spec's
+// count, defaulting to 1 (the CRD's default) when nil.
+func replicas(ms *v1alpha1.ModelService) *int32 {
+	if ms.Spec.Autoscaling != nil {
+		return nil
+	}
+	if ms.Spec.Replicas == nil {
 		return ptr(int32(1))
 	}
-	return ptr(*p)
+	return ptr(*ms.Spec.Replicas)
+}
+
+// drainSeconds is the pair of numbers that let a stopping pod finish its requests (docs/design/
+// platform.md "Finishing requests"; P05 D3): how long vLLM's --shutdown-timeout and the load
+// balancer's connectionDraining wait — the same number, worked out here — and the pod's grace
+// period, which outlasts it. A model without spec.autoscaling drains nothing (an upgrade must
+// restart no v0.2 model): drain 0, and the 25 s grace v0.2 rendered. A spot pod can't have more
+// than 25 s of grace, so it drains for SpotDrainSeconds within the same 25.
+func drainSeconds(ms *v1alpha1.ModelService) (drain, grace int64) {
+	if ms.Spec.Autoscaling == nil {
+		return 0, 25
+	}
+	if spot := ms.Spec.Accelerator.Spot; spot == nil || *spot {
+		return platform.SpotDrainSeconds, 25
+	}
+	return platform.DrainSeconds, platform.DrainGraceSeconds
 }

@@ -1,0 +1,203 @@
+{
+  "displayName": "podserve - capacity",
+  "mosaicLayout": {
+    "columns": 48,
+    "tiles": [
+      {
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Serving pods: asked for and ready",
+          "xyChart": {
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "dataSets": [
+              {
+                "legendTemplate": "${labels.deployment} asked for",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (deployment) (kube_deployment_spec_replicas{namespace=\"podserve\",deployment!~\"podserve-.*|.*-epp\"})"
+                }
+              },
+              {
+                "legendTemplate": "${labels.deployment} ready",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (deployment) (kube_deployment_status_replicas_available{namespace=\"podserve\",deployment!~\"podserve-.*|.*-epp\"})"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "pods",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Serving pods the HPA wants",
+          "xyChart": {
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "dataSets": [
+              {
+                "legendTemplate": "${labels.horizontalpodautoscaler} desired",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_desired_replicas{namespace=\"podserve\"})"
+                }
+              },
+              {
+                "legendTemplate": "${labels.horizontalpodautoscaler} max",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "max by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_max_replicas{namespace=\"podserve\"})"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "pods",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "yPos": 16,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Pending pods",
+          "xyChart": {
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "dataSets": [
+              {
+                "legendTemplate": "pending",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(kube_pod_status_phase{namespace=\"podserve\",phase=\"Pending\"})"
+                }
+              },
+              {
+                "legendTemplate": "unschedulable",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum(kube_pod_status_unschedulable{namespace=\"podserve\"}) or vector(0)"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "pods",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 16,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Node startup time",
+          "xyChart": {
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "dataSets": [
+              {
+                "legendTemplate": "${labels.node_name} (${labels.accelerator_family})",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "max by (accelerator_family, node_name) (max_over_time(kubernetes_io:node_latencies_startup{monitored_resource=\"k8s_node\"}[10m]))"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "seconds",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "yPos": 32,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Spot interruptions",
+          "xyChart": {
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "dataSets": [
+              {
+                "legendTemplate": "${labels.interruption_reason}",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (interruption_reason) (sum_over_time(kubernetes_io:node_interruption_count{monitored_resource=\"k8s_node\",interruption_type=\"PreemptionEvent\"}[10m]))"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "nodes (last 10 minutes)",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      },
+      {
+        "xPos": 24,
+        "yPos": 32,
+        "width": 24,
+        "height": 16,
+        "widget": {
+          "title": "Wakes and sleeps",
+          "xyChart": {
+            "chartOptions": {
+              "mode": "COLOR"
+            },
+            "dataSets": [
+              {
+                "legendTemplate": "${labels.model} wakes",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (model) (increase(podserve_wakes_total[1h]))"
+                }
+              },
+              {
+                "legendTemplate": "${labels.model} sleeps",
+                "plotType": "LINE",
+                "targetAxis": "Y1",
+                "timeSeriesQuery": {
+                  "prometheusQuery": "sum by (model) (increase(podserve_sleeps_total[1h]))"
+                }
+              }
+            ],
+            "yAxis": {
+              "label": "in the last hour",
+              "scale": "LINEAR"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

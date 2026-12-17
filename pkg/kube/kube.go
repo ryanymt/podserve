@@ -144,15 +144,21 @@ func (c *Client) GatewayAddress(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return AddressOf(gw), nil
+}
+
+// AddressOf is a Gateway's first status address, or "" when it has none yet. It reads only, so an
+// informer's object serves as well as a get's.
+func AddressOf(gw *unstructured.Unstructured) string {
 	addrs, _, _ := unstructured.NestedSlice(gw.Object, "status", "addresses")
 	for _, a := range addrs {
 		if m, ok := a.(map[string]any); ok {
 			if v := firstString(m, "value"); v != "" {
-				return v, nil
+				return v
 			}
 		}
 	}
-	return "", nil
+	return ""
 }
 
 // Get returns one ModelService, or ErrNotFound.
@@ -164,7 +170,7 @@ func (c *Client) Get(ctx context.Context, name string) (*v1alpha1.ModelService, 
 		}
 		return nil, err
 	}
-	return asModelService(u)
+	return AsModelService(u)
 }
 
 // List returns every ModelService in the podserve namespace, sorted by name.
@@ -175,7 +181,7 @@ func (c *Client) List(ctx context.Context) ([]v1alpha1.ModelService, error) {
 	}
 	out := make([]v1alpha1.ModelService, 0, len(list.Items))
 	for i := range list.Items {
-		ms, err := asModelService(&list.Items[i])
+		ms, err := AsModelService(&list.Items[i])
 		if err != nil {
 			return nil, err
 		}
@@ -244,6 +250,24 @@ func (c *Client) Stop(ctx context.Context, name string) error {
 	return nil
 }
 
+// Scale sets a model's Deployment to n pods through its scale subresource (P05 D15), with a JSON merge
+// patch of {"spec":{"replicas":n}}: the same door the HPA uses, so neither it nor the next server-side
+// apply, which carries no replicas for such a model, undoes it. A missing Deployment is ErrNotFound, as
+// for Stop.
+//
+// Spine header (P05 T2); T6 implements it.
+func (c *Client) Scale(ctx context.Context, name string, n int32) error {
+	patch := []byte(fmt.Sprintf(`{"spec":{"replicas":%d}}`, n))
+	_, err := c.deployments().Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{}, "scale")
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("%s/%s: %w", platform.Namespace, name, ErrNotFound)
+		}
+		return err
+	}
+	return nil
+}
+
 // Typed views of the podserve namespace's resources.
 func (c *Client) modelservices() dynamic.ResourceInterface {
 	return c.Dynamic.Resource(ModelServices).Namespace(platform.Namespace)
@@ -294,8 +318,8 @@ func toUnstructured(obj runtime.Object) (*unstructured.Unstructured, error) {
 	return u, nil
 }
 
-// asModelService converts a stored object into the typed ModelService.
-func asModelService(u *unstructured.Unstructured) (*v1alpha1.ModelService, error) {
+// AsModelService converts an object of the kind ModelService, such as an informer's.
+func AsModelService(u *unstructured.Unstructured) (*v1alpha1.ModelService, error) {
 	ms := &v1alpha1.ModelService{}
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, ms); err != nil {
 		return nil, err

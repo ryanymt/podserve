@@ -214,6 +214,28 @@ in the `model_name` filter at the top. It shows:
 - requests running and waiting, and KV cache use
 - prefix-cache hit rate and preemptions
 
+### Optional: scale with the load, and to zero
+
+By default a model runs a fixed number of pods (one), each on its own GPU, until you delete it. To let it grow with the load and cost
+no GPU when nobody uses it:
+
+```bash
+./podserve deploy hf://Qwen/Qwen3-8B --min-replicas 0 --max-replicas 3 --idle-after 15m
+```
+
+- **Under load,** more pods start when requests queue, up to `--max-replicas`. Each needs a GPU from your quota. They go again
+  after 5 quiet minutes. A new pod takes as long as a first start without the download: 5 min 37 s in our run.
+- **With no request for `--idle-after`,** the model goes to sleep: no pods, and Autopilot removes the GPU node. `./podserve
+  status qwen3-8b` says `Idle`. The smallest value is 5 minutes.
+- **The next request wakes it.** It takes minutes, not seconds (about 7 in our runs, on demand, and longer when no GPU is free), and until then clients
+  get a `503`. Retry on it, unless its code is `model_stopped`. `status` shows how long each stage took.
+- **With `--min-replicas 1`** the model scales out, and always keeps one pod.
+
+Running this on a model that has a fixed number of pods restarts its pods.
+
+**The other two dashboards:** *podserve - capacity* shows pods asked for against ready, node startup time, and wakes and sleeps.
+*podserve - cold start* shows the seconds of each stage of a model's latest start.
+
 ### Optional: a bigger model on two GPUs
 
 ```bash

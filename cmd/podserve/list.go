@@ -19,15 +19,20 @@ import (
 
 // ---- list -----------------------------------------------------------------------------------------
 
-// listRow is one model as `podserve list -o json` reports it.
+// listRow is one model as `podserve list -o json` reports it. The two counts are v0.3's; stage is
+// kept off the document, for the REPLICAS column's rule.
 type listRow struct {
-	Name     string `json:"name"`
-	Source   string `json:"source"`
-	Revision string `json:"revision"`
-	GPUType  string `json:"gpuType"`
-	GPUCount int32  `json:"gpuCount"`
-	Phase    string `json:"phase"`
-	Endpoint string `json:"endpoint"`
+	Name          string `json:"name"`
+	Source        string `json:"source"`
+	Revision      string `json:"revision"`
+	GPUType       string `json:"gpuType"`
+	GPUCount      int32  `json:"gpuCount"`
+	Replicas      int32  `json:"replicas"`
+	ReadyReplicas int32  `json:"readyReplicas"`
+	Phase         string `json:"phase"`
+	Endpoint      string `json:"endpoint"`
+
+	stage v1alpha1.Stage // status.stage
 }
 
 func listCmd(d deps) *cobra.Command {
@@ -68,14 +73,17 @@ func listCmd(d deps) *cobra.Command {
 }
 
 // rowOf reads one record for display. REVISION is the resolved revision's first 12 characters, GPU
-// the status profile's count and type (docs/design/cli.md).
+// the status profile's count and type, REPLICAS the status's counts (docs/design/cli.md).
 func rowOf(ms *v1alpha1.ModelService) listRow {
 	row := listRow{
-		Name:     ms.Name,
-		Source:   ms.Spec.Model.Source,
-		Revision: shortSHA(ms.Status.ResolvedRevision),
-		Phase:    string(ms.Status.Phase),
-		Endpoint: ms.Status.Endpoint,
+		Name:          ms.Name,
+		Source:        ms.Spec.Model.Source,
+		Revision:      shortSHA(ms.Status.ResolvedRevision),
+		Replicas:      ms.Status.Replicas,
+		ReadyReplicas: ms.Status.ReadyReplicas,
+		Phase:         string(ms.Status.Phase),
+		Endpoint:      ms.Status.Endpoint,
+		stage:         ms.Status.Stage,
 	}
 	if p := ms.Status.Profile; p != nil {
 		row.GPUType = p.GPUType
@@ -93,15 +101,26 @@ func printListText(out io.Writer, rows []listRow) {
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	defer tw.Flush()
-	fmt.Fprintln(tw, "NAME\tMODEL\tREVISION\tGPU\tPHASE\tENDPOINT")
+	fmt.Fprintln(tw, "NAME\tMODEL\tREVISION\tGPU\tREPLICAS\tPHASE\tENDPOINT")
 	for _, r := range rows {
 		gpu := "-"
 		if r.GPUType != "" {
 			gpu = fmt.Sprintf("%dx %s", r.GPUCount, r.GPUType)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			orDash(r.Name), orDash(r.Source), orDash(r.Revision), gpu, orDash(r.Phase), orDash(r.Endpoint))
+		replicas := "-"
+		if countsShown(r.stage) {
+			replicas = fmt.Sprintf("%d/%d", r.ReadyReplicas, r.Replicas)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			orDash(r.Name), orDash(r.Source), orDash(r.Revision), gpu, replicas, orDash(r.Phase), orDash(r.Endpoint))
 	}
+}
+
+// countsShown says whether a model's replica counts print, in `list`'s REPLICAS column and
+// `status`'s Replicas line alike: they are "-" while the status has no stage, or while it is fetch
+// — there is no Deployment yet (v0.3; docs/design/cli.md, list "REPLICAS").
+func countsShown(stage v1alpha1.Stage) bool {
+	return stage != "" && stage != v1alpha1.StageFetch
 }
 
 // orDash is s, or "-" when s is empty.

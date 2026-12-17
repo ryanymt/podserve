@@ -78,12 +78,43 @@ type ModelServiceSpec struct {
 	// +optional
 	Engine EngineSpec `json:"engine,omitempty"`
 
-	// Replicas is the fixed number of serving pods. v0.1 has no autoscaling.
+	// Replicas is the fixed number of serving pods. It is ignored while Autoscaling is set (v0.3).
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=8
 	// +kubebuilder:default=1
 	// +optional
 	Replicas *int32 `json:"replicas,omitempty"`
+
+	// Autoscaling makes the number of serving pods follow the traffic (v0.3). Without it the model
+	// keeps Replicas pods.
+	// +optional
+	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
+}
+
+// AutoscalingSpec bounds the serving pods of a model that scales with its traffic (P05 D4).
+type AutoscalingSpec struct {
+	// MinReplicas is the fewest serving pods the model keeps. 0 lets it sleep: with no requests for
+	// IdleAfter it goes to zero pods, and the next request wakes it. A pointer, so that a requested 0
+	// survives omitempty and an omitted field never means 0.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=8
+	// +kubebuilder:default=1
+	// +optional
+	MinReplicas *int32 `json:"minReplicas,omitempty"`
+
+	// MaxReplicas is the most serving pods the model gets under load; at least MinReplicas.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=8
+	MaxReplicas int32 `json:"maxReplicas"`
+
+	// IdleAfter is how long a model with MinReplicas 0 goes without a request before it sleeps: a Go
+	// duration from 5m to 24h, 15m when omitted. It has no default here, because it is refused when
+	// MinReplicas is 1 or more. A string, so that a duration that doesn't parse is a problem Validate
+	// reports, not an object nothing can read.
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$`
+	// +optional
+	IdleAfter string `json:"idleAfter,omitempty"`
 }
 
 // ModelSource names a model revision.
@@ -148,7 +179,7 @@ type EngineSpec struct {
 }
 
 // Phase is where a ModelService is in its lifecycle.
-// +kubebuilder:validation:Enum=Pending;Caching;Deploying;Ready;Failed
+// +kubebuilder:validation:Enum=Pending;Caching;Deploying;Ready;Idle;Failed
 type Phase string
 
 const (
@@ -156,6 +187,7 @@ const (
 	PhaseCaching   Phase = "Caching"
 	PhaseDeploying Phase = "Deploying"
 	PhaseReady     Phase = "Ready"
+	PhaseIdle      Phase = "Idle" // asleep at zero pods; the next request wakes it (v0.3)
 	PhaseFailed    Phase = "Failed"
 )
 
@@ -191,7 +223,7 @@ type ModelServiceStatus struct {
 	// +optional
 	Attempt *Attempt `json:"attempt,omitempty"`
 
-	// Stage is where the current attempt is: fetch, node, image, loading, route, ready or stopped.
+	// Stage is where the model is: fetch, node, image, loading, route, ready, idle or stopped.
 	// +optional
 	Stage Stage `json:"stage,omitempty"`
 
@@ -211,7 +243,75 @@ type ModelServiceStatus struct {
 	// Failure is why the attempt failed, written before the model is stopped (D13).
 	// +optional
 	Failure *Failure `json:"failure,omitempty"`
+
+	// Replicas and ReadyReplicas are copied from the model's Deployment on each pass (v0.3): the pods
+	// asked for (its spec.replicas), and the pods that are Ready.
+	// +optional
+	Replicas int32 `json:"replicas,omitempty"`
+	// +optional
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+
+	// LastStart is the model's latest start and how long each of its stages took (v0.3, P05 D9). A
+	// model that v0.2's operator started has none.
+	// +optional
+	LastStart *LastStart `json:"lastStart,omitempty"`
 }
+
+// LastStart is one start of the model: a deploy, a restart, a wake-up, or a recovery after its pods
+// went. Only the latest is kept here; the operator's metrics keep the history.
+type LastStart struct {
+	// Kind is deploy, restart, wake or recover.
+	Kind StartKind `json:"kind"`
+
+	// StartedAt is when the start began: the attempt's start for a deploy or a restart (so the fetch
+	// is one of its stages), the wake's pass for a wake, and the pass that found too few pods Ready
+	// for a recover.
+	StartedAt metav1.Time `json:"startedAt"`
+
+	// ReadyAt is when the start ended with the model Ready.
+	// +optional
+	ReadyAt *metav1.Time `json:"readyAt,omitempty"`
+
+	// Stages are the stages the start has been through, in order, the last one being where it is until
+	// ReadyAt is set. A start that falls back to an earlier stage (a reclaimed node) lists it again;
+	// after MaxStartStages entries the oldest goes. The operator notes a stage when a pass finds the
+	// model there, so the times are good to one pass, about 5 s.
+	// +kubebuilder:validation:MaxItems=20
+	// +optional
+	Stages []StartStage `json:"stages,omitempty"`
+}
+
+// MaxStartStages bounds LastStart.Stages (its MaxItems).
+const MaxStartStages = 20
+
+// StartStage is one visit of a start to a stage.
+type StartStage struct {
+	// Stage is fetch, node, image, loading or route.
+	Stage Stage `json:"stage"`
+
+	// StartedAt is when the operator first saw the start at this stage.
+	StartedAt metav1.Time `json:"startedAt"`
+
+	// Seconds is how long the start stayed, in whole seconds, set when it left the stage.
+	// +optional
+	Seconds *int64 `json:"seconds,omitempty"`
+}
+
+// ReasonGoingIdle is status.reason while a Ready model goes to sleep (P05 D6): its route is gone, and
+// the operator waits for the last requests before it scales the model to zero. The CLI reads it, so it
+// is here and not with the operator's other reasons.
+const ReasonGoingIdle = "GoingIdle"
+
+// StartKind is what began a start (P05 D9).
+// +kubebuilder:validation:Enum=deploy;restart;wake;recover
+type StartKind string
+
+const (
+	StartDeploy  StartKind = "deploy"  // a new generation of the spec
+	StartRestart StartKind = "restart" // a new restarted-at annotation on the same generation
+	StartWake    StartKind = "wake"    // a request for an Idle model
+	StartRecover StartKind = "recover" // a Ready model with fewer Ready pods than its floor
+)
 
 // Attempt identifies one deploy attempt: the generation and the restarted-at annotation it serves.
 type Attempt struct {
@@ -279,7 +379,7 @@ type Failure struct {
 }
 
 // Stage is where an attempt is (docs/design/modelservice.md).
-// +kubebuilder:validation:Enum=fetch;node;image;loading;route;ready;stopped
+// +kubebuilder:validation:Enum=fetch;node;image;loading;route;ready;idle;stopped
 type Stage string
 
 const (
@@ -289,6 +389,7 @@ const (
 	StageLoading Stage = "loading"
 	StageRoute   Stage = "route" // the pods are ready; waiting for a request through the Gateway to reach the model (D11)
 	StageReady   Stage = "ready"
+	StageIdle    Stage = "idle"    // asleep: the route is gone and the Deployment is at zero (v0.3)
 	StageStopped Stage = "stopped" // Failed, and the Deployment has zero replicas
 )
 

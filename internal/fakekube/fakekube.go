@@ -18,6 +18,13 @@
 //     replicas, updatedReplicas and readyReplicas;
 //   - a JSON merge patch on a Deployment changes only the fields it names (D-027's stop); one that
 //     sets spec.replicas to 0 removes the pods;
+//   - spec.replicas as the API server treats it (P05 T2): 1 on a Deployment created without it, and
+//     kept as it is when a later apply leaves it out. That is the one ownership rule of server-side
+//     apply the fake has; it doesn't track field managers, so it also keeps a count that podserve
+//     itself applied before, which the real API server would put back to 1;
+//   - the Deployment's scale subresource (P05 T2): a get returns an autoscaling/v1 Scale; an update, or
+//     a merge patch of spec.replicas, changes only that count, and at 0 removes the pods. Like a fresh
+//     rollout, a new count above 0 has no new pods until SetServingPods or SetServingPodStages;
 //   - events, and AddList to seed recorded `kubectl get -o json` lists (testdata/kube/failures/);
 //
 // plus helpers to drive the rest by hand (CompleteJob, FailJob, SetServingPods, ...).
@@ -68,6 +75,9 @@ var Resources = map[schema.GroupVersionResource]string{
 	{Group: "networking.gke.io", Version: "v1", Resource: "gcproutingextensions"}:     "GCPRoutingExtensionList",
 	{Group: "networking.gke.io", Version: "v1", Resource: "healthcheckpolicies"}:      "HealthCheckPolicyList",
 	{Group: "networking.gke.io", Version: "v1", Resource: "gcpbackendpolicies"}:       "GCPBackendPolicyList",
+	// v0.3 (P05 T2): what scales a model out.
+	{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}:       "HorizontalPodAutoscalerList",
+	{Group: "autoscaling.gke.io", Version: "v1beta1", Resource: "autoscalingmetrics"}: "AutoscalingMetricList",
 }
 
 var (
@@ -92,6 +102,7 @@ func New() *Cluster {
 	c.PrependReactor("patch", "*", c.onPatch)
 	c.PrependReactor("update", "*", c.onUpdate)
 	c.PrependReactor("delete", "*", c.onDelete)
+	c.PrependReactor("get", "deployments/scale", c.onGetScale)
 	return c
 }
 
@@ -162,6 +173,7 @@ func (c *Cluster) onCreate(a k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewAlreadyExists(act.GetResource().GroupResource(), u.GetName())
 	}
 	c.stamp(u)
+	defaultReplicas(act.GetResource(), u)
 	if err := c.Tracker().Create(act.GetResource(), u, ns); err != nil {
 		return true, nil, err
 	}
@@ -172,8 +184,13 @@ func (c *Cluster) onCreate(a k8stesting.Action) (bool, runtime.Object, error) {
 
 func (c *Cluster) onPatch(a k8stesting.Action) (bool, runtime.Object, error) {
 	act := a.(k8stesting.PatchAction)
-	if act.GetPatchType() == types.MergePatchType && act.GetResource() == gvrDeployments && act.GetSubresource() == "" {
-		return c.mergePatchDeployment(act)
+	if act.GetPatchType() == types.MergePatchType && act.GetResource() == gvrDeployments {
+		switch act.GetSubresource() {
+		case "":
+			return c.mergePatchDeployment(act)
+		case "scale":
+			return c.patchScale(act)
+		}
 	}
 	if act.GetPatchType() != types.ApplyPatchType {
 		return false, nil, nil // let the default tracker handle other merge/JSON patches
@@ -199,6 +216,7 @@ func (c *Cluster) onPatch(a k8stesting.Action) (bool, runtime.Object, error) {
 		applied.SetNamespace(ns)
 		delete(applied.Object, "status") // apply on the main resource cannot set status
 		c.stamp(applied)
+		defaultReplicas(gvr, applied)
 		if err := c.Tracker().Create(gvr, applied, ns); err != nil {
 			return true, nil, err
 		}
@@ -208,6 +226,9 @@ func (c *Cluster) onPatch(a k8stesting.Action) (bool, runtime.Object, error) {
 	}
 	if err != nil {
 		return true, nil, err
+	}
+	if gvr == gvrDeployments && act.GetSubresource() == "" {
+		keepReplicas(existing, applied)
 	}
 	next := c.merge(existing, applied, act.GetSubresource() == "status")
 	if err := c.Tracker().Update(gvr, next, ns); err != nil {
@@ -260,6 +281,13 @@ func (c *Cluster) onUpdate(a k8stesting.Action) (bool, runtime.Object, error) {
 	incoming, err := toUnstructured(act.GetObject())
 	if err != nil {
 		return true, nil, err
+	}
+	if gvr == gvrDeployments && act.GetSubresource() == "scale" {
+		n, found, err := unstructured.NestedInt64(incoming.Object, "spec", "replicas")
+		if err != nil || !found {
+			return true, nil, fmt.Errorf("fakekube: scale update: no spec.replicas")
+		}
+		return c.scale(ns, incoming.GetName(), n)
 	}
 	existing, err := c.get(gvr, ns, incoming.GetName())
 	if err != nil {
@@ -448,13 +476,35 @@ func (c *Cluster) SetServingPods(ns, deployment string, stage Stage) error {
 	if !found {
 		replicas = 1
 	}
+	stages := make([]Stage, replicas)
+	for i := range stages {
+		stages[i] = stage
+	}
+	return c.SetServingPodStages(ns, deployment, stages...)
+}
+
+// SetServingPodStages is SetServingPods with a stage per pod (P05 T2): pod <ReplicaSet>-<i> is at
+// stages[i]. Fewer stages than spec.replicas leaves the rest without a pod, as just after a
+// scale-out; a pod past the last stage is removed, as after a scale-in. The Deployment's status counts
+// the pods there are, and the Ready ones.
+func (c *Cluster) SetServingPodStages(ns, deployment string, stages ...Stage) error {
+	dep, err := c.get(gvrDeployments, ns, deployment)
+	if err != nil {
+		return err
+	}
+	replicas, ready := int64(len(stages)), int64(0)
 	rs, err := c.ensureReplicaSet(dep, replicas)
 	if err != nil {
 		return err
 	}
 	labels, _, _ := unstructured.NestedStringMap(rs.Object, "metadata", "labels")
-	for i := int64(0); i < replicas; i++ {
+	keep := map[string]bool{}
+	for i, stage := range stages {
 		name := fmt.Sprintf("%s-%d", rs.GetName(), i)
+		keep[name] = true
+		if stage == StageReady {
+			ready++
+		}
 		pod := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "v1", "kind": "Pod",
 			"metadata": map[string]any{"name": name, "namespace": ns},
@@ -480,9 +530,10 @@ func (c *Cluster) SetServingPods(ns, deployment string, stage Stage) error {
 			}
 		}
 	}
-	ready := int64(0)
-	if stage == StageReady {
-		ready = replicas
+	for _, p := range c.podsOf(ns, rs.GetName()) {
+		if !keep[p.GetName()] {
+			_ = c.Tracker().Delete(gvrPods, ns, p.GetName())
+		}
 	}
 	rs.Object["status"] = map[string]any{"replicas": replicas, "readyReplicas": ready, "observedGeneration": rs.GetGeneration()}
 	if err := c.Tracker().Update(gvrReplicaSets, rs, ns); err != nil {
@@ -560,6 +611,102 @@ func (c *Cluster) mergePatchDeployment(act k8stesting.PatchAction) (bool, runtim
 	}
 	out, _ := c.get(gvrDeployments, ns, name)
 	return true, out, nil
+}
+
+// defaultReplicas is the API server's default for a Deployment created without spec.replicas: 1.
+func defaultReplicas(gvr schema.GroupVersionResource, u *unstructured.Unstructured) {
+	if gvr != gvrDeployments {
+		return
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "replicas"); !found {
+		_ = unstructured.SetNestedField(u.Object, int64(1), "spec", "replicas")
+	}
+}
+
+// keepReplicas gives an applied Deployment that leaves spec.replicas out the count it already has: the
+// field belongs to whoever set it through the scale subresource (an HPA, or podserve).
+func keepReplicas(existing, applied *unstructured.Unstructured) {
+	if _, found, _ := unstructured.NestedFieldNoCopy(applied.Object, "spec", "replicas"); found {
+		return
+	}
+	if n, found, _ := unstructured.NestedInt64(existing.Object, "spec", "replicas"); found {
+		_ = unstructured.SetNestedField(applied.Object, n, "spec", "replicas")
+	}
+}
+
+// onGetScale answers a get of a Deployment's scale subresource.
+func (c *Cluster) onGetScale(a k8stesting.Action) (bool, runtime.Object, error) {
+	act := a.(k8stesting.GetAction)
+	dep, err := c.get(gvrDeployments, act.GetNamespace(), act.GetName())
+	if err != nil {
+		return true, nil, err
+	}
+	return true, scaleOf(dep), nil
+}
+
+// patchScale applies a JSON merge patch to a Deployment's scale subresource; it may name only
+// spec.replicas.
+func (c *Cluster) patchScale(act k8stesting.PatchAction) (bool, runtime.Object, error) {
+	var patch struct {
+		Spec struct {
+			Replicas *int64 `json:"replicas"`
+		} `json:"spec"`
+	}
+	dec := json.NewDecoder(strings.NewReader(string(act.GetPatch())))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&patch); err != nil || patch.Spec.Replicas == nil {
+		return true, nil, fmt.Errorf("fakekube: scale patch %s: want only spec.replicas", act.GetPatch())
+	}
+	return c.scale(act.GetNamespace(), act.GetName(), *patch.Spec.Replicas)
+}
+
+// scale sets a Deployment's spec.replicas and nothing else: the generation goes up when it changes, 0
+// removes the pods, and the answer is the Scale.
+func (c *Cluster) scale(ns, name string, replicas int64) (bool, runtime.Object, error) {
+	if err := c.SetReplicas(ns, name, replicas); err != nil {
+		return true, nil, err
+	}
+	dep, err := c.get(gvrDeployments, ns, name)
+	if err != nil {
+		return true, nil, err
+	}
+	return true, scaleOf(dep), nil
+}
+
+// SetReplicas sets a Deployment's spec.replicas as its scale subresource does, without recording an
+// action: what an HPA, or a user, does to it.
+func (c *Cluster) SetReplicas(ns, name string, replicas int64) error {
+	dep, err := c.get(gvrDeployments, ns, name)
+	if err != nil {
+		return err
+	}
+	if n, found, _ := unstructured.NestedInt64(dep.Object, "spec", "replicas"); !found || n != replicas {
+		_ = unstructured.SetNestedField(dep.Object, replicas, "spec", "replicas")
+		dep.SetGeneration(dep.GetGeneration() + 1)
+		if err := c.Tracker().Update(gvrDeployments, dep, ns); err != nil {
+			return err
+		}
+	}
+	if replicas == 0 {
+		return c.scaleToZero(ns, name)
+	}
+	if c.AutoReady {
+		return c.SetServingPods(ns, name, StageReady)
+	}
+	return nil
+}
+
+// scaleOf is a Deployment as its scale subresource shows it.
+func scaleOf(dep *unstructured.Unstructured) *unstructured.Unstructured {
+	want, _, _ := unstructured.NestedInt64(dep.Object, "spec", "replicas")
+	have, _, _ := unstructured.NestedInt64(dep.Object, "status", "replicas")
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "autoscaling/v1", "kind": "Scale",
+		"metadata": map[string]any{"name": dep.GetName(), "namespace": dep.GetNamespace(),
+			"uid": string(dep.GetUID()), "resourceVersion": dep.GetResourceVersion()},
+		"spec":   map[string]any{"replicas": want},
+		"status": map[string]any{"replicas": have},
+	}}
 }
 
 // mergeJSON applies an RFC 7386 merge patch to target in place.

@@ -34,13 +34,29 @@ func setupLogging(w io.Writer) *slog.Logger {
 	return logger
 }
 
-// newKube builds the operator's only Kubernetes clients, the dynamic client and the pod-log reader,
-// from a copy of base with kube.LogWarnings(log) installed as its WarningHandler first: both clients
-// copy the config, so a handler set after they are built is never used. run passes
-// rest.InClusterConfig()'s result, and builds no client of its own.
-func newKube(base *rest.Config, log *slog.Logger) (*kube.Client, error) {
+// How many requests a second each of the operator's Kubernetes clients sends, and how many at once after a
+// quiet spell (docs/design/operator.md, "Runtime"; P05). client-go's defaults, 5 and 10, are reached by about
+// nine Ready models or two starting ones, and every pass then waits its turn. The API server has its own
+// fairness limits.
+const (
+	apiQPS   = 20
+	apiBurst = 40
+)
+
+// clientConfig is the config both of the operator's clients are built from: a copy of base with
+// kube.LogWarnings(log) as its WarningHandler, and apiQPS and apiBurst as its limits.
+func clientConfig(base *rest.Config, log *slog.Logger) *rest.Config {
 	cfg := rest.CopyConfig(base)
 	cfg.WarningHandler = kube.LogWarnings(log)
+	cfg.QPS, cfg.Burst = apiQPS, apiBurst
+	return cfg
+}
+
+// newKube builds the operator's only Kubernetes clients, the dynamic client and the pod-log reader,
+// from clientConfig: both copy the config, so a field set after they are built is never used. run
+// passes rest.InClusterConfig()'s result, and builds no client of its own.
+func newKube(base *rest.Config, log *slog.Logger) (*kube.Client, error) {
+	cfg := clientConfig(base, log)
 	dyn, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("building the dynamic client: %w", err)

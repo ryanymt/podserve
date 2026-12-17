@@ -40,6 +40,10 @@ var (
 	GCPRoutingExtensions = schema.GroupVersionResource{Group: "networking.gke.io", Version: "v1", Resource: "gcproutingextensions"}
 	HealthCheckPolicies  = schema.GroupVersionResource{Group: "networking.gke.io", Version: "v1", Resource: "healthcheckpolicies"}
 	GCPBackendPolicies   = schema.GroupVersionResource{Group: "networking.gke.io", Version: "v1", Resource: "gcpbackendpolicies"}
+
+	// v0.3: a model's scale-out (P05 D3, D15).
+	HPAs               = schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}
+	AutoscalingMetrics = schema.GroupVersionResource{Group: "autoscaling.gke.io", Version: "v1beta1", Resource: "autoscalingmetrics"}
 )
 
 // ResourceFor maps the kind of an object podserve applies to its resource: the serving objects, the
@@ -72,6 +76,10 @@ func ResourceFor(kind string) (schema.GroupVersionResource, bool) {
 		return HealthCheckPolicies, true
 	case "GCPBackendPolicy":
 		return GCPBackendPolicies, true
+	case "HorizontalPodAutoscaler":
+		return HPAs, true
+	case "AutoscalingMetric":
+		return AutoscalingMetrics, true
 	}
 	return schema.GroupVersionResource{}, false
 }
@@ -181,19 +189,33 @@ type Serving struct {
 	ReplicaSets []unstructured.Unstructured // owned by the Deployment
 	Pods        []unstructured.Unstructured // labelled podserve.dev/model=<NAME>
 	Events      []unstructured.Unstructured // the namespace's events; Diagnose keeps those about Pods
+	// Floor is how many Ready pods of the newest template make the model Ready (P05 D16;
+	// v1alpha1.Floor). Pods above it never change the diagnosis, and a scale alone never makes a Ready
+	// model not Ready, even while the Deployment's observedGeneration is behind (docs/design/cli.md,
+	// "Which reason counts"). 0 keeps D-036's rule: every replica the Deployment asks for, once it has
+	// observed this generation.
+	Floor int32
 }
 
 // Diagnosis is where a model's serving pods are and why (D-025). Diagnose (classify.go) computes it,
 // purely, from a Serving and the time; deploy, status and the v0.2 operator all use it.
 type Diagnosis struct {
 	Stage   Stage  // node, image or loading; ready when Ready
-	Ready   bool   // every replica of the newest pod template is Ready (D-036)
+	Ready   bool   // the newest pod template has its floor of Ready pods (P05 D16), or every replica (D-036)
 	Failed  bool   // Reason is a failure
 	Reason  Reason // "" when there is nothing to report
 	Message string // Kubernetes' message for Reason, whitespace collapsed to one line
 	Pod     string // the pod Reason is about, "" for none
 	// Last is the crash-looping container's last termination (CrashLoopBackOff only).
 	Last *Termination
+	// EventAt and Zones come from the event Reason is about when a scale-up failed or was refused: its
+	// lastTimestamp, and for a FailedScaleUp the zones its message names, in its order ("Node scale up
+	// in zones us-central1-b, us-central1-a associated with this pod failed: ...", seen live in P05
+	// T1). A NotTriggerScaleUp names no zone, so Zones is nil. Both are zero for every other reason,
+	// TriggeredScaleUp included. The operator matches the autoscaler's log with them (V5,
+	// docs/design/operator.md).
+	EventAt time.Time
+	Zones   []string
 }
 
 // Termination is how a container's previous run ended.

@@ -1,0 +1,75 @@
+apiVersion: autoscaling.gke.io/v1beta1
+kind: AutoscalingMetric
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+    podserve.dev/model: qwen3-8b
+  name: qwen3-8b
+  namespace: podserve
+  ownerReferences:
+  - apiVersion: podserve.dev/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ModelService
+    name: qwen3-8b
+    uid: 11111111-2222-3333-4444-555555555555
+spec:
+  metrics:
+  - pod:
+      containers:
+      - endpoint:
+          path: /metrics
+          port: 8000
+        metrics:
+        - gauge:
+            name: requests-waiting
+            prometheusMetricName: vllm:num_requests_waiting
+        - gauge:
+            name: kv-cache-usage
+            prometheusMetricName: vllm:kv_cache_usage_perc
+      selector:
+        matchLabels:
+          podserve.dev/model: qwen3-8b
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+    podserve.dev/model: qwen3-8b
+  name: qwen3-8b
+  namespace: podserve
+  ownerReferences:
+  - apiVersion: podserve.dev/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ModelService
+    name: qwen3-8b
+    uid: 11111111-2222-3333-4444-555555555555
+spec:
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+    scaleUp:
+      stabilizationWindowSeconds: 0
+  maxReplicas: 3
+  metrics:
+  - pods:
+      metric:
+        name: autoscaling.gke.io|qwen3-8b|requests-waiting
+      target:
+        averageValue: "2"
+        type: AverageValue
+    type: Pods
+  - pods:
+      metric:
+        name: autoscaling.gke.io|qwen3-8b|kv-cache-usage
+      target:
+        averageValue: 900m
+        type: AverageValue
+    type: Pods
+  minReplicas: 1
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: qwen3-8b

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -66,6 +67,8 @@ func Validate(ms *ModelService) []FieldError {
 		errs = append(errs, FieldError{Path: "metadata.name", Message: "required"})
 	} else if len(ms.Name) > 40 || !nameRe.MatchString(ms.Name) {
 		errs = append(errs, FieldError{Path: "metadata.name", Message: "must be a lowercase DNS label of at most 40 characters (a-z, 0-9, '-', starting with a letter)"})
+	} else if msg := reservedNameMessage(ms.Name); msg != "" {
+		errs = append(errs, FieldError{Path: "metadata.name", Message: msg})
 	}
 	if ms.Namespace != "" && ms.Namespace != "podserve" {
 		errs = append(errs, FieldError{Path: "metadata.namespace", Message: `must be "podserve" (podserve uses one namespace)`})
@@ -122,6 +125,52 @@ func Validate(ms *ModelService) []FieldError {
 
 	if r := ms.Spec.Replicas; r != nil && (*r < 1 || *r > 8) {
 		errs = append(errs, FieldError{Path: "spec.replicas", Message: "must be between 1 and 8"})
+	}
+	if a := ms.Spec.Autoscaling; a != nil {
+		errs = append(errs, autoscalingErrors(a)...)
+	}
+	return errs
+}
+
+// reservedNameMessage is the FieldError message for a name podserve uses for its own objects
+// (docs/design/modelservice.md, "Validation beyond the schema", rule 1): podserve's own objects
+// start with "podserve-", and NAME-epp is the endpoint picker of the model NAME. "" for a name
+// podserve doesn't use.
+func reservedNameMessage(name string) string {
+	if strings.HasPrefix(name, "podserve-") {
+		return `must not start with "podserve-" (podserve's own objects use those names)`
+	}
+	if strings.HasSuffix(name, "-epp") {
+		return `must not end with "-epp" (a model's endpoint picker uses that name)`
+	}
+	return ""
+}
+
+// autoscalingErrors checks a spec's autoscaling block: minReplicas, then maxReplicas, then
+// idleAfter, at most one problem each. An omitted minReplicas (a spec that wasn't defaulted) is 1.
+func autoscalingErrors(a *AutoscalingSpec) []FieldError {
+	var errs []FieldError
+	min := int32(1)
+	if a.MinReplicas != nil {
+		min = *a.MinReplicas
+	}
+	if min < 0 || min > 8 {
+		errs = append(errs, FieldError{Path: "spec.autoscaling.minReplicas", Message: "must be between 0 and 8"})
+	}
+	switch {
+	case a.MaxReplicas == 0:
+		errs = append(errs, FieldError{Path: "spec.autoscaling.maxReplicas", Message: "required, between 1 and 8"})
+	case a.MaxReplicas < 0 || a.MaxReplicas > 8:
+		errs = append(errs, FieldError{Path: "spec.autoscaling.maxReplicas", Message: "must be between 1 and 8"})
+	case min >= 0 && min <= 8 && a.MaxReplicas < min:
+		errs = append(errs, FieldError{Path: "spec.autoscaling.maxReplicas", Message: fmt.Sprintf("must be at least spec.autoscaling.minReplicas (%d)", min)})
+	}
+	if a.IdleAfter != "" {
+		if min != 0 {
+			errs = append(errs, FieldError{Path: "spec.autoscaling.idleAfter", Message: "needs spec.autoscaling.minReplicas 0 (only a model that can sleep has an idle period)"})
+		} else if d, err := time.ParseDuration(a.IdleAfter); err != nil || d < MinIdleAfter || d > MaxIdleAfter {
+			errs = append(errs, FieldError{Path: "spec.autoscaling.idleAfter", Message: "must be a duration from 5m to 24h, such as 15m"})
+		}
 	}
 	return errs
 }

@@ -39,8 +39,26 @@ resource "google_container_cluster" "podserve" {
     }
   }
 
+  # The HPA reads a model's queue from its pods through GKE's own metrics adapter, which is GA from
+  # GKE 1.37 (P05 D2). This is a minimum: the REGULAR channel still upgrades the cluster. On a
+  # cluster that runs 1.36, the next apply upgrades the control plane.
+  min_master_version = "1.37"
+
   release_channel {
     channel = "REGULAR"
+  }
+
+  # GKE's managed kube-state-metrics package feeds the capacity dashboard (P05 D11): POD, DEPLOYMENT
+  # and HPA are the parts it reads. A list here replaces GKE's own default, so the rest of Autopilot's
+  # default is spelled out too.
+  monitoring_config {
+    enable_components = [
+      "SYSTEM_COMPONENTS", "POD", "DEPLOYMENT", "HPA",
+      "STATEFULSET", "DAEMONSET", "STORAGE", "JOBSET", "CADVISOR", "KUBELET", "DCGM",
+    ]
+    managed_prometheus {
+      enabled = true
+    }
   }
 
   depends_on = [google_project_service.services]

@@ -8,6 +8,7 @@ package kube_test
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/ryanymt/podserve/pkg/kube"
 )
@@ -16,7 +17,8 @@ func TestDiagnoseRecordedQuotaFailure(t *testing.T) {
 	s, now := recordedServing(t, "quota")
 	want := kube.Diagnosis{Stage: kube.StageNode, Reason: kube.ReasonNoScaleUp,
 		Message: "Pod didn't trigger scale-up: 4 node(s) didn't match Pod's node affinity/selector, 3 in backoff after failed scale-up",
-		Pod:     "qwen3-8b-68496b54d4-5gcgc"}
+		Pod:     "qwen3-8b-68496b54d4-5gcgc",
+		EventAt: time.Date(2026, 11, 19, 4, 29, 34, 0, time.UTC)}
 	if got := kube.Diagnose(s, now); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}

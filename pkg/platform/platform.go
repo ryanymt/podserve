@@ -85,6 +85,27 @@ const (
 	// ResponderHeader marks every answer of the operator's responder (D19), so the readiness probe
 	// can tell them from the model's (D11).
 	ResponderHeader = "X-Podserve-Responder"
+	// ProbeHeader, with any value, marks the operator's own probes through the gateway (v0.3, P05 D6).
+	// The responder neither counts such a request nor wakes a model for it. The gateway passes it on.
+	ProbeHeader = "X-Podserve-Probe"
+	// MetricsPort is where the operator serves its own metrics, at MetricsPath (v0.3, P05 D10). No
+	// Service and no route point at it; only the operator's PodMonitoring does.
+	MetricsPort = 8082
+	MetricsPath = "/metrics"
+	// The operator's metrics (docs/design/operator.md "The metrics page"). MetricStartStageSeconds is a
+	// gauge with the labels model, kind and stage; the others are counters, MetricWakes and MetricSleeps
+	// with the label model, MetricAnswers with model and code. dashboards/ query them by these names.
+	MetricStartStageSeconds = "podserve_start_stage_seconds"
+	MetricWakes             = "podserve_wakes_total"
+	MetricSleeps            = "podserve_sleeps_total"
+	MetricAnswers           = "podserve_responder_answers_total"
+	// A model with spec.autoscaling loses pods while it serves, so a pod that is told to stop first
+	// finishes the requests it is answering (v0.3, P05 D3; docs/design/platform.md "Finishing
+	// requests"): for DrainSeconds, in a termination grace period of DrainGraceSeconds. GKE allows a
+	// spot pod 25 seconds of grace at most, which leaves it SpotDrainSeconds.
+	DrainSeconds      = 120
+	DrainGraceSeconds = 130
+	SpotDrainSeconds  = 20
 	// ProxyOnlyRange is the proxy-only subnet's range; it overlaps none of the platform's.
 	ProxyOnlyRange = "10.11.0.0/23"
 )

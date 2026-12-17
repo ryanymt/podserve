@@ -204,7 +204,7 @@ func TestScaleUpCauseQuota(t *testing.T) {
 	from := time.Date(2026, 11, 19, 4, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 11, 19, 5, 0, 0, 0, time.UTC)
 
-	got, err := c.ScaleUpCause(context.Background(), project, quotaPod, from, to)
+	got, err := c.ScaleUpCause(context.Background(), project, ScaleUpEvent{Pod: quotaPod}, from, to)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestScaleUpCauseOutOfResourcesLatestWins(t *testing.T) {
 
 	// T7's stockout, while it lasted: three out-of-resources results, in zones c, a and b; the
 	// latest is b's.
-	got, err := c.ScaleUpCause(context.Background(), project, stockPod, from, to)
+	got, err := c.ScaleUpCause(context.Background(), project, ScaleUpEvent{Pod: stockPod}, from, to)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,14 +254,15 @@ func TestScaleUpCauseOutOfResourcesLatestWins(t *testing.T) {
 		t.Errorf("T7's stockout:\n got %+v\nwant %+v", got, want)
 	}
 
-	// Over the whole window the pod's last three scale-ups (13:49-13:52) worked: no cause.
-	got, err = c.ScaleUpCause(context.Background(), project, stockPod, from, time.Date(2026, 11, 29, 13, 53, 0, 0, time.UTC))
-	if err != nil || got != (Cause{}) {
-		t.Errorf("after the node came: want Cause{}, got %+v, %v", got, err)
+	// The pod's last three scale-ups (13:49-13:52) worked, and clear nothing: the event the cause is
+	// for still says why the pod waited (V5).
+	got, err = c.ScaleUpCause(context.Background(), project, ScaleUpEvent{Pod: stockPod}, from, time.Date(2026, 11, 29, 13, 53, 0, 0, time.UTC))
+	if err != nil || got != want {
+		t.Errorf("after the node came: want %+v, got %+v, %v", want, got, err)
 	}
 
 	// A pod with no scale-up decision has no cause.
-	got, err = c.ScaleUpCause(context.Background(), project, "no-such-pod", from, to)
+	got, err = c.ScaleUpCause(context.Background(), project, ScaleUpEvent{Pod: "no-such-pod"}, from, to)
 	if err != nil || got != (Cause{}) {
 		t.Errorf("unknown pod: want Cause{}, got %+v, %v", got, err)
 	}
@@ -271,7 +272,7 @@ func TestScaleUpCauseALaterSuccessClearsIt(t *testing.T) {
 	// The quota file's pod qwen3-8b-68496b54d4-tmwsd had two scale-ups, both without an error.
 	s := &server{t: t, logEntries: recorded(t, "../../testdata/gcp/logging-autoscaler-quota-exceeded.json")}
 	c, _ := newClient(t, s)
-	got, err := c.ScaleUpCause(context.Background(), project, "qwen3-8b-68496b54d4-tmwsd",
+	got, err := c.ScaleUpCause(context.Background(), project, ScaleUpEvent{Pod: "qwen3-8b-68496b54d4-tmwsd"},
 		time.Date(2026, 11, 19, 4, 0, 0, 0, time.UTC), time.Date(2026, 11, 19, 5, 0, 0, 0, time.UTC))
 	if err != nil || got != (Cause{}) {
 		t.Errorf("scale-ups that worked: want Cause{}, got %+v, %v", got, err)
@@ -281,7 +282,7 @@ func TestScaleUpCauseALaterSuccessClearsIt(t *testing.T) {
 func TestErrorsNeverCarryTheToken(t *testing.T) {
 	s := &server{t: t} // no recording: every logging request fails with 400
 	c, _ := newClient(t, s)
-	_, err := c.ScaleUpCause(context.Background(), project, quotaPod, time.Now(), time.Now())
+	_, err := c.ScaleUpCause(context.Background(), project, ScaleUpEvent{Pod: quotaPod}, time.Now(), time.Now())
 	if err == nil {
 		t.Fatal("a 400 from Logging: want an error")
 	}

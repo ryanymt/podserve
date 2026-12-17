@@ -6,6 +6,9 @@
 #   kubectl -n podserve logs -f job/loadtest-qwen3-8b
 #   kubectl -n podserve delete job loadtest-qwen3-8b
 #
+# To send the load through the gateway instead, set --base-url to http://<podserve-gateway's address>
+# and a --max-concurrency high enough to queue (64 with 4500 prompts; LOADTEST_TARGET=gateway does this).
+#
 # For another model, change the Service host in --base-url, --model (the served model name) and
 # --tokenizer (the Hugging Face repo id). The tokenizer is downloaded from Hugging Face, which works
 # because the cluster's nodes reach the internet through Cloud NAT.

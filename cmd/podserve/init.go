@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -70,6 +71,15 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag, operatorIm
 	if operatorImageFlag == "" {
 		if _, err := os.Stat(filepath.Join("images", "operator", "Dockerfile")); err != nil {
 			return failf(exitUsage, "images/operator not found; run init from the podserve repository root or pass --operator-image")
+		}
+	}
+
+	// The CLI's version is checked against the checkout's release before either build (docs/design/
+	// cli.md, "Checks the checkout's version first"). With both images given nothing is built, so
+	// any checkout will do.
+	if fetchImageFlag == "" || operatorImageFlag == "" {
+		if err := checkVersion(d); err != nil {
+			return err
 		}
 	}
 
@@ -149,6 +159,58 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag, operatorIm
 	}
 	fmt.Fprintln(d.Stdout, "podserve is ready. Next: podserve deploy hf://Qwen/Qwen3-8B")
 	return nil
+}
+
+// plainRelease is a version that is only vX.Y.Z: a pseudo-version, a pre-release or one with
+// "+dirty" is a development build (docs/design/cli.md, "Checks the checkout's version first").
+var plainRelease = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// checkVersion compares the CLI's version with the release at the top of this checkout's
+// CHANGELOG.md: init builds both images from the current directory and tags them with the CLI's
+// version, so a v0.2.1 checkout under a v0.3.0 CLI would install v0.2.1's operator under a v0.3.0
+// tag. `dev` says nothing. A development build warns when the checkout has a release, and a plain
+// release refuses another one; with no release at the top of CHANGELOG.md (or no CHANGELOG.md at
+// all), either says it can't check.
+func checkVersion(d deps) error {
+	if d.Version == "dev" {
+		return nil
+	}
+	release, ok := checkoutRelease()
+	if !ok {
+		fmt.Fprintf(d.Stdout, "note: no release in CHANGELOG.md here, so init can't check that this checkout is %s\n", d.Version)
+		return nil
+	}
+	if !plainRelease.MatchString(d.Version) {
+		fmt.Fprintf(d.Stdout, "warning: this CLI is a development build (%s); the images are built from this checkout (%s)\n", d.Version, release)
+		return nil
+	}
+	if release != d.Version {
+		return failf(exitUsage, "this CLI is %s, but this checkout is %s (CHANGELOG.md); run init from a checkout of %s, or pass both --fetch-image and --operator-image", d.Version, release, d.Version)
+	}
+	return nil
+}
+
+// checkoutRelease is the release at the top of the checkout's CHANGELOG.md, read from the current
+// directory like images/fetch/Dockerfile: the second word of the first line that starts with "## ",
+// when that word is a plain release. The first heading decides: if it says anything else
+// ("## Unreleased"), the checkout has no release, and nothing further down is looked at. A
+// CHANGELOG.md that can't be read means no release either.
+func checkoutRelease() (string, bool) {
+	b, err := os.ReadFile("CHANGELOG.md")
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(line, "## ") {
+			continue
+		}
+		words := strings.Fields(line)
+		if len(words) > 1 && plainRelease.MatchString(words[1]) {
+			return words[1], true
+		}
+		return "", false
+	}
+	return "", false
 }
 
 // terraformOutput is one entry of `terraform output -json`.

@@ -35,8 +35,9 @@ type httpProber struct {
 	client *http.Client
 }
 
-// Probe sends one request through the Gateway. Reached is true only for HTTP 200 without the
-// responder's header; otherwise Message is RouteNotReady's message, by case.
+// Probe sends one request through the Gateway, marked with platform.ProbeHeader so the responder
+// doesn't take it for a client's. Reached is true only for HTTP 200 without the responder's header,
+// Responder for any answer with it; otherwise Message is RouteNotReady's message, by case.
 func (p httpProber) Probe(ctx context.Context, address, servedName string) ProbeResult {
 	body, err := json.Marshal(probeBody{Model: servedName, Prompt: "ping", MaxTokens: 1})
 	if err != nil {
@@ -50,6 +51,9 @@ func (p httpProber) Probe(ctx context.Context, address, servedName string) Probe
 		return ProbeResult{Message: fmt.Sprintf(MsgTransport, err)}
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// The operator's mark (v0.3): the responder answers it all the same, but neither wakes a model
+	// for it nor counts it.
+	req.Header.Set(platform.ProbeHeader, "true")
 
 	resp, err := p.client.Do(req)
 	if err != nil {
@@ -58,7 +62,7 @@ func (p httpProber) Probe(ctx context.Context, address, servedName string) Probe
 	defer drain(resp)
 
 	if resp.Header.Get(platform.ResponderHeader) == "true" {
-		return ProbeResult{Status: resp.StatusCode, Message: fmt.Sprintf(MsgResponderHit, resp.StatusCode)}
+		return ProbeResult{Status: resp.StatusCode, Responder: true, Message: fmt.Sprintf(MsgResponderHit, resp.StatusCode)}
 	}
 	if resp.StatusCode == http.StatusOK {
 		return ProbeResult{Reached: true, Status: resp.StatusCode}

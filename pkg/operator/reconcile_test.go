@@ -67,7 +67,7 @@ func (f *fakeGCP) AccessSecret(context.Context, string) ([]byte, bool, error) {
 	return f.secret, f.secret != nil, nil
 }
 
-func (f *fakeGCP) ScaleUpCause(context.Context, string, string, time.Time, time.Time) (gcp.Cause, error) {
+func (f *fakeGCP) ScaleUpCause(context.Context, string, gcp.ScaleUpEvent, time.Time, time.Time) (gcp.Cause, error) {
 	f.causeCalls++
 	return f.cause, nil
 }
@@ -330,8 +330,12 @@ func TestReconcileWalksAModelToReady(t *testing.T) {
 		t.Errorf("probe: got %v, want the Gateway's address and the served name", h.prober.calls)
 	}
 
-	// The probe reaches the model: Ready, with the gateway's endpoint.
+	// The probe reaches the model, four times over 15 s (P05 D12): Ready, with the gateway's endpoint.
 	h.prober.result = operator.ProbeResult{Reached: true, Status: 200}
+	for i := 0; i < 3; i++ {
+		h.reconcile("qwen3-8b")
+		h.clock.now = h.clock.now.Add(5 * time.Second)
+	}
 	if res := h.reconcile("qwen3-8b"); res.RequeueAfter != operator.RequeueReady {
 		t.Errorf("ready: want RequeueAfter 30s, got %+v", res)
 	}

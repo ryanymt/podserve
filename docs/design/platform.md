@@ -18,6 +18,8 @@ It fixes the names, layouts and interfaces that tie together Terraform
 | Gateway (v0.2) | `podserve/podserve-gateway`, class `gke-l7-rilb`, HTTP on 80 |
 | Server-side apply field manager | `podserve` |
 | Serving port | `8000` (vLLM's OpenAI server) |
+| Operator metrics port (v0.3) | `8082`, at `/metrics` |
+| Probe header (v0.3) | `X-Podserve-Probe`: the operator's own requests through the gateway (`operator.md`) |
 | GCS completion marker | `_PODSERVE_COMPLETE` |
 
 All of podserve's objects live in the `podserve` namespace. `deploy` refuses any other. Terraform's
@@ -123,6 +125,16 @@ creates that takes labels, through the google provider's `default_labels`:
 - **GKE cost allocation** is on (`cost_management_config`), so billing can break the cluster's cost
   down by namespace and by Kubernetes label (`podserve.dev/model`).
 
+## The cluster (v0.3, P05 D2, D11)
+
+- **Version:** GKE 1.37 or later, from the REGULAR channel (`min_master_version = "1.37"`). The
+  adapter that reads a metric straight from the pods, and its `AutoscalingMetric` kind, need
+  1.37.0-gke.3100000. The kind's CRD appears about two minutes after the cluster does (P05 T1).
+- **Monitoring** (`monitoring_config`): the system components and GKE's managed kube-state-metrics,
+  from which the capacity dashboard reads pods, Deployments and HPAs, with managed Prometheus on.
+  Naming any component replaces GKE's defaults, so Terraform lists every one it wants.
+- **Autopilot switches on the HPA performance profile** by itself. podserve sets nothing for it.
+
 ## The gateway (v0.2, D11, D19)
 
 Checked live in P03 T9 (`testdata/gateway/` holds the manifests that ran). `pkg/render`'s
@@ -154,6 +166,10 @@ operator the per-model ones.
 **The router** runs **two replicas** (owner, T9 checkpoint):
 - **Rollout:** `RollingUpdate` with `maxUnavailable: 0` and `maxSurge: 1`, and `minReadySeconds:
   180`. It fails closed, and T9's single pod, once replaced, failed every request for minutes.
+- **On two nodes** (v0.3, P05 T23): a `topologySpreadConstraints` entry on `kubernetes.io/hostname`, with `maxSkew: 1`,
+  `minDomains: 2`, `DoNotSchedule`, and `matchLabelKeys: [pod-template-hash]`. In T19 both pods were on one VM when Google
+  moved it to another host, and every request failed for two seconds. `minDomains` counts a missing second
+  node as an empty one; without it, a new cluster's only node gets both pods.
 - **The container `router`:** `RouterImage`, args `--config-file /config/config.yaml --v=2
   --tracing=false`, env `NAMESPACE` from the pod's namespace, ports 9004 and 9005, requests 250m
   CPU and 512Mi.
@@ -199,10 +215,10 @@ again (`operator.md`, step 3; P04 D1):
 | Object | Name | Contents |
 |---|---|---|
 | InferencePool | `NAME` | `targetPorts: [{number: 8000}]`, `appProtocol: http`, selector `podserve.dev/model: NAME`, `endpointPickerRef: {name: NAME-epp, port: {number: 9002}, failureMode: FailOpen}` |
-| Deployment (picker) | `NAME-epp` | one replica, `Recreate`; pods labelled `podserve.dev/endpoint-picker-for: NAME`, never the model label (D11); service account `podserve-epp`; the container `epp` below |
+| Deployment (picker) | `NAME-epp` | one replica, `Recreate`; pods labelled `podserve.dev/endpoint-picker-for: NAME`, never the model label (D11), and annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` (v0.3, below); service account `podserve-epp`; the container `epp` below |
 | Service (picker) | `NAME-epp` | selector `podserve.dev/endpoint-picker-for: NAME`; ports `grpc-ext-proc` 9002 and `http-metrics` 9090, no `appProtocol` (as T9 ran it) |
 | HealthCheckPolicy | `NAME` | target the InferencePool; HTTP `GET /health` on 8000, `timeoutSec: 2`, `checkIntervalSec: 2` |
-| GCPBackendPolicy | `NAME` | target the InferencePool; `timeoutSec: 300` (T9: without it streams stop at 31 s), logging on |
+| GCPBackendPolicy | `NAME` | target the InferencePool; `timeoutSec: 300` (T9: without it streams stop at 31 s), logging on; with `spec.autoscaling`, `connectionDraining` ("Finishing requests") |
 | HTTPRoute | `NAME` | parent `podserve-gateway`; one rule matching header `X-Gateway-Model-Name` exactly equal to the served model name, `PathPrefix /`, to the InferencePool `NAME` |
 
 - **The picker's container `epp`:** `EPPImage`.
@@ -214,9 +230,77 @@ again (`operator.md`, step 3; P04 D1):
 - **Its probes:** gRPC on 9003, liveness service `liveness`, readiness service `readiness`.
 - **Its resources:** requests 500m CPU and 1Gi; T9 measured about 130m and under 100Mi.
 - **Its volume:** the ConfigMap `podserve-epp` at `/config`.
+- **The autoscaler leaves it where it is** (v0.3, P05 T23): `safe-to-evict: "false"`, which Autopilot honours for at least 7 days
+  and doesn't charge for. In T19 the autoscaler moved the model's only picker to another zone to save a node. Requests went
+  on without it (`FailOpen`), but GKE then set its backend up again, and the load balancer cut the 23 answers it was
+  streaming. A lost node, or a system pod that needs the room, still moves a picker.
 - **No InferenceObjective CRD** is installed; the picker runs without it (T9).
 
-**What GKE makes:** for the Gateway it creates and later removes, by itself:
+## Autoscaling (v0.3, P05 D3, D15)
+
+A model whose `spec.autoscaling.maxReplicas` is above its floor (`modelservice.md`) has two more
+objects, created by the operator and owned by the ModelService `NAME`. `pkg/render`'s `Autoscaling`
+renders them:
+
+| Object | Name | Contents |
+|---|---|---|
+| AutoscalingMetric (`autoscaling.gke.io/v1beta1`) | `NAME` | one `pod` entry: selector `podserve.dev/model: NAME`, one container entry with `endpoint: {port: 8000, path: /metrics}` and two gauges: `name: requests-waiting`, `prometheusMetricName: vllm:num_requests_waiting`, then `name: kv-cache-usage`, `prometheusMetricName: vllm:kv_cache_usage_perc` |
+| HorizontalPodAutoscaler (`autoscaling/v2`) | `NAME` | target Deployment `NAME`; `minReplicas` the floor, never 0; `maxReplicas` the ceiling; two `Pods` metrics with an `AverageValue` target: `autoscaling.gke.io\|NAME\|requests-waiting`, 2, then `autoscaling.gke.io\|NAME\|kv-cache-usage`, 0.9 (`900m`); `behavior`: scale up at once (`stabilizationWindowSeconds: 0`), scale down on the highest of the last 5 minutes (300) |
+
+- **Two metrics, because the queue alone can't say when a pod may go** (T1). The HPA takes the larger of
+  the two counts.
+  - **The queue adds a pod.** A request waits when a pod's batch is full, which another pod relieves. It
+    is 0 for every load that fits, so it says nothing about a pod that is still needed.
+  - **KV-cache usage keeps one.** At 0.9, two pods stay while their average has passed 45 % in the last
+    5 minutes, and three while it has passed 60 %: the rest couldn't take the load. It doesn't add a pod
+    by itself, because the HPA ignores differences under 10 %: it would take an average above 99 %.
+  - **Its limit:** it works where the cache is what fills a batch, as on an L4. A GPU with much more
+    memory can reach vLLM's limit on the batch (256 requests, or 1,024 from 70 GB of GPU memory) with
+    the cache half empty, and then only the window delays a scale-in.
+- **Not llm-d's queue metric** (`llm_d_epp_flow_control_queue_size`). It needs the picker's flow
+  control, off by default, and is also 0 until the pool is saturated. GKE's adapter reads only the scaled
+  model's own pods, not the picker's.
+- **The path:** GKE's own adapter scrapes each pod and hands the HPA the value. Cloud Monitoring and
+  an adapter of ours are not in it.
+- **The Deployment has no `spec.replicas`** while `spec.autoscaling` is set, even when the ceiling is
+  the floor: server-side apply would otherwise put the count back over the HPA's on every pass. The
+  count changes only through the Deployment's `scale` subresource: the HPA's own calls, and the
+  operator's for a start, a sleep, a wake and a stop (`operator.md`).
+- **With no Ready pod** the HPA does nothing (`ScalingActive: False`; don't depend on the reason): it
+  leaves a count of 0 alone, and it doesn't raise a count to its own minimum either. It resumes with the
+  first Ready pod. So a sleep and a stop keep both objects, and the operator sets the count to the floor
+  itself at every start and wake.
+- **The order:** the AutoscalingMetric is applied before the HPA. When the model no longer scales out,
+  the operator deletes both, the HPA first.
+
+**Finishing requests (v0.3, P05 D3).** By default vLLM aborts its running requests when its pod is told to
+stop. A model with `spec.autoscaling` loses pods while it serves, so its pods finish those requests first.
+Three settings do it, and a model without `spec.autoscaling` has none of them, so that an upgrade restarts
+no v0.2 model:
+
+| Setting | On-demand | Spot |
+|---|---|---|
+| vLLM's `--shutdown-timeout`, the last of podserve's own arguments | 120 | 20 |
+| the pod's `terminationGracePeriodSeconds` (25 without `spec.autoscaling`) | 130 | 25 |
+| `connectionDraining.drainingTimeoutSec` in the model's GCPBackendPolicy | 120 | 20 |
+
+- **A pod with nothing to finish stops at once,** in about 5 seconds. Otherwise it stops after its last
+  request. What isn't finished by the timeout is aborted.
+- **Spot gets 20 s** because GKE caps a spot pod's grace period at 25 s. When Google reclaims the node,
+  the pod gets 15 s at most.
+- **The load balancer needs its own setting:** by default it closes a removed pod's connections without
+  waiting.
+- **`spec.engine.extraArgs` comes later,** so a `--shutdown-timeout` there wins. The grace period doesn't
+  follow it.
+
+**A GPU pod's tolerations (v0.3, P05 V4).** A spot pod names none, and Autopilot's webhook adds what it
+needs. An on-demand pod names one, `nvidia.com/gpu` `Exists` `NoSchedule`, and the webhook adds the
+rest. Without it, a model moved from spot to on-demand kept spot's toleration: no field manager owns
+what the webhook adds, so an apply that names no tolerations leaves them all.
+
+## What GKE makes for the gateway
+
+For the Gateway GKE creates and later removes, by itself:
 - a forwarding rule and the Gateway's internal address;
 - a target proxy and a URL map;
 - backend services and health checks, including `serve404` and `serve500`;
@@ -235,12 +319,16 @@ Applied by `podserve init`, all in `podserve`:
 |---|---|---|
 | ServiceAccount | `podserve-operator` | (Workload Identity: IAM above) |
 | Role, RoleBinding | `podserve-operator` | `operator.Rules` (`operator.md`) |
-| Deployment | `podserve-operator` | one replica, `Recreate`; the container `operator`: the ConfigMap's `operatorImage`, ports 8080 (`forward`) and 8081 (`respond`), liveness and readiness `GET /` on 8081, requests 250m CPU and 256Mi |
+| Deployment | `podserve-operator` | one replica, `Recreate`; the container `operator`: the ConfigMap's `operatorImage`, ports 8080 (`forward`), 8081 (`respond`) and 8082 (`metrics`, v0.3), liveness and readiness `GET /` on 8081, requests 250m CPU and 256Mi |
 | Service | `podserve-gateway-proxy` | port 8080 to the pod's 8080 (D12) |
 | Service | `podserve-responder` | port 8081 to the pod's 8081 (D19) |
+| PodMonitoring (v0.3) | `podserve-operator` | the operator's pod, port `metrics`, `/metrics`, every 15 s |
 
 - **Its pod's labels:** `app.kubernetes.io/component: operator` and the managed-by label, and its
   selector uses both.
+- **The metrics port has no Service** and no route leads to it, so no client of the gateway can read it.
+  The responder's port can't carry the metrics for that reason: the catch-all route points at it
+  (P05 D10). The page's contents are in `operator.md`.
 - **The image** is `<IMAGES_REPO>/operator`, built from the repository root:
   ```
   gcloud builds submit . --config images/operator/cloudbuild.yaml --substitutions _IMAGE=<IMAGES_REPO>/operator:<TAG>,_VERSION=<VERSION> …
