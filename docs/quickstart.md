@@ -113,7 +113,8 @@ gcloud container clusters get-credentials podserve --region $REGION --project $P
 - `podserve init` takes a few minutes. It builds two images with Cloud Build into your registry:
   the fetch job's and the operator's.
 - Then it installs:
-  - the `ModelService` CRD, the `podserve` namespace and a ConfigMap with the platform settings;
+  - the `ModelService` and `ModelCache` CRDs, the `podserve` namespace, a ConfigMap with the
+    platform settings, and the `PodSnapshotStorageConfig` pointing at your snapshot bucket;
   - the operator, which deploys and watches your models;
   - the gateway: one internal endpoint for every model, routed by the request's `model`.
 - GKE takes about 10 minutes to give the gateway its address. `init` doesn't wait for it.

@@ -849,6 +849,26 @@ done
 The full clean-up above removes everything, the ModelCaches and the `PodSnapshot`s with the namespace, and the
 buckets with `terraform destroy`.
 
+**Upgrading v0.3 to v0.4** (P06):
+1. Upgrade the CLI, and check out the same v0.4 release of the repository. Use only this CLI from then
+   on: a v0.3 `deploy` writes with the same field manager, so it removes `spec.autoscaling.warmNode`
+   and `spec.snapshots`.
+2. `terraform -chdir=deploy/terraform apply`. It adds two buckets (the compile cache and the
+   snapshots), enables GKE's Pod snapshots on the cluster (an update in place, about 7 minutes; it
+   costs nothing by itself), and adds the loading levers' variables and outputs.
+3. From the checkout's root, run `podserve init --config FILE` with the v0.4 CLI, where `FILE` is a
+   fresh `terraform output -json`. It applies the updated `ModelService` CRD, the new `ModelCache`
+   CRD, the `PodSnapshotStorageConfig`, the operator's Role, and the new operator.
+
+**Every running model restarts once** with the new operator (P06 D-095), since the default loading
+levers change each model's pod; after that, only a change to a model's pod restarts it. **A model
+asleep at the upgrade** has no route yet (v0.3 deleted it on sleep), so its first wake creates the
+route and is as slow as in v0.3; later sleeps keep it. **`--cudagraph-capture-sizes` is owned by
+podserve** from v0.4: a running model whose `spec.engine.extraArgs` sets it fails validation and is
+stopped (`modelservice.md`); remove it from the spec before upgrading. Upgrade with `pod_snapshots`
+off, and enable it later if you want it for every single-GPU model (each then moves to GKE Sandbox
+with one cold start).
+
 **Upgrading v0.2.1 to v0.3** (P05):
 1. Upgrade the CLI, and check out the same v0.3 release of the repository. Use only this CLI from then
    on: a v0.2.1 `deploy` writes with the same field manager, so it removes `spec.autoscaling`.

@@ -426,7 +426,7 @@ serving container `vllm` and its pod:
   `testdata/render/launcher/`, so a change to the launcher changes no golden.
 - **The args** are the launcher's flags, `--`, then vLLM's command line:
   ```
-  --env-hash=<HASH> [--cache-bucket=<BUCKET> --cache-key=<KEY>] [--read-ahead=<FOLDERS>] --
+  --env-hash=<HASH> [--cache-bucket=<BUCKET> --cache-key=<KEY>] [--read-ahead=<FOLDERS>] [--snapshot] --
   vllm serve <MODEL_URI> --load-format=runai_streamer --model-loader-extra-config=<JSON>
   [--cudagraph-capture-sizes <SIZE>...] --served-model-name=<NAME> --tensor-parallel-size=<TP>
   --max-model-len=<LEN> --gpu-memory-utilization=0.<PCT> --dtype=<DTYPE> --port=8000
