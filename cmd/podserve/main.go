@@ -20,6 +20,7 @@ import (
 
 	"github.com/ryanymt/podserve/pkg/kube"
 	"github.com/ryanymt/podserve/pkg/profile"
+	"github.com/ryanymt/podserve/pkg/render"
 )
 
 // HFClient is what the CLI needs from pkg/hf (satisfied by *hf.Client).
@@ -49,6 +50,9 @@ type deps struct {
 	Sleep func(time.Duration)
 	// Version is printed by `podserve version`.
 	Version string
+	// Launcher is what deploy renders into the model's pod (v0.4, P06 T2): launcher.Files(), or the
+	// goldens' fixture in tests.
+	Launcher render.Launcher
 }
 
 // version is the module version Go recorded at build time (D-030): the tag for

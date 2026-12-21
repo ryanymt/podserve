@@ -18,10 +18,12 @@ import (
 )
 
 // fetchEvent is the fetch Job's final event, written as one JSON line to the pod's termination log
-// (platform.md): {"event":"done"|"cached"|...}, with "code" only on errors.
+// (platform.md): {"event":"done"|"cached"|...}, with "code" only on errors and "bytes" only on a
+// done event, the size of what the fetch copied.
 type fetchEvent struct {
 	Event string `json:"event"`
 	Code  string `json:"code"`
+	Bytes int64  `json:"bytes"`
 }
 
 // jobPhase says where a fetch Job is. A Job without status yet counts as running.
@@ -193,7 +195,8 @@ func deleteBackground() metav1.DeleteOptions {
 // FetchJobState reads the fetch Job named name once, without waiting or changing anything: whether
 // it exists, its phase, and for a finished Job what its pod's termination message says (the
 // operator's poll; docs/design/operator.md, step 6). A complete Job's Outcome is FetchCached or
-// FetchCopied; a failed Job's Code is its error code, or "UNKNOWN".
+// FetchCopied, and a copied one's Bytes is its done event's "bytes" (0 when the event has none); a
+// failed Job's Code is its error code, or "UNKNOWN".
 func (c *Client) FetchJobState(ctx context.Context, name string) (FetchJobState, error) {
 	got, err := c.jobs().Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -211,7 +214,9 @@ func (c *Client) FetchJobState(ctx context.Context, name string) (FetchJobState,
 			return FetchJobState{}, err
 		}
 		if ev != nil && ev.Event == "cached" {
-			st.Outcome = FetchCached
+			st.Outcome = FetchCached // a cached fetch copied nothing, so it has no bytes
+		} else if ev != nil {
+			st.Bytes = ev.Bytes
 		}
 	case jobFailed:
 		st.Phase, st.Code = JobFailed, "UNKNOWN"

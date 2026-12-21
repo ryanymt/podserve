@@ -1,8 +1,8 @@
 package main
 
 // root.go builds the command tree and maps the errors the commands return to the exit codes of
-// docs/design/cli.md. The commands live in plan.go, deploy.go, init.go and list.go; the output
-// helpers they share are in output.go.
+// docs/design/cli.md. The commands live in plan.go, deploy.go, init.go, list.go and caches.go; the
+// output helpers they share are in output.go.
 
 import (
 	"context"
@@ -65,6 +65,7 @@ func newRoot(d deps) *cobra.Command {
 		deployCmd(d),
 		listCmd(d),
 		statusCmd(d),
+		cachesCmd(d),
 		deleteCmd(d),
 		portForwardCmd(d),
 	)

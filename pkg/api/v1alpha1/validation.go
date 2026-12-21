@@ -44,6 +44,7 @@ var ownedArgs = map[string]bool{
 	"--max-model-len": true, "--gpu-memory-utilization": true, "--dtype": true,
 	"--load-format": true, "--model-loader-extra-config": true,
 	"--port": true, "--host": true, "--download-dir": true, "--config": true,
+	"--cudagraph-capture-sizes": true, // v0.4: a platform lever (P06 D11)
 }
 
 // ownedList is ownedArgs sorted. The abbreviation search wants the shortest owned argument a
@@ -129,6 +130,16 @@ func Validate(ms *ModelService) []FieldError {
 	if a := ms.Spec.Autoscaling; a != nil {
 		errs = append(errs, autoscalingErrors(a)...)
 	}
+	// spec.snapshots (v0.4, rule 7): GKE can't snapshot a model on more than one GPU, so a spec that
+	// asks for them with a larger count is refused here; the platform's default never applies to one
+	// (SnapshotsOn), so only an explicit true is a problem. A model the plan puts on more than one
+	// GPU with the field unset just doesn't get snapshots.
+	if SnapshotsRequested(ms) && ms.Spec.Accelerator.Count > 1 {
+		errs = append(errs, FieldError{
+			Path:    "spec.snapshots",
+			Message: fmt.Sprintf("needs one GPU: GKE can't snapshot a model on more than one (spec.accelerator.count is %d)", ms.Spec.Accelerator.Count),
+		})
+	}
 	return errs
 }
 
@@ -146,8 +157,8 @@ func reservedNameMessage(name string) string {
 	return ""
 }
 
-// autoscalingErrors checks a spec's autoscaling block: minReplicas, then maxReplicas, then
-// idleAfter, at most one problem each. An omitted minReplicas (a spec that wasn't defaulted) is 1.
+// autoscalingErrors checks a spec's autoscaling block: minReplicas, then maxReplicas, then idleAfter,
+// then warmNode, at most one problem each. An omitted minReplicas (a spec that wasn't defaulted) is 1.
 func autoscalingErrors(a *AutoscalingSpec) []FieldError {
 	var errs []FieldError
 	min := int32(1)
@@ -171,6 +182,9 @@ func autoscalingErrors(a *AutoscalingSpec) []FieldError {
 		} else if d, err := time.ParseDuration(a.IdleAfter); err != nil || d < MinIdleAfter || d > MaxIdleAfter {
 			errs = append(errs, FieldError{Path: "spec.autoscaling.idleAfter", Message: "must be a duration from 5m to 24h, such as 15m"})
 		}
+	}
+	if a.WarmNode && min != 0 {
+		errs = append(errs, FieldError{Path: "spec.autoscaling.warmNode", Message: "needs spec.autoscaling.minReplicas 0 (only a model that sleeps has a warm node)"})
 	}
 	return errs
 }

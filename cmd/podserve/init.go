@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,10 +24,13 @@ import (
 )
 
 // initOutputs are the Terraform outputs `podserve init --config` needs, in docs/design/platform.md's
-// order: the first missing one names itself in the error.
+// order: the first missing one names itself in the error. The last eight are v0.4's (P06 D11, K35),
+// each a string, so a v0.3 platform takes v0.4's `terraform apply` first.
 var initOutputs = []string{
 	"project_id", "region", "model_bucket", "dockerhub_mirror",
 	"images_repo", "hf_token_secret", "build_service_account", "cluster_name",
+	"cache_bucket", "compile_cache", "streamer_concurrency", "cuda_graph_sizes", "read_ahead", "operator_zone",
+	"snapshot_bucket", "pod_snapshots",
 }
 
 func initCmd(d deps) *cobra.Command {
@@ -42,7 +46,7 @@ func initCmd(d deps) *cobra.Command {
 			return runInit(cmd.Context(), d, config, fetchImage, operatorImage)
 		},
 	}
-	cmd.Flags().StringVar(&config, "config", "", "path of a `terraform output -json` file")
+	cmd.Flags().StringVar(&config, "config", "", "path of the `FILE` that terraform output -json wrote")
 	_ = cmd.MarkFlagRequired("config")
 	cmd.Flags().StringVar(&fetchImage, "fetch-image", "", "use this fetch image instead of building one")
 	cmd.Flags().StringVar(&operatorImage, "operator-image", "", "use this operator image instead of building one")
@@ -60,6 +64,38 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag, operatorIm
 		return err
 	}
 	get := func(name string) string { return out[name].Value }
+
+	// The ConfigMap's data, each value as the ConfigMap reads it: the platform's keys from the outputs
+	// and v0.4's levers as Terraform wrote them (P06 D11). FromData's rules are the ConfigMap's, so a
+	// lever that doesn't parse is refused here, naming the ConfigMap key, before anything is built or
+	// applied (docs/design/cli.md, init). The two images aren't built yet, so their keys hold the
+	// given image or a stand-in; only the levers' rules — and the other outputs' — can fail on this.
+	// Terraform validates the same rules, so only an edited outputs file gets this far.
+	data := map[string]string{
+		platform.KeyProject:             get("project_id"),
+		platform.KeyRegion:              get("region"),
+		platform.KeyBucket:              get("model_bucket"),
+		platform.KeyVLLMImage:           platform.VLLMImageRef(get("dockerhub_mirror")),
+		platform.KeyFetchImage:          pendingImage(fetchImageFlag),
+		platform.KeyHFSecret:            get("hf_token_secret"),
+		platform.KeyOperatorImage:       pendingImage(operatorImageFlag),
+		platform.KeyCacheBucket:         get("cache_bucket"),
+		platform.KeyCompileCache:        get("compile_cache"),
+		platform.KeyStreamerConcurrency: get("streamer_concurrency"),
+		platform.KeyCUDAGraphSizes:      get("cuda_graph_sizes"),
+		platform.KeyReadAhead:           get("read_ahead"),
+		platform.KeyOperatorZone:        get("operator_zone"),
+		platform.KeySnapshotBucket:      get("snapshot_bucket"),
+		platform.KeyPodSnapshots:        get("pod_snapshots"),
+	}
+	plat, err := platform.FromData(data)
+	if err != nil {
+		var bad *platform.DataError
+		if !errors.As(err, &bad) {
+			return failf(exitUnexpected, "%s", err)
+		}
+		return failf(exitUsage, "%s: %s is %q, want %s", configFile, bad.Key, bad.Value, bad.Want)
+	}
 
 	// Both image directories are checked before either build runs, the fetch image's first
 	// (docs/design/cli.md).
@@ -111,23 +147,24 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag, operatorIm
 	if err != nil {
 		return err
 	}
-	plat := platform.Platform{
-		Project:       get("project_id"),
-		Region:        get("region"),
-		Bucket:        get("model_bucket"),
-		VLLMImage:     platform.VLLMImageRef(get("dockerhub_mirror")),
-		FetchImage:    fetchImage,
-		HFTokenSecret: get("hf_token_secret"),
-		OperatorImage: operatorImage,
-	}
-	objs, err := render.Install(operatorImage, operator.Rules)
+	// Both images are known now: into the Platform the parse gave back, so the ConfigMap is written
+	// from the real references and the two stand-ins never leave init.
+	plat.FetchImage = fetchImage
+	plat.OperatorImage = operatorImage
+	objs, err := render.Install(operatorImage, operator.Rules, plat.OperatorZone)
 	if err != nil {
 		return failf(exitUnexpected, "%s", err)
 	}
-	if err := kc.Install(ctx, crd.ModelServicesYAML, plat.Data(), objs...); err != nil {
+	// The snapshot bucket's storage config, cluster-scoped (docs/design/platform.md, "init and the
+	// snapshot bucket"; P06 K35): GKE saves every model's Pod snapshots through it.
+	if plat.SnapshotBucket != "" {
+		objs = append(objs, render.SnapshotStorageConfig(plat.SnapshotBucket))
+	}
+	if err := kc.Install(ctx, crd.All(), plat.Data(), objs...); err != nil {
 		return failf(exitUnexpected, "%s", err)
 	}
 	fmt.Fprintln(d.Stdout, "Installed CRD modelservices.podserve.dev")
+	fmt.Fprintln(d.Stdout, "Installed CRD modelcaches.podserve.dev")
 	fmt.Fprintf(d.Stdout, "Created namespace %s and service accounts %s, %s\n",
 		platform.Namespace, platform.FetchSA, platform.ModelSA)
 	fmt.Fprintf(d.Stdout, "Saved platform settings to %s/%s\n", platform.Namespace, platform.ConfigMapName)
@@ -211,6 +248,17 @@ func checkoutRelease() (string, bool) {
 		return "", false
 	}
 	return "", false
+}
+
+// pendingImage is an image reference before its build has run: the value of --fetch-image or
+// --operator-image when it was given, and a stand-in otherwise. platform.FromData requires every
+// key, images included, and the levers are checked before the builds (docs/design/cli.md, init), so
+// the not-yet-built ones hold this until the real references replace them.
+func pendingImage(flag string) string {
+	if flag != "" {
+		return flag
+	}
+	return "pending"
 }
 
 // terraformOutput is one entry of `terraform output -json`.

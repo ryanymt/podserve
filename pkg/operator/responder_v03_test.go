@@ -21,7 +21,7 @@ func TestTheResponderAndAModelThatSleeps(t *testing.T) {
 	const (
 		waking = `{"error":{"message":"The model 'Qwen/Qwen3-8B' was asleep and is starting, which takes minutes; retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_waking"}}` + "\n"
 		going  = `{"error":{"message":"The model 'Qwen/Qwen3-8B' was going to sleep and stays up for this request; retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` + "\n"
-		asIs   = `{"error":{"message":"The model 'Qwen/Qwen3-8B' is deployed but not routed yet (phase %); retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` + "\n"
+		asIs   = `{"error":{"message":"The model 'Qwen/Qwen3-8B' isn't ready to answer yet (phase %); retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` + "\n"
 		over   = `{"error":{"message":"The model 'Qwen/Qwen3-8B' has stopped; deploy it again to serve it.","type":"ServiceUnavailableError","param":"model","code":"model_stopped"}}` + "\n"
 	)
 	for name, c := range map[string]struct {

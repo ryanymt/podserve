@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -52,8 +53,8 @@ func clientConfig(base *rest.Config, log *slog.Logger) *rest.Config {
 	return cfg
 }
 
-// newKube builds the operator's only Kubernetes clients, the dynamic client and the pod-log reader,
-// from clientConfig: both copy the config, so a field set after they are built is never used. run
+// newKube builds the operator's only Kubernetes clients, the dynamic client, the pod-log reader and (v0.4)
+// the discovery client, from clientConfig: each copies the config, so a field set after they are built is never used. run
 // passes rest.InClusterConfig()'s result, and builds no client of its own.
 func newKube(base *rest.Config, log *slog.Logger) (*kube.Client, error) {
 	cfg := clientConfig(base, log)
@@ -65,5 +66,10 @@ func newKube(base *rest.Config, log *slog.Logger) (*kube.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("building the log reader: %w", err)
 	}
-	return &kube.Client{Dynamic: dyn, Logs: logs}, nil
+	// v0.4: whether the cluster serves CapacityBuffers (the warm node) and ModelCaches (P06 D6, D13).
+	disc, err := discovery.NewDiscoveryClientForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("building the discovery client: %w", err)
+	}
+	return &kube.Client{Dynamic: dyn, Logs: logs, Discovery: disc}, nil
 }

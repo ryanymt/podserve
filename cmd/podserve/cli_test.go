@@ -36,6 +36,7 @@ import (
 	"github.com/ryanymt/podserve/pkg/kube"
 	"github.com/ryanymt/podserve/pkg/platform"
 	"github.com/ryanymt/podserve/pkg/profile"
+	"github.com/ryanymt/podserve/pkg/render"
 )
 
 // ---- fakes ---------------------------------------------------------------------------------------
@@ -64,6 +65,8 @@ type env struct {
 	onSleep func(n int) // called after every Sleep
 	sleeps  int
 	logs    kube.LogReader // what NewLogReader returns (P02); nil means no reader
+	// launcher is what deploy renders into the pod: the goldens' fixture (P06 T2).
+	launcher render.Launcher
 
 	// deps.Output's fake (P03 T1). Every call is recorded with its timeout. Unless output is set,
 	// gcloud answers: `config get-value project` with gcloudProject, `config get-value
@@ -82,13 +85,38 @@ var testPlatform = platform.Platform{
 	VLLMImage:     platform.VLLMImageRef("us-central1-docker.pkg.dev/my-project/podserve-dockerhub"),
 	FetchImage:    "us-central1-docker.pkg.dev/my-project/podserve/fetch@sha256:0000000000000000000000000000000000000000000000000000000000000001",
 	HFTokenSecret: "projects/my-project/secrets/podserve-hf-token",
+	// v0.4 (P06 T2): render's goldens' platform, every lever on.
+	CacheBucket: "podserve-cache-1c7cd944c28c",
+	// v0.4 (P06 T20): the snapshot bucket; Pod snapshots stay off by default (K34).
+	SnapshotBucket: "podserve-snapshots-1c7cd944c28c",
+	Levers: platform.Levers{
+		CompileCache: true, StreamerConcurrency: 16, ReadAhead: true,
+		CUDAGraphSizes: []int{1, 2, 4, 8, 16, 32, 48, 64, 96, 128, 192, 256, 384, 512},
+	},
+	OperatorZone: "us-central1-a",
 }
+
+// fixtureLauncher is render's goldens' fixture, testdata/render/launcher/ (P06 T2), so that --dry-run
+// prints the goldens' pod. It is read once, before any test changes the working directory.
+var fixtureLauncher = func() render.Launcher {
+	dir := filepath.Join("..", "..", "testdata", "render", "launcher")
+	src, err := os.ReadFile(filepath.Join(dir, "launcher.py"))
+	if err != nil {
+		panic(err)
+	}
+	dirs, err := os.ReadFile(filepath.Join(dir, "ahead-dirs.b64"))
+	if err != nil {
+		panic(err)
+	}
+	return render.Launcher{Source: string(src), AheadDirs: strings.TrimSpace(string(dirs))}
+}()
 
 // newEnv returns a cluster with the platform initialised (unless bare) and AutoReady on.
 func newEnv(t *testing.T, bare bool) *env {
 	t.Helper()
 	e := &env{cluster: fakekube.New(), vars: map[string]string{}, now: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC),
-		gcloudProject: "my-project", gcloudRegion: "us-central1", regionsFixture: "regions-us-central1.json"}
+		gcloudProject: "my-project", gcloudRegion: "us-central1", regionsFixture: "regions-us-central1.json",
+		launcher: fixtureLauncher}
 	e.cluster.AutoReady = true
 	if !bare {
 		cm := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
@@ -108,8 +136,9 @@ func newEnv(t *testing.T, bare bool) *env {
 func (e *env) deps() deps {
 	return deps{
 		Stdout: &e.stdout, Stderr: &e.stderr,
-		Getenv: func(k string) string { return e.vars[k] },
-		NewHF:  func(token string) HFClient { return fakeHF{token: token} },
+		Getenv:   func(k string) string { return e.vars[k] },
+		NewHF:    func(token string) HFClient { return fakeHF{token: token} },
+		Launcher: e.launcher,
 		NewDynamic: func() (dynamic.Interface, error) {
 			return e.cluster, nil
 		},

@@ -19,6 +19,7 @@ import (
 const (
 	waitingLine = "Waiting for the operator to start (on a new cluster, Autopilot adds a node first: about 2 minutes)...\n"
 	installed   = "Installed CRD modelservices.podserve.dev\n" +
+		"Installed CRD modelcaches.podserve.dev\n" +
 		"Created namespace podserve and service accounts podserve-fetch, podserve-model\n" +
 		"Saved platform settings to podserve/podserve-platform\n" +
 		"Installed the operator (podserve/podserve-operator)\n" +

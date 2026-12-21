@@ -41,8 +41,11 @@ if (( ${#unformatted[@]} > 0 )); then
 fi
 gen=$(mktemp -d)
 trap 'rm -rf "$gen"' EXIT
+# Every CRD controller-gen makes (ModelService, and ModelCache from v0.4) must be committed as made, and
+# config/crd must hold no other CRD.
 go tool controller-gen crd:crdVersions=v1 paths=./pkg/api/... output:crd:artifacts:config="$gen" \
-  && diff -u config/crd/podserve.dev_modelservices.yaml "$gen/podserve.dev_modelservices.yaml" \
+  && diff -u <(cd config/crd && ls podserve.dev_*.yaml) <(cd "$gen" && ls podserve.dev_*.yaml) \
+  && (for f in "$gen"/podserve.dev_*.yaml; do diff -u "config/crd/${f##*/}" "$f" || exit 1; done) \
   || { echo "lint: config/crd is stale; regenerate it (spine): go tool controller-gen crd ... (see docs/design/modelservice.md)"; rc=1; }
 cp pkg/api/v1alpha1/zz_generated.deepcopy.go "$gen/deepcopy.before"
 go tool controller-gen object:headerFile=hack/boilerplate.go.txt paths=./pkg/api/... >/dev/null
@@ -52,12 +55,12 @@ if ! diff -q "$gen/deepcopy.before" pkg/api/v1alpha1/zz_generated.deepcopy.go >/
   rc=1
 fi
 
-# --- Python (fetch job) --------------------------------------------------------
+# --- Python (fetch job, launcher) ---------------------------------------------
 shopt -s nullglob
-for f in images/fetch/*.py; do python3 -m py_compile "$f" || { echo "python error: $f"; rc=1; }; done
+for f in images/fetch/*.py pkg/render/launcher/*.py; do python3 -m py_compile "$f" || { echo "python error: $f"; rc=1; }; done
 shopt -u nullglob
 pydirs=()
-for d in hack images; do [[ -d $d ]] && pydirs+=("$d"); done
+for d in hack images pkg/render/launcher; do [[ -d $d ]] && pydirs+=("$d"); done
 (( ${#pydirs[@]} > 0 )) && find "${pydirs[@]}" -name __pycache__ -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 # --- Terraform -----------------------------------------------------------------

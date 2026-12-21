@@ -101,8 +101,9 @@ func ModelGatewayRefs(name string) []*unstructured.Unstructured {
 // router (ConfigMap, ServiceAccount, Role, RoleBinding, Deployment, Service, HealthCheckPolicy),
 // and the Gateway with its GCPRoutingExtension and the catch-all HTTPRoute. Every object is in the
 // podserve namespace and labelled managed-by podserve. rules is operator.Rules, passed in so render
-// doesn't import the operator.
-func Install(operatorImage string, rules []rbacv1.PolicyRule) ([]*unstructured.Unstructured, error) {
+// doesn't import the operator. zone is the platform's operatorZone (v0.4, P06 D16): the zone the
+// operator's pod prefers, "" for none.
+func Install(operatorImage string, rules []rbacv1.PolicyRule, zone string) ([]*unstructured.Unstructured, error) {
 	if operatorImage == "" {
 		return nil, fmt.Errorf("render: no operator image; re-run `podserve init`")
 	}
@@ -110,7 +111,7 @@ func Install(operatorImage string, rules []rbacv1.PolicyRule) ([]*unstructured.U
 	if err != nil {
 		return nil, fmt.Errorf("render: the operator's Role: %w", err)
 	}
-	objs := installOperator(operatorImage, ruleList)
+	objs := installOperator(operatorImage, ruleList, zone)
 	objs = append(objs, installPickerConfig()...)
 	objs = append(objs, installRouter()...)
 	return append(objs, installGateway()...), nil
@@ -118,8 +119,37 @@ func Install(operatorImage string, rules []rbacv1.PolicyRule) ([]*unstructured.U
 
 // installOperator is the operator's identity, its Role, and the one-replica Recreate Deployment
 // with its two Services — the gateway proxy (D12) and the responder (D19) — and the PodMonitoring
-// on the metrics port (D10), which no Service fronts.
-func installOperator(operatorImage string, rules []any) []*unstructured.Unstructured {
+// on the metrics port (D10), which no Service fronts. The pod serves the pool's port (v0.4, D16:
+// the responder answers there for a model that sleeps), knows its own name (POD_NAME, to patch its
+// labels), and isn't moved to save a node — every sleeping model's requests reach it. zone is the
+// platform's operatorZone: a preferred node affinity, "" for none.
+func installOperator(operatorImage string, rules []any, zone string) []*unstructured.Unstructured {
+	podSpec := map[string]any{
+		"containers": []any{map[string]any{
+			"env":   []any{fieldEnv("POD_NAME", "metadata.name")},
+			"image": operatorImage,
+			"livenessProbe": map[string]any{
+				"httpGet": map[string]any{"path": "/", "port": int64(platform.RespondPort)},
+			},
+			"name": "operator",
+			"ports": []any{
+				containerPort(platform.ServingPort, "serving"),
+				containerPort(platform.ForwardPort, "forward"),
+				containerPort(platform.RespondPort, "respond"),
+				containerPort(platform.MetricsPort, "metrics"),
+			},
+			"readinessProbe": map[string]any{
+				"httpGet": map[string]any{"path": "/", "port": int64(platform.RespondPort)},
+			},
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": "250m", "memory": "256Mi"},
+			},
+		}},
+		"serviceAccountName": platform.OperatorName,
+	}
+	if zone != "" {
+		podSpec["affinity"] = zonePreference(zone)
+	}
 	return []*unstructured.Unstructured{
 		serviceAccount(platform.OperatorName),
 		role(platform.OperatorName, rules),
@@ -129,27 +159,8 @@ func installOperator(operatorImage string, rules []any) []*unstructured.Unstruct
 				"replicas": int64(1),
 				"strategy": map[string]any{"type": "Recreate"},
 			},
-			map[string]any{
-				"containers": []any{map[string]any{
-					"image": operatorImage,
-					"livenessProbe": map[string]any{
-						"httpGet": map[string]any{"path": "/", "port": int64(platform.RespondPort)},
-					},
-					"name": "operator",
-					"ports": []any{
-						containerPort(platform.ForwardPort, "forward"),
-						containerPort(platform.RespondPort, "respond"),
-						containerPort(platform.MetricsPort, "metrics"),
-					},
-					"readinessProbe": map[string]any{
-						"httpGet": map[string]any{"path": "/", "port": int64(platform.RespondPort)},
-					},
-					"resources": map[string]any{
-						"requests": map[string]any{"cpu": "250m", "memory": "256Mi"},
-					},
-				}},
-				"serviceAccountName": platform.OperatorName,
-			}),
+			podSpec,
+			noEvictAnnotations()),
 		installService(platform.GatewayProxyName, operatorComponent,
 			[]any{servicePort("forward", platform.ForwardPort)}),
 		installService(platform.ResponderName, operatorComponent,
@@ -244,7 +255,8 @@ func installRouter() []*unstructured.Unstructured {
 				"serviceAccountName":        platform.RouterName,
 				"topologySpreadConstraints": []any{routerSpread()},
 				"volumes":                   []any{configVolume(platform.RouterName)},
-			}),
+			},
+			nil),
 		installService(platform.RouterName, routerComponent, []any{map[string]any{
 			"appProtocol": "HTTP2",
 			"name":        "ext-proc",
@@ -317,8 +329,9 @@ func installGateway() []*unstructured.Unstructured {
 	}
 }
 
-// gatewayPool is the model's InferencePool: its serving pods, selected by the model label, and the
-// picker (its Service on the ext_proc port, FailOpen) that picks among them.
+// gatewayPool is the model's InferencePool: its serving pods, selected by the pool label (v0.4, D16 —
+// the operator's own pod joins the pool while the model sleeps, and it carries no model label), and
+// the picker (its Service on the ext_proc port, FailOpen) that picks among them.
 func gatewayPool(name string, refs []any) *unstructured.Unstructured {
 	return newObject(poolAPIVersion, "InferencePool", metadata(name, modelLabels(name), refs), map[string]any{
 		"spec": map[string]any{
@@ -329,7 +342,7 @@ func gatewayPool(name string, refs []any) *unstructured.Unstructured {
 				"port":        map[string]any{"number": int64(platform.EPPPort)},
 			},
 			"selector": map[string]any{
-				"matchLabels": map[string]any{platform.ModelLabel: name},
+				"matchLabels": map[string]any{platform.PoolLabel(name): platform.PoolLabelValue},
 			},
 			"targetPorts": []any{map[string]any{"number": int64(platform.ServingPort)}},
 		},
@@ -366,7 +379,7 @@ func gatewayPickerDeployment(name string, refs []any) *unstructured.Unstructured
 			"strategy": map[string]any{"type": "Recreate"},
 			"template": map[string]any{
 				"metadata": map[string]any{
-					"annotations": map[string]any{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"},
+					"annotations": noEvictAnnotations(),
 					// D11: never the model label, or the pool would select the pickers.
 					"labels": map[string]any{
 						platform.ManagedByLabel:      platform.ManagedByValue,
@@ -435,8 +448,9 @@ func gatewayPickerService(name string, refs []any) *unstructured.Unstructured {
 	})
 }
 
-// gatewayPoolHealth is the pool's HealthCheckPolicy: HTTP GET /health on the serving port, every
-// 2 s with a 2 s timeout (T9).
+// gatewayPoolHealth is the pool's HealthCheckPolicy: HTTP GET / on the launcher's port (v0.4, D16 —
+// it answers while the pod starts and after it was asked to drain, so no request reaches vLLM too
+// early or late), every 2 s with a 2 s timeout (T9).
 func gatewayPoolHealth(name string, refs []any) *unstructured.Unstructured {
 	return newObject(policyAPIVersion, "HealthCheckPolicy", metadata(name, modelLabels(name), refs), map[string]any{
 		"spec": map[string]any{
@@ -444,8 +458,9 @@ func gatewayPoolHealth(name string, refs []any) *unstructured.Unstructured {
 				"checkIntervalSec": int64(2),
 				"config": map[string]any{
 					"httpHealthCheck": map[string]any{
-						"port":        int64(platform.ServingPort),
-						"requestPath": "/health",
+						"port":              int64(platform.LauncherPort),
+						"portSpecification": "USE_FIXED_PORT",
+						"requestPath":       "/",
 					},
 					"type": "HTTP",
 				},
@@ -612,12 +627,17 @@ func roleBinding(name string) *unstructured.Unstructured {
 
 // deployment is an install-wide Deployment of component: the component and managed-by labels on the
 // object, its selector and its pods' labels (they must match). spec carries the Deployment's
-// replicas and strategy; podSpec its pod template's spec.
-func deployment(name, component string, spec, podSpec map[string]any) *unstructured.Unstructured {
+// replicas and strategy; podSpec its pod template's spec; annotations its pod template's, nil for
+// none.
+func deployment(name, component string, spec, podSpec, annotations map[string]any) *unstructured.Unstructured {
+	tmplMeta := map[string]any{"labels": componentLabels(component)}
+	if annotations != nil {
+		tmplMeta["annotations"] = annotations
+	}
 	s := map[string]any{
 		"selector": map[string]any{"matchLabels": componentLabels(component)},
 		"template": map[string]any{
-			"metadata": map[string]any{"labels": componentLabels(component)},
+			"metadata": tmplMeta,
 			"spec":     podSpec,
 		},
 	}
@@ -627,6 +647,34 @@ func deployment(name, component string, spec, podSpec map[string]any) *unstructu
 	return newObject(appsAPIVersion, "Deployment", metadata(name, componentLabels(component), nil), map[string]any{
 		"spec": s,
 	})
+}
+
+// noEvictAnnotations is the pod-template annotation that asks the autoscaler to leave a pod where it
+// is (v0.3, P05 T23; Autopilot honours it for at least 7 days and doesn't charge for it): the
+// pickers', whose move cut streaming answers, and the operator's, which every sleeping model's
+// requests reach. Fresh map per call: no object shares it with another.
+func noEvictAnnotations() map[string]any {
+	return map[string]any{"cluster-autoscaler.kubernetes.io/safe-to-evict": "false"}
+}
+
+// zonePreference is a preferred node affinity to one zone (v0.4, P06 D16): a new operator pod lands
+// in the zone the load balancer has already learned for the pools, and a new zone costs 93 to 151 s
+// (T1). A preference, not a rule: with no room there the pod still runs elsewhere.
+func zonePreference(zone string) map[string]any {
+	return map[string]any{
+		"nodeAffinity": map[string]any{
+			"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+				"preference": map[string]any{
+					"matchExpressions": []any{map[string]any{
+						"key":      "topology.kubernetes.io/zone",
+						"operator": "In",
+						"values":   []any{zone},
+					}},
+				},
+				"weight": int64(100),
+			}},
+		},
+	}
 }
 
 // installService is an install-wide ClusterIP Service to the pods of component (D12's gateway

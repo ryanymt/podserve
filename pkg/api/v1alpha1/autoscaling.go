@@ -48,6 +48,13 @@ func Sleeps(ms *ModelService) bool {
 	return a != nil && a.MinReplicas != nil && *a.MinReplicas == 0
 }
 
+// WarmNode says whether a GPU node is kept ready while the model sleeps (docs/design/modelservice.md
+// "Autoscaling", the warm node; P06 D6): it Sleeps and spec.autoscaling.warmNode is true. False for a
+// fixed model, which has no spec.autoscaling, and for a model that doesn't sleep.
+func WarmNode(ms *ModelService) bool {
+	return Sleeps(ms) && ms.Spec.Autoscaling.WarmNode
+}
+
 // IdleAfter is the idle period of a model that Sleeps: spec.autoscaling.idleAfter, or
 // DefaultIdleAfter when it is empty or doesn't parse. 0 for a model that doesn't sleep.
 func IdleAfter(ms *ModelService) time.Duration {

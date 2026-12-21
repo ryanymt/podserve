@@ -15,6 +15,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/ryanymt/podserve/pkg/platform"
 )
 
 // revisionAnnotation is how a Deployment's ReplicaSets are ordered: the highest revision is the
@@ -24,13 +26,287 @@ const revisionAnnotation = "deployment.kubernetes.io/revision"
 // pullEventPrefix marks the kubelet event carrying the registry's own pull error.
 const pullEventPrefix = "Failed to pull image"
 
-// stageRank orders the stages by how early in a pod's start-up they are.
-var stageRank = map[Stage]int{StageNode: 0, StageImage: 1, StageLoading: 2, StageReady: 3}
+// vllmContainer is the name of the container that runs vLLM (render.Serving); a snapshot's frozen
+// pod and a refused restore are read off it (v0.4, K5, K6).
+const vllmContainer = "vllm"
+
+// stageRank orders the stages by how early in a pod's start-up they are. StageSnapshot (v0.4, K5)
+// sits between loading and ready: a pod frozen while GKE saves it has loaded its container but can't
+// come Ready until the save ends.
+var stageRank = map[Stage]int{StageNode: 0, StageImage: 1, StageLoading: 2, StageSnapshot: 3, StageReady: 4}
 
 // livePod is a live pod of the newest template, with the stage it is waiting at.
 type livePod struct {
 	pod   *unstructured.Unstructured
 	stage Stage
+}
+
+// snapState is what a model's PodSnapshots and its pods' events say of a start with Pod snapshots on
+// (v0.4, P06 D9, K5, K6, K38; docs/design/operator.md "Pod snapshots"): the newest template's live
+// pods that are frozen while GKE saves them (StageSnapshot, Diagnosis.Frozen), those whose restore
+// GKE refused (Diagnosis.Refused), and those excused their StartError crash loops (K6) — GKE warned
+// of a cold start, or the pod's group has a ready PodSnapshot, so there was something to restore;
+// refused pods are excused too, and so is one that came up and runs again (the restore race). All
+// three are in the API's order, whether the pods count toward the floor or not. Zero without
+// Serving.Snapshots: Diagnose is then v0.3's.
+type snapState struct {
+	frozen  []string
+	refused []RefusedRestore
+	excused []string
+}
+
+// snapStateOf reads the newest template's live pods against s's PodSnapshots and events, in the
+// API's order. Frozen and refused are exclusive — a frozen pod's vllm container runs, a refused
+// pod's doesn't.
+func snapStateOf(s Serving, live []*unstructured.Unstructured) snapState {
+	if !s.Snapshots {
+		return snapState{}
+	}
+	var st snapState
+	for _, p := range live {
+		if podFrozen(s.PodSnapshots, p) {
+			st.frozen = append(st.frozen, p.GetName())
+		}
+		r, refused, excused := refusedRestore(s, p)
+		if excused {
+			st.excused = append(st.excused, p.GetName())
+		}
+		if refused {
+			st.refused = append(st.refused, r)
+		}
+	}
+	return st
+}
+
+// isFrozen says whether the named pod is frozen: its stage is StageSnapshot.
+func (st snapState) isFrozen(name string) bool {
+	for _, n := range st.frozen {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// refusalOf is the named pod's RefusedRestore, ok when its restore GKE refused.
+func (st snapState) refusalOf(name string) (RefusedRestore, bool) {
+	for _, r := range st.refused {
+		if r.Pod == name {
+			return r, true
+		}
+	}
+	return RefusedRestore{}, false
+}
+
+// excuses says whether a StartError crash loop of the named pod is no failure (K6): GKE warned that
+// it falls back to a cold start, or its group has a ready PodSnapshot — there was something to
+// restore. A pod that came up and runs after such starts (the restore race) is excused all the same,
+// though it is no longer a refused restore.
+func (st snapState) excuses(name string) bool {
+	for _, n := range st.excused {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// podFrozen says whether a live pod is frozen while GKE saves it (K38): the vllm container has
+// started (the kubelet's startup probe passed), the pod isn't Ready and has no PodRestored=True, and
+// the PodSnapshot that saves it (the one whose origin-pod annotation names it) hasn't ended yet
+// (SnapshotSaving). Started and not Ready alone isn't enough: a drained pod and an unhealthy one
+// look the same from the API.
+func podFrozen(snaps []unstructured.Unstructured, p *unstructured.Unstructured) bool {
+	if !PodStarted(*p) || conditionStatus(p.Object, "Ready") == "True" ||
+		conditionStatus(p.Object, "PodRestored") == "True" {
+		return false
+	}
+	for i := range snaps {
+		if SnapshotOrigin(&snaps[i]) == p.GetName() && SnapshotSaving(&snaps[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// refusedRestore is what a live pod's events and PodSnapshots say of its restore (K6;
+// RefusedRestore's doc is the rule). refused is true when the pod is a refused restore: its vllm
+// container isn't running, and either the pod has GKE's warning that it falls back to a cold start
+// (an event of type Warning with the reason GKEPodSnapshotting), or its last run ended StartError and
+// its group has a ready PodSnapshot. excused is true — refused pods included — when there was
+// something to restore or GKE warned, which excuses the pod's StartError crash loops. GKE's Normal
+// events with that reason report a save or a restore that worked, and a pod that came up and runs
+// (the restore race) is no refusal any more. A StartError with nothing to restore is a start failure,
+// as in v0.3 (under gVisor a real one ends StartError too).
+func refusedRestore(s Serving, p *unstructured.Unstructured) (r RefusedRestore, refused, excused bool) {
+	events := eventsAbout(s.Events, p.GetName())
+	warnedAt, warning, warned := snapshotWarning(events)
+	excused = warned || groupSnapshotReady(s.PodSnapshots, p)
+	if vllmRunning(p) {
+		return RefusedRestore{}, false, excused
+	}
+	since, failedMsg, ok := firstRefusedFailure(events)
+	if !warned {
+		term, ran := vllmLastTermination(p)
+		if !ran || firstString(term, "reason") != TerminationStartError || !groupSnapshotReady(s.PodSnapshots, p) {
+			return RefusedRestore{}, false, excused
+		}
+		if ok {
+			r.Message = failedMsg // the first counted Failed event's
+		}
+	} else {
+		r.WarnedAt, r.Message = warnedAt, warning
+	}
+	r.Pod = p.GetName()
+	if ok {
+		r.Since = since
+	}
+	return r, true, excused
+}
+
+// snapshotWarning is the pod's first Warning event with the reason GKEPodSnapshotting (K6), with its
+// time and its message collapsed and cut; ok is false without one.
+func snapshotWarning(events []unstructured.Unstructured) (time.Time, string, bool) {
+	var (
+		at      time.Time
+		message string
+		found   bool
+	)
+	for i := range events {
+		e := &events[i]
+		if firstString(e.Object, "reason") != EventPodSnapshotting || firstString(e.Object, "type") != "Warning" {
+			continue
+		}
+		when, _ := eventMoment(e)
+		if !found || when.Before(at) {
+			at, message, found = when, collapse(firstString(e.Object, "message")), true
+		}
+	}
+	if !found {
+		return time.Time{}, "", false
+	}
+	return at, Cut(message, MaxRefusedMessage), true
+}
+
+// firstRefusedFailure is the pod's first Failed event at or after its first Pulled one — an image
+// pull's failures come before it and don't count — with its message collapsed and cut; of its first
+// Failed event when it has no Pulled one, and nothing when it has neither.
+func firstRefusedFailure(events []unstructured.Unstructured) (time.Time, string, bool) {
+	var pulled time.Time
+	hasPulled := false
+	for i := range events {
+		e := &events[i]
+		if firstString(e.Object, "reason") != "Pulled" {
+			continue
+		}
+		if at, ok := eventMoment(e); ok && (!hasPulled || at.Before(pulled)) {
+			pulled, hasPulled = at, true
+		}
+	}
+	var (
+		at      time.Time
+		message string
+		found   bool
+	)
+	for i := range events {
+		e := &events[i]
+		if firstString(e.Object, "reason") != "Failed" {
+			continue
+		}
+		when, ok := eventMoment(e)
+		if !ok || (hasPulled && when.Before(pulled)) {
+			continue
+		}
+		if !found || when.Before(at) {
+			at, message, found = when, collapse(firstString(e.Object, "message")), true
+		}
+	}
+	if !found {
+		return time.Time{}, "", false
+	}
+	return at, Cut(message, MaxRefusedMessage), true
+}
+
+// eventMoment is an event's time: its firstTimestamp, or its eventTime when that is empty (K6). ok
+// is false when neither parses.
+func eventMoment(e *unstructured.Unstructured) (time.Time, bool) {
+	if at, ok := timeAt(e, "firstTimestamp"); ok {
+		return at, true
+	}
+	return timeAt(e, "eventTime")
+}
+
+// vllmStatus is the pod's vllm container's status, nil when it has none yet.
+func vllmStatus(p *unstructured.Unstructured) map[string]any {
+	for _, cs := range containerStatuses(p) {
+		if firstString(cs, "name") == vllmContainer {
+			return cs
+		}
+	}
+	return nil
+}
+
+// vllmRunning says whether the pod's vllm container is running: a refused restore's is not (K6). A
+// container that has no status yet isn't running either.
+func vllmRunning(p *unstructured.Unstructured) bool {
+	cs := vllmStatus(p)
+	if cs == nil {
+		return false
+	}
+	_, running, _ := unstructured.NestedMap(cs, "state", "running")
+	return running
+}
+
+// vllmLastTermination is how the pod's vllm container's previous run ended, ok when it has one.
+func vllmLastTermination(p *unstructured.Unstructured) (map[string]any, bool) {
+	if cs := vllmStatus(p); cs != nil {
+		term, ran, _ := unstructured.NestedMap(cs, "lastState", "terminated")
+		return term, ran
+	}
+	return nil, false
+}
+
+// groupSnapshotReady says whether the pod's snapshot group has a ready PodSnapshot (K6): there was
+// something to restore. The group is the pod's label platform.SnapshotGroupLabel, which GKE copies
+// onto the PodSnapshot; a pod without it has none.
+func groupSnapshotReady(snaps []unstructured.Unstructured, p *unstructured.Unstructured) bool {
+	group := p.GetLabels()[platform.SnapshotGroupLabel]
+	if group == "" {
+		return false
+	}
+	for i := range snaps {
+		if snaps[i].GetLabels()[platform.SnapshotGroupLabel] == group && SnapshotReady(&snaps[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+// engineOf says how the pods that make the model Ready began (v0.4, D9): restored when every Ready
+// pod among them has PodRestored=True, cold otherwise — one pod that loaded the model itself makes
+// the start cold. Only Ready pods count, so a pod above the floor says nothing of it. Without the
+// model's snapshots there is no engine: the operator records cold itself.
+func engineOf(on bool, pods []livePod) Engine {
+	if !on {
+		return ""
+	}
+	for _, lp := range pods {
+		if conditionStatus(lp.pod.Object, "Ready") != "True" {
+			continue
+		}
+		if conditionStatus(lp.pod.Object, "PodRestored") != "True" {
+			return EngineCold
+		}
+	}
+	return EngineRestored
+}
+
+// withSnapshots attaches the frozen pods and the refused restores to a diagnosis (v0.4): every
+// diagnosis carries them, whatever it decided of the model — the operator's give-up reads them from
+// failed ones too.
+func withSnapshots(d Diagnosis, snaps snapState) Diagnosis {
+	d.Frozen, d.Refused = snaps.frozen, snaps.refused
+	return d
 }
 
 // Diagnose says where a model's serving pods are, whether they have failed, and why (D-025). It is
@@ -60,18 +336,22 @@ func diagnoseAllReplicas(s Serving, now time.Time) Diagnosis {
 	updated, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "updatedReplicas")
 	ready, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "readyReplicas")
 	total, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "replicas")
-	if want > 0 && updated == want && ready == want && total == want {
-		return Diagnosis{Stage: StageReady, Ready: true}
-	}
 
 	live, ended := newestPods(s)
-	at := liveStages(live)
-	stage := earliestStage(at)
-	fail, retry := firstFailure(at, stage, s.Events, now)
-	if fail != nil {
-		return *fail
+	snaps := snapStateOf(s, live)
+	at := liveStages(live, snaps)
+	if want > 0 && updated == want && ready == want && total == want {
+		// Every pod the Deployment asks for is up: the start's engine is how those pods began.
+		d := Diagnosis{Stage: StageReady, Ready: true, Engine: engineOf(s.Snapshots, at)}
+		return withSnapshots(d, snaps)
 	}
-	return waitingReason(at, ended, stage, s.Events, now, retry)
+
+	stage := earliestStage(at)
+	fail, retry := firstFailure(at, stage, snaps, s.Events, now)
+	if fail != nil {
+		return withSnapshots(*fail, snaps)
+	}
+	return withSnapshots(waitingReason(at, ended, stage, snaps, s.Events, now, retry), snaps)
 }
 
 // diagnoseFloor is D16's rule (Serving.Floor > 0): Ready once the floor's pods of the newest
@@ -88,7 +368,8 @@ func diagnoseFloor(s Serving, now time.Time) Diagnosis {
 	}
 
 	live, ended := newestPods(s)
-	ordered := floorOrder(liveStages(live), s.Events, now)
+	snaps := snapStateOf(s, live)
+	ordered := floorOrder(liveStages(live, snaps), snaps, s.Events, now)
 	floor := ordered[:min(int(s.Floor), len(ordered))] // the floor's pods; the rest are above it
 	above := ordered[len(floor):]
 
@@ -96,17 +377,18 @@ func diagnoseFloor(s Serving, now time.Time) Diagnosis {
 	updated, _, _ := unstructured.NestedInt64(s.Deployment.Object, "status", "updatedReplicas")
 
 	// Ready with the floor's pods all Ready, while the Deployment asks for the floor's worth and its
-	// status has that many pods of this template up ("a new template isn't Ready on an old pod"). A
-	// pod above the floor gives the reason, if any; it never fails the model.
+	// status has that many pods of this template up ("a new template isn't Ready on an old pod"). The
+	// engine is how the floor's pods began (v0.4). A pod above the floor gives the reason, if any; it
+	// never fails the model.
 	if len(live) >= int(s.Floor) && floorReady(floor) && asked >= int64(s.Floor) && updated >= int64(s.Floor) {
-		d := Diagnosis{Stage: StageReady, Ready: true}
+		d := Diagnosis{Stage: StageReady, Ready: true, Engine: engineOf(s.Snapshots, floor)}
 		for _, lp := range above {
-			if r, ok := podReason(lp, s.Events, now); ok {
+			if r, ok := podReason(lp, snaps, s.Events, now); ok {
 				d.Reason, d.Message, d.Pod, d.EventAt, d.Zones = r.Reason, r.Message, r.Pod, r.EventAt, r.Zones
 				break
 			}
 		}
-		return d
+		return withSnapshots(d, snaps)
 	}
 
 	// Not ready: today's rules on the floor's pods alone. While the Deployment asks for fewer pods
@@ -116,11 +398,11 @@ func diagnoseFloor(s Serving, now time.Time) Diagnosis {
 	if len(live) < int(s.Floor) || asked < int64(s.Floor) {
 		stage = StageNode
 	}
-	fail, retry := firstFailure(floor, stage, s.Events, now)
+	fail, retry := firstFailure(floor, stage, snaps, s.Events, now)
 	if fail != nil {
-		return *fail
+		return withSnapshots(*fail, snaps)
 	}
-	return waitingReason(floor, ended, stage, s.Events, now, retry)
+	return withSnapshots(waitingReason(floor, ended, stage, snaps, s.Events, now, retry), snaps)
 }
 
 // newestTemplateDiffers says whether the newest ReplicaSet's pod template differs from the
@@ -207,18 +489,23 @@ func revision(rs *unstructured.Unstructured) int {
 	return n
 }
 
-// liveStages pairs the newest template's live pods with the stage each waits at.
-func liveStages(live []*unstructured.Unstructured) []livePod {
+// liveStages pairs the newest template's live pods with the stage each waits at: snapshot for a pod
+// frozen while GKE saves it (v0.4, K38), otherwise podStage.
+func liveStages(live []*unstructured.Unstructured, snaps snapState) []livePod {
 	at := make([]livePod, 0, len(live))
 	for _, p := range live {
-		at = append(at, livePod{pod: p, stage: podStage(p)})
+		stage := podStage(p)
+		if snaps.isFrozen(p.GetName()) {
+			stage = StageSnapshot
+		}
+		at = append(at, livePod{pod: p, stage: stage})
 	}
 	return at
 }
 
 // earliestStage is the earliest stage among the pods, node when there are none.
 func earliestStage(at []livePod) Stage {
-	stage, best := StageNode, stageRank[StageLoading]+1 // nothing live yet, so node wins
+	stage, best := StageNode, stageRank[StageReady]+1 // nothing live yet, so node wins
 	for _, lp := range at {
 		if stageRank[lp.stage] < best {
 			stage, best = lp.stage, stageRank[lp.stage]
@@ -230,8 +517,9 @@ func earliestStage(at []livePod) Stage {
 // floorOrder orders the newest template's live pods for the floor (docs/design/cli.md, "Pods above
 // the floor"): Ready ones first, then the ones that aren't failing, the furthest along first, then
 // the failing ones. The sort is stable: within a group, the API's order stands. A pod is failing
-// when containerFailure says Failed.
-func floorOrder(at []livePod, events []unstructured.Unstructured, now time.Time) []livePod {
+// when containerFailure says Failed — a refused pod's StartError loop doesn't (K6), so it stays
+// among the waiting ones.
+func floorOrder(at []livePod, snaps snapState, events []unstructured.Unstructured, now time.Time) []livePod {
 	const (
 		failing = iota // stopped the deploy, or about to
 		waiting        // not failing: still getting there
@@ -244,7 +532,7 @@ func floorOrder(at []livePod, events []unstructured.Unstructured, now time.Time)
 	keys := make([]ranked, len(at))
 	for i, lp := range at {
 		group := waiting
-		if d, done := containerFailure(lp.pod, lp.stage, events, now); done && d.Failed {
+		if d, done := containerFailure(lp.pod, lp.stage, snaps, events, now); done && d.Failed {
 			group = failing
 		}
 		if conditionStatus(lp.pod.Object, "Ready") == "True" {
@@ -280,9 +568,9 @@ func floorReady(floor []livePod) bool {
 // the first failing pod's Diagnosis. An image pull still inside the grace period is no failure: the
 // first of those comes back as retry, the ErrImagePull waiting reason, for waiting below. stage is
 // the stage both carry.
-func firstFailure(at []livePod, stage Stage, events []unstructured.Unstructured, now time.Time) (fail, retry *Diagnosis) {
+func firstFailure(at []livePod, stage Stage, snaps snapState, events []unstructured.Unstructured, now time.Time) (fail, retry *Diagnosis) {
 	for _, lp := range at {
-		d, done := containerFailure(lp.pod, stage, events, now)
+		d, done := containerFailure(lp.pod, stage, snaps, events, now)
 		if !done {
 			continue
 		}
@@ -297,15 +585,18 @@ func firstFailure(at []livePod, stage Stage, events []unstructured.Unstructured,
 }
 
 // podReason is one live pod's reason, in today's order: a failure, then a scale-up that failed or
-// was refused, then the image pull still inside the grace period, then a scale-up under way. A pod
-// above the floor shows the first such reason it has while the model stays Ready
-// (docs/design/cli.md, "Pods above the floor").
-func podReason(lp livePod, events []unstructured.Unstructured, now time.Time) (Diagnosis, bool) {
-	if d, done := containerFailure(lp.pod, lp.stage, events, now); done {
+// was refused, then (v0.4, K6) a refused restore, then the image pull still inside the grace period,
+// then a scale-up under way. A pod above the floor shows the first such reason it has while the
+// model stays Ready (docs/design/cli.md, "Pods above the floor").
+func podReason(lp livePod, snaps snapState, events []unstructured.Unstructured, now time.Time) (Diagnosis, bool) {
+	if d, done := containerFailure(lp.pod, lp.stage, snaps, events, now); done {
 		return d, true
 	}
 	if d, ok := scaleUpReason([]livePod{lp}, events, []string{"FailedScaleUp", "NotTriggerScaleUp"}, ""); ok {
 		return d, true
+	}
+	if r, ok := snaps.refusalOf(lp.pod.GetName()); ok {
+		return refusedReason(r, lp.stage), true
 	}
 	if d, ok := scaleUpReason([]livePod{lp}, events, []string{"TriggeredScaleUp"}, "Autopilot is adding a node"); ok {
 		return d, true
@@ -313,10 +604,18 @@ func podReason(lp livePod, events []unstructured.Unstructured, now time.Time) (D
 	return Diagnosis{}, false
 }
 
+// refusedReason is a refused restore as the model's waiting reason (K6): GKE's own name for it,
+// never a failure — the operator gives the snapshot up while the deploy keeps waiting.
+func refusedReason(r RefusedRestore, stage Stage) Diagnosis {
+	return Diagnosis{Stage: stage, Reason: ReasonRestoreRefused, Message: r.Message, Pod: r.Pod}
+}
+
 // waitingReason is today's order of the waiting reasons, when nothing failed (D-026); the first
 // rule that applies wins. Both readings of Ready share it — all of the newest template's pods, or
-// the floor's alone — and the ended pods count as they always did.
-func waitingReason(at []livePod, ended []*unstructured.Unstructured, stage Stage,
+// the floor's alone — and the ended pods count as they always did. With the model's snapshots on, a
+// refused restore ranks after TerminationByKubelet and before ErrImagePull (v0.4, K6; docs/design/
+// cli.md, "Which reason counts").
+func waitingReason(at []livePod, ended []*unstructured.Unstructured, stage Stage, snaps snapState,
 	events []unstructured.Unstructured, now time.Time, retry *Diagnosis,
 ) Diagnosis {
 	// 1. Autopilot could not or would not add a node for a pod still waiting for one.
@@ -328,11 +627,18 @@ func waitingReason(at []livePod, ended []*unstructured.Unstructured, stage Stage
 	if d, ok := reclaimed(ended, stage); ok {
 		return d
 	}
-	// 3. An image pull that has been failing for less than ImagePullGrace.
+	// 3. A restore GKE refused (v0.4, K6): it fell back to a cold start of a pod that had something
+	// to restore, or warned that it would. The first refused pod of at gives it.
+	for _, lp := range at {
+		if r, ok := snaps.refusalOf(lp.pod.GetName()); ok {
+			return refusedReason(r, stage)
+		}
+	}
+	// 4. An image pull that has been failing for less than ImagePullGrace.
 	if retry != nil {
 		return *retry
 	}
-	// 4. Autopilot is adding a node for a pod still waiting for one.
+	// 5. Autopilot is adding a node for a pod still waiting for one.
 	if d, ok := scaleUpReason(at, events, []string{"TriggeredScaleUp"}, "Autopilot is adding a node"); ok {
 		return d
 	}
@@ -386,8 +692,10 @@ func containerStatuses(p *unstructured.Unstructured) []map[string]any {
 // deploy gives its Diagnosis (done with Failed); an image pull still inside ImagePullGrace gives
 // the ErrImagePull waiting reason (done without Failed); a container crashed twice or more with a
 // non-zero last exit and a BackOff event fails even while running between crashes (D15); anything
-// else is not done.
-func containerFailure(p *unstructured.Unstructured, stage Stage, events []unstructured.Unstructured,
+// else is not done. With the model's snapshots on, a refused pod's crash loop whose last run ended
+// StartError is not done either (K6): GKE refused its restore and is falling back to a cold start —
+// the operator gives the snapshot up, and a StartError with nothing to restore still fails.
+func containerFailure(p *unstructured.Unstructured, stage Stage, snaps snapState, events []unstructured.Unstructured,
 	now time.Time,
 ) (d Diagnosis, done bool) {
 	for _, cs := range containerStatuses(p) {
@@ -405,6 +713,9 @@ func containerFailure(p *unstructured.Unstructured, stage Stage, events []unstru
 					t.ExitCode = int32(code)
 				}
 				d.Last = &t
+			}
+			if startErrorLoop(snaps, p, d.Last) {
+				continue // a refused restore's StartError is no failure (K6)
 			}
 			return d, true
 		case "InvalidImageName":
@@ -431,6 +742,9 @@ func containerFailure(p *unstructured.Unstructured, stage Stage, events []unstru
 		if restarts < 2 || !ok || code == 0 {
 			continue
 		}
+		if startErrorLoop(snaps, p, &Termination{Reason: firstString(term, "reason")}) {
+			continue // a refused restore's StartError is no failure (K6)
+		}
 		ev := latestEvent(eventsAbout(events, p.GetName()), func(o map[string]any) bool {
 			return o["reason"] == "BackOff"
 		})
@@ -447,6 +761,16 @@ func containerFailure(p *unstructured.Unstructured, stage Stage, events []unstru
 		return d, true
 	}
 	return Diagnosis{}, false
+}
+
+// startErrorLoop says whether a crash loop's StartError is no failure (K6): only for a pod with
+// something to restore or GKE's warning (snaps.excuses), and only when its last run ended
+// StartError — a loop of another reason, or a pod with nothing to restore, fails as in v0.3.
+func startErrorLoop(snaps snapState, p *unstructured.Unstructured, last *Termination) bool {
+	if last == nil || last.Reason != TerminationStartError {
+		return false
+	}
+	return snaps.excuses(p.GetName())
 }
 
 // imagePull classifies a pod whose image pull is failing. The message is the registry's own error:

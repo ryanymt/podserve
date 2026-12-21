@@ -16,6 +16,7 @@ import (
 
 	"github.com/ryanymt/podserve/pkg/hf"
 	"github.com/ryanymt/podserve/pkg/kube"
+	"github.com/ryanymt/podserve/pkg/render/launcher"
 )
 
 // defaultDeps is the real outside world. Spine file (P01 T1; P02 T2 adds the shared rest.Config, the
@@ -45,10 +46,11 @@ func defaultDeps() deps {
 			cmd.Stdout, cmd.Stderr, cmd.Stdin = stdout, stderr, os.Stdin
 			return cmd.Run()
 		},
-		Output:  runOutput,
-		Now:     time.Now,
-		Sleep:   time.Sleep,
-		Version: version,
+		Output:   runOutput,
+		Launcher: launcher.Files(),
+		Now:      time.Now,
+		Sleep:    time.Sleep,
+		Version:  version,
 	}
 }
 

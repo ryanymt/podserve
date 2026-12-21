@@ -36,6 +36,9 @@ type Recorder interface {
 	// Woke and Slept count one wake-up and one sleep.
 	Woke(model string)
 	Slept(model string)
+	// PoolSilent counts one sleep cancelled because the operator's answers through the model's pool
+	// didn't come within DrainAnswerLimit of the drain (v0.4, P06 D16; operator.md "Sleep", step 5).
+	PoolSilent(model string)
 	// Gone is called when the model is no longer there.
 	Gone(model string)
 }
@@ -53,6 +56,7 @@ type noRecorder struct{}
 func (noRecorder) Seen(string, *v1alpha1.LastStart) {}
 func (noRecorder) Woke(string)                      {}
 func (noRecorder) Slept(string)                     {}
+func (noRecorder) PoolSilent(string)                {}
 func (noRecorder) Gone(string)                      {}
 
 // Metrics is what the page shows: one entry per model it has seen, kept from its first Seen to its
@@ -72,6 +76,7 @@ type modelMetrics struct {
 	stages  map[v1alpha1.Stage]int64
 	wakes   int64
 	sleeps  int64
+	silent  int64 // sleeps cancelled because the pool didn't answer (v0.4)
 	answers map[string]int64
 }
 
@@ -133,6 +138,18 @@ func (m *Metrics) Slept(model string) {
 	defer m.mu.Unlock()
 	if e := m.models[model]; e != nil {
 		e.sleeps++
+	}
+}
+
+// PoolSilent implements Recorder. A count for a model that isn't known is dropped.
+func (m *Metrics) PoolSilent(model string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.models[model]; e != nil {
+		e.silent++
 	}
 }
 
@@ -199,7 +216,7 @@ func (m *Metrics) text() []byte {
 	return b.Bytes()
 }
 
-// render writes the page into b: the four metrics as operator.md lays them out, models by name,
+// render writes the page into b: the five metrics as operator.md lays them out, models by name,
 // codes by name. It must run with m.mu held; a nil *Metrics has no models and needs none.
 func (m *Metrics) render(b *bytes.Buffer) {
 	var models map[string]*modelMetrics
@@ -232,6 +249,12 @@ func (m *Metrics) render(b *bytes.Buffer) {
 	writeHelpType(b, platform.MetricSleeps, "Times the model went to sleep, since the operator started.", "counter")
 	for _, name := range names {
 		writeSample(b, platform.MetricSleeps, models[name].sleeps, [2]string{"model", name})
+	}
+
+	writeHelpType(b, platform.MetricPoolSilent,
+		"Times a sleep was cancelled because the operator's answers through the model's pool didn't come, since the operator started.", "counter")
+	for _, name := range names {
+		writeSample(b, platform.MetricPoolSilent, models[name].silent, [2]string{"model", name})
 	}
 
 	writeHelpType(b, platform.MetricAnswers,

@@ -1,0 +1,230 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "action": "Scheduling",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T07:01:33.772590Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "f1-56c957ff8c-jtskg",
+                "namespace": "podserve",
+                "resourceVersion": "1797750093753135016",
+                "uid": "6e8d20c8-aae2-4814-ac7c-527a7a4c688a"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "0/4 nodes are available: 1 Insufficient memory, 3 node(s) didn't match Pod's node affinity/selector. preemption: 0/4 nodes are available: 1 No preemption victims found for incoming pod, 3 Preemption is not helpful for scheduling.",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T07:01:33Z",
+                "name": "f1-56c957ff8c-jtskg.18f2e42f763daae3",
+                "namespace": "podserve",
+                "resourceVersion": "1797750093815935021",
+                "uid": "ba24d3d8-a4eb-4bd1-b583-7d3ba7498171"
+            },
+            "reason": "FailedScheduling",
+            "reportingComponent": "gke.io/optimize-utilization-scheduler",
+            "reportingInstance": "gke.io/optimize-utilization-scheduler-gke-c889e193f2bc4108b1de-7b70-fa5a-vm",
+            "source": {},
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T07:01:34.369691Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "f1-56c957ff8c-jtskg",
+                "namespace": "podserve",
+                "resourceVersion": "1797750093809855016",
+                "uid": "6e8d20c8-aae2-4814-ac7c-527a7a4c688a"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned podserve/f1-56c957ff8c-jtskg to gk3-podserve-nap-w7olq9he-e72bf27a-snbd",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T07:01:34Z",
+                "name": "f1-56c957ff8c-jtskg.18f2e42f99d4cb0b",
+                "namespace": "podserve",
+                "resourceVersion": "1797750094381823020",
+                "uid": "69c60bb9-4c04-46ac-8781-8c8adb6c9405"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "gke.io/optimize-utilization-scheduler",
+            "reportingInstance": "gke.io/optimize-utilization-scheduler-gke-c889e193f2bc4108b1de-7b70-fa5a-vm",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T07:01:36Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{vllm}",
+                "kind": "Pod",
+                "name": "f1-56c957ff8c-jtskg",
+                "namespace": "podserve",
+                "resourceVersion": "1797750094365231016",
+                "uid": "6e8d20c8-aae2-4814-ac7c-527a7a4c688a"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T07:01:36Z",
+            "message": "Container image \"us-central1-docker.pkg.dev/PROJECT_ID/podserve/fetch@sha256:845b1b01bef7883cdd1012e2c7030bd363acf8e6ed764cd84b62a6c092c6ab23\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T07:01:36Z",
+                "name": "f1-56c957ff8c-jtskg.18f2e4302d3b7266",
+                "namespace": "podserve",
+                "resourceVersion": "1797750096851663018",
+                "uid": "a27c9dd3-48cb-4c42-9ebe-e4e2f745349e"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd",
+            "source": {
+                "component": "kubelet",
+                "host": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T07:01:36Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{vllm}",
+                "kind": "Pod",
+                "name": "f1-56c957ff8c-jtskg",
+                "namespace": "podserve",
+                "resourceVersion": "1797750094365231016",
+                "uid": "6e8d20c8-aae2-4814-ac7c-527a7a4c688a"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T07:01:36Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T07:01:36Z",
+                "name": "f1-56c957ff8c-jtskg.18f2e43030bb25ba",
+                "namespace": "podserve",
+                "resourceVersion": "1797750096912383005",
+                "uid": "456b647e-ae3b-41d8-97c8-6a7280a28e38"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd",
+            "source": {
+                "component": "kubelet",
+                "host": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T07:01:43Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{vllm}",
+                "kind": "Pod",
+                "name": "f1-56c957ff8c-jtskg",
+                "namespace": "podserve",
+                "resourceVersion": "1797750094365231016",
+                "uid": "6e8d20c8-aae2-4814-ac7c-527a7a4c688a"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T07:01:43Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T07:01:43Z",
+                "name": "f1-56c957ff8c-jtskg.18f2e431b52ead2b",
+                "namespace": "podserve",
+                "resourceVersion": "1797750103441791000",
+                "uid": "efdee8ff-018b-4ef7-a219-fc40aef935df"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd",
+            "source": {
+                "component": "kubelet",
+                "host": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 3,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T07:01:46Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{vllm}",
+                "kind": "Pod",
+                "name": "f1-56c957ff8c-jtskg",
+                "namespace": "podserve",
+                "resourceVersion": "1797750094365231016",
+                "uid": "6e8d20c8-aae2-4814-ac7c-527a7a4c688a"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T07:01:50Z",
+            "message": "Startup probe failed: Get \"http://10.32.1.71:8081/started\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T07:01:46Z",
+                "name": "f1-56c957ff8c-jtskg.18f2e432795b1230",
+                "namespace": "podserve",
+                "resourceVersion": "1797750110735679024",
+                "uid": "5ed29167-b456-49be-8836-77e90d734dff"
+            },
+            "reason": "Unhealthy",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd",
+            "source": {
+                "component": "kubelet",
+                "host": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T07:01:51Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "f1-56c957ff8c-jtskg",
+                "namespace": "podserve",
+                "resourceVersion": "1797750111406543016",
+                "uid": "6e8d20c8-aae2-4814-ac7c-527a7a4c688a"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T07:01:51Z",
+            "message": "Successfully restored the pod from PodSnapshot podserve/666c5674-c686-481d-94ed-317554c1cc14",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T07:01:51Z",
+                "name": "f1-56c957ff8c-jtskg.18f2e433923dad1c",
+                "namespace": "podserve",
+                "resourceVersion": "1797750111434431016",
+                "uid": "076847cf-c1b9-4c07-9ed8-483ead2907a2"
+            },
+            "reason": "GKEPodSnapshotting",
+            "reportingComponent": "gke-pod-snapshots",
+            "reportingInstance": "",
+            "source": {
+                "component": "gke-pod-snapshots"
+            },
+            "type": "Normal"
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

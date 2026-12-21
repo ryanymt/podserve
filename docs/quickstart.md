@@ -79,10 +79,13 @@ terraform -chdir=deploy/terraform output -json > platform.json
 `apply` shows its plan and asks for `yes`. It takes about **10 minutes**; the cluster is 8 of them.
 It creates:
 - **Network:** a VPC, a private subnet with Cloud NAT and Private Google Access, and a proxy-only
-  subnet for the internal load balancer. Nodes have no public IPs.
-- **Cluster:** a regional GKE Autopilot cluster with private nodes and Workload Identity. Its
-  control plane is reached through its DNS endpoint.
-- **Storage:** a Cloud Storage bucket for model weights.
+  subnet for the internal load balancer. Nodes have no public IPs. Cloud NAT carries the downloads from
+  the Hub, one copy of a model's weights per new revision: about $0.045 per GB (about $0.70 for Qwen3-8B).
+  Everything else reaches Google's services through Private Google Access.
+- **Cluster:** a regional GKE Autopilot cluster, on GKE 1.37 or later, with private nodes and Workload Identity. Its
+  control plane is reached through its DNS endpoint. GKE's Pod snapshots are on; they cost nothing until a model
+  uses them.
+- **Storage:** three Cloud Storage buckets: model weights, vLLM's compile caches, and Pod snapshots.
 - **Artifact Registry:** a Docker Hub mirror (the vLLM image comes through it) and a repository
   for podserve's own images.
 - **Secret Manager:** a secret for a Hugging Face token. It is empty; you need it only for gated
@@ -90,7 +93,7 @@ It creates:
 - **Identity:** permissions for the three workloads (`podserve-fetch`, `podserve-model`,
   `podserve-operator`), as Workload Identity principals, so there are no service-account keys.
   Plus a node service account and a Cloud Build service account.
-- **Monitoring:** the Cloud Monitoring dashboard "podserve - model service".
+- **Monitoring:** three Cloud Monitoring dashboards: "podserve - model service", "podserve - capacity" and "podserve - cold start".
 
 It creates **no GPU capacity.** Autopilot adds a GPU machine when a model's pod asks for one, and
 removes it when the pod goes.
@@ -150,15 +153,19 @@ goes on, since quota in use can free up. `deploy` prints each stage as it happen
 
 | Stage | Took | What's happening |
 |---|---|---|
-| `fetch` | 4:58 | A Job copies 16 GB of safetensors from the Hub into your bucket, pinned to the commit |
-| `node` | 2:13 | Autopilot provisions a spot g2-standard-8 with one L4 |
+| `fetch` | 2:15 | A Job copies 16 GB of safetensors from the Hub into your bucket, pinned to the commit |
+| `node` | 2:34 | Autopilot provisions a g2-standard-8 with one L4 (on demand in this run) |
 | `image` | 0:05 | The node pulls vLLM through your Docker Hub mirror (about 2 min on a cold mirror) |
-| `loading` | 4:47 | vLLM streams the weights from GCS, profiles memory, and warms up |
-| `route` | 0:15 | The operator probes the model through the gateway until a request reaches it |
-| **Ready** | **12:22** | Total wall time (including 4 s to record the `ModelService`) |
+| `loading` | 4:12 | vLLM streams the weights from GCS, compiles the model and captures its CUDA graphs, and warms up |
+| `route` | 0:34 | The operator probes the model through the gateway until a request reaches it |
+| **Ready** | **9:47** | Total wall time (including 7 s to record the `ModelService`) |
 
-A second deploy of the same model and revision skips the copy: a cached redeploy took 6:55
-(on-demand: `fetch` 0:05, `node` 1:53, `image` 0:05, `loading` 4:36, `route` 0:11).
+The first start of a model also stores vLLM's compile cache in your cache bucket (about 45 MiB for Qwen3-8B), so
+every later start of the same revision and settings skips the compile, about a minute.
+
+A second deploy of the same model and revision skips the copy and the compile: in a cached redeploy, on demand,
+`fetch` took 0:01, `image` 0:05, `loading` 2:46 and `route` 0:31, plus the `node` stage (about 2:30, and 14:40
+in that run, when Google had no L4 to give for a while).
 
 While it waits, `deploy` also prints why, under the current stage, each time the reason changes.
 Two examples:
@@ -179,7 +186,7 @@ model's phase, its stage and the reason at any time.
 
 The operator does the work; `deploy` shows its progress. The load balancer programs a new model's
 route in the background while the pod starts, so the final `route` stage typically finishes in
-under a minute (measured 5–46 s) once vLLM is serving.
+under a minute (measured 5–46 s) once vLLM is serving. Deploying two models at once, we saw 3:11 and 4:25.
 
 ### Talk to it
 
@@ -224,14 +231,43 @@ no GPU when nobody uses it:
 ```
 
 - **Under load,** more pods start when requests queue, up to `--max-replicas`. Each needs a GPU from your quota. They go again
-  after 5 quiet minutes. A new pod takes as long as a first start without the download: 5 min 37 s in our run.
+  after 5 quiet minutes. A new pod took 3:36 and 4:47 from its creation to Ready in our runs: the new node (0:46 and 2:06), then `loading`.
 - **With no request for `--idle-after`,** the model goes to sleep: no pods, and Autopilot removes the GPU node. `./podserve
   status qwen3-8b` says `Idle`. The smallest value is 5 minutes.
-- **The next request wakes it.** It takes minutes, not seconds (about 7 in our runs, on demand, and longer when no GPU is free), and until then clients
-  get a `503`. Retry on it, unless its code is `model_stopped`. `status` shows how long each stage took.
+- **The next request wakes it.** It takes minutes, not seconds (5:43 and 6:43 in our runs, on demand, and longer when no GPU
+  is free), and until then clients get a `503` with the code `model_waking`. Retry on it, unless its code is
+  `model_stopped`. `status` shows how long each stage took: most of a wake is the new GPU node (2:29 and 3:36) and
+  `loading` (about 2:35). The sleeping model keeps its route, so the last stage, `route`, is the load balancer
+  learning the new pod: 28 to 47 s, and about 2 minutes when the pod lands in a zone the model hasn't used yet.
 - **With `--min-replicas 1`** the model scales out, and always keeps one pod.
 
 Running this on a model that has a fixed number of pods restarts its pods.
+
+**Keep the node while it sleeps** with `--warm-node` (and `--min-replicas 0`). Autopilot keeps the model's GPU node,
+so a wake skips the new node: 2:32 to the first answer in our run, against about 6 minutes. You pay for the node
+while the model sleeps: a g2-standard-8 with one L4, $0.85 an hour at list price on demand in us-central1, plus
+Autopilot's premium for the node.
+
+### Optional: start from a snapshot
+
+```bash
+./podserve deploy hf://Qwen/Qwen3-8B --snapshots --min-replicas 0 --max-replicas 2
+```
+
+The model runs under GKE Sandbox, and its first start saves a Pod snapshot of the running vLLM (about 18 GiB in the
+snapshot bucket). Every later start of the same pod restores it: `loading` took about 20 seconds in our runs,
+instead of about 2:35, and the pod was Ready about 28 seconds after its node came. `./podserve status` says whether
+a start was `cold` or `restored`.
+- **The first start is slower:** about 7 minutes of `loading`, then 34 seconds to save the snapshot.
+- **A restore needs the same pod on the same machine type.** The pod needs a g2-standard-12, which Google runs
+  out of more often than a g2-standard-8, and which costs more ($1.00 an hour at list price on demand in
+  us-central1, against $0.85). Moving the model between spot and on demand, or getting a bigger
+  machine during a stockout, starts it cold, and that start saves another snapshot.
+- **One GPU only.** A model on two GPUs can't use snapshots.
+- A request you send through `./podserve port-forward qwen3-8b` while its first start runs may be part of the
+  snapshot.
+
+`./podserve caches` shows what is kept for each model revision: its weights, compile caches and snapshots.
 
 **The other two dashboards:** *podserve - capacity* shows pods asked for against ready, node startup time, and wakes and sleeps.
 *podserve - cold start* shows the seconds of each stage of a model's latest start.
@@ -243,7 +279,7 @@ Running this on a model that has a fixed number of pods restarts its pods.
 ```
 
 The plan picks two L4s with tensor parallelism and the model's full 40,960-token context. It took
-20:22 to Ready the first time. When you're done with it, `./podserve delete qwen3-14b`.
+20:22 to Ready the first time, and 13:06 with its weights already cached. When you're done with it, `./podserve delete qwen3-14b`.
 
 ## 8. Clean up
 
@@ -259,9 +295,10 @@ terraform -chdir=deploy/terraform destroy
   `destroy` can't delete the network while one is left.
 
 - **`podserve delete`** removes the model's objects. Its pods are gone in seconds, and Autopilot
-  releases the GPU machine about two minutes later. The cached weights stay in the bucket.
+  releases the GPU machine about two minutes later. The cached weights, compile caches and snapshots stay, for the
+  next deploy; `docs/design/cli.md` ("Removing one revision's cache") shows how to remove them by hand.
 - **`destroy`** asks for `yes` and takes about **6 minutes**. It removes everything `apply` created,
-  model bucket included.
+  the three buckets included.
 - **What remains:**
   - the Terraform state bucket from step 4: `gcloud storage rm -r gs://$PROJECT-podserve-tfstate`
     removes it;

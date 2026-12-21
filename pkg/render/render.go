@@ -1,9 +1,12 @@
 package render
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +25,7 @@ const (
 	serverComponent         = "server"
 	gpuTaintKey             = "nvidia.com/gpu"
 	nodeSelectorAccelerator = "cloud.google.com/gke-accelerator"
+	nodeSelectorGPUCount    = "cloud.google.com/gke-accelerator-count"
 	nodeSelectorGPUDriver   = "cloud.google.com/gke-gpu-driver-version"
 	nodeSelectorSpot        = "cloud.google.com/gke-spot"
 )
@@ -56,9 +60,19 @@ func Serving(in Input, owner Owner) (*appsv1.Deployment, *corev1.Service, *unstr
 		platform.ModelLabel:     name,
 		platform.RevisionLabel:  in.Revision,
 	}
-	podLabels := make(map[string]string, len(servingLabels))
+	podLabels := make(map[string]string, len(servingLabels)+2)
 	for k, v := range servingLabels {
 		podLabels[k] = v
+	}
+	// The pool's label selects the model's pods (D16) and the cache key names what they compiled
+	// with (K9); both are on every template, whatever the levers. With snapshots on, the snapshot
+	// group names what the pods restore as (K38): the model and its gVisor cache key, one snapshot
+	// per group.
+	key := CacheKey(in)
+	podLabels[platform.PoolLabel(name)] = platform.PoolLabelValue
+	podLabels[platform.CacheKeyLabel] = key
+	if SnapshotsOn(in) {
+		podLabels[platform.SnapshotGroupLabel] = platform.SnapshotGroup(name, key)
 	}
 	metricLabels := make(map[string]string, len(servingLabels)-1)
 	for k, v := range servingLabels {
@@ -149,14 +163,23 @@ func Serving(in Input, owner Owner) (*appsv1.Deployment, *corev1.Service, *unstr
 	return dep, svc, pm, nil
 }
 
-// podSpec is the serving pod: the podserve-model identity, the pinned vLLM container and its shm
-// volume, on the accelerator the profile chose. An on-demand pod names the one GPU toleration
-// (P05 V4): Autopilot's webhook adds the rest, and nothing owns what it adds, so a pod moved from
-// spot to on-demand kept spot's until podserve named its own. A spot pod names none.
+// podSpec is the serving pod: the podserve-model identity, the pinned vLLM container, its shm
+// volume and the compile cache's (D10), on the accelerator the profile chose. The pod needs no
+// Kubernetes API, so it mounts no service-account token: the launcher takes its GCS token from the
+// GKE metadata server, and no token lands in a snapshot. An on-demand pod names the one GPU
+// toleration (P05 V4): Autopilot's webhook adds the rest, and nothing owns what it adds, so a pod
+// moved from spot to on-demand kept spot's until podserve named its own. A spot pod names none.
+// With Pod snapshots on (v0.4, D2) the pod is sandboxed: GKE saves a pod's sandbox, so only one
+// under gVisor has a snapshot, and it leaves the driver-version selector out — a sandbox GPU node
+// is labelled with its driver's version, never latest (K33), and the pod takes the sandbox's.
 func podSpec(in Input) corev1.PodSpec {
+	snapshots := SnapshotsOn(in)
 	nodeSelector := map[string]string{
 		nodeSelectorAccelerator: in.Profile.GPUType,
-		nodeSelectorGPUDriver:   "latest",
+		nodeSelectorGPUCount:    strconv.Itoa(in.Profile.GPUCount),
+	}
+	if !snapshots {
+		nodeSelector[nodeSelectorGPUDriver] = "latest"
 	}
 	onDemand := in.Service.Spec.Accelerator.Spot != nil && !*in.Service.Spec.Accelerator.Spot
 	if !onDemand {
@@ -173,85 +196,226 @@ func podSpec(in Input) corev1.PodSpec {
 	}
 
 	_, grace := drainSeconds(in.Service)
+	var runtimeClass *string
+	if snapshots {
+		rc := platform.RuntimeGVisor
+		runtimeClass = &rc
+	}
 	return corev1.PodSpec{
 		ServiceAccountName:            platform.ModelSA,
+		AutomountServiceAccountToken:  ptr(false),
 		EnableServiceLinks:            ptr(false),
 		TerminationGracePeriodSeconds: ptr(grace),
+		RuntimeClassName:              runtimeClass,
 		NodeSelector:                  nodeSelector,
 		Tolerations:                   tolerations,
 		Containers:                    []corev1.Container{vllmContainer(in)},
-		Volumes: []corev1.Volume{{
-			Name: "shm",
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{
-					Medium:    corev1.StorageMediumMemory,
-					SizeLimit: resource.NewQuantity(8<<30, resource.BinarySI),
+		Volumes: []corev1.Volume{
+			{
+				Name: "shm",
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{
+						Medium:    corev1.StorageMediumMemory,
+						SizeLimit: resource.NewQuantity(8<<30, resource.BinarySI),
+					},
 				},
 			},
-		}},
+			{
+				Name: platform.CacheVolume,
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{
+						SizeLimit: ptr(resource.MustParse(platform.CacheVolumeSize)),
+					},
+				},
+			},
+		},
 	}
 }
 
-// vllmContainer is the serving container: vLLM reads the model straight from GCS, sized for the
-// profile's shape. Arguments podserve owns come first, in a fixed order; spec.engine.extraArgs
-// follow as given.
+// vllmContainer is the serving container: the launcher runs vLLM as its child (v0.4, P06 D10), so
+// the command is `python3 -c SOURCE` and vLLM's command line follows the launcher's flags and a
+// "--". The probes ask the launcher, not vLLM: /started says the start is done, / says it serves.
 func vllmContainer(in Input) corev1.Container {
-	loaderExtra := map[string]any{"memory_limit": int64(4 << 30)}
-	if in.Profile.TensorParallelSize > 1 {
-		loaderExtra["distributed"] = true // only TP>1 needs the runai_streamer sharding setup
+	env := []corev1.EnvVar{
+		{Name: "HF_HUB_OFFLINE", Value: "1"},
+		{Name: "VLLM_CACHE_ROOT", Value: platform.CacheRoot},
 	}
-	extra, err := json.Marshal(loaderExtra) // map keys sorted, no spaces
-	if err != nil {
-		panic("render: model-loader-extra-config: " + err.Error()) // constant map: cannot fail
+	// A restored pod has a new IP, so vLLM's workers talk over loopback (v0.4, D8).
+	if SnapshotsOn(in) {
+		env = append(env, corev1.EnvVar{Name: "VLLM_HOST_IP", Value: "127.0.0.1"})
 	}
 
+	// The launcher's flags, then "--" and the engine's command line (docs/design/platform.md
+	// "The launcher"): the env hash always, the cache's bucket and key with the lever on, the
+	// read-ahead's folders with its lever on, and the restart and save with snapshots on.
+	args := []string{"--env-hash=" + EnvHash(env)}
+	if in.Platform.Levers.CompileCache {
+		args = append(args, "--cache-bucket="+in.Platform.CacheBucket, "--cache-key="+CacheKey(in))
+	}
+	if in.Platform.Levers.ReadAhead {
+		args = append(args, "--read-ahead="+in.Launcher.AheadDirs)
+	}
+	if SnapshotsOn(in) {
+		args = append(args, "--snapshot")
+	}
+	args = append(args, "--")
+	args = append(args, engineArgs(in)...)
+
+	return corev1.Container{
+		Name:    "vllm",
+		Image:   in.Platform.VLLMImage,
+		Command: []string{"python3", "-c", in.Launcher.Source},
+		Args:    args,
+		Env:     env,
+		Ports: []corev1.ContainerPort{
+			{Name: "http", ContainerPort: platform.ServingPort},
+			{Name: "launcher", ContainerPort: platform.LauncherPort},
+		},
+		StartupProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: "/started", Port: intstr.FromString("launcher")},
+			},
+			PeriodSeconds:    2,
+			TimeoutSeconds:   2,
+			FailureThreshold: 900, // 30 minutes, as v0.3's startup probe
+		},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: "/", Port: intstr.FromString("launcher")},
+			},
+			PeriodSeconds:    2,
+			TimeoutSeconds:   2,
+			FailureThreshold: 2,
+		},
+		Resources: containerResources(in),
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "shm", MountPath: "/dev/shm"},
+			{Name: platform.CacheVolume, MountPath: platform.CacheMountPath},
+		},
+	}
+}
+
+// containerResources is the serving container's requests and limits. With Pod snapshots on the pod
+// is Guaranteed (v0.4, K36): limits equal requests for cpu and memory, so GKE can save the pod,
+// and the memory is the GPU shape's snapshotMemory where the shape has one (28Gi on one L4) — the
+// save held 22.9 GiB, more than the shape's own memory leaves. Otherwise, as v0.3: requests only,
+// and the GPUs as the only limit (an extended resource's request is its limit).
+func containerResources(in Input) corev1.ResourceRequirements {
+	memory := in.Profile.Shape.Memory
+	if SnapshotsOn(in) && in.Profile.Shape.SnapshotMemory != "" {
+		memory = in.Profile.Shape.SnapshotMemory
+	}
+	requests := corev1.ResourceList{
+		corev1.ResourceCPU:              resource.MustParse(in.Profile.Shape.CPU),
+		corev1.ResourceMemory:           resource.MustParse(memory),
+		corev1.ResourceEphemeralStorage: resource.MustParse("10Gi"),
+	}
+	limits := corev1.ResourceList{
+		"nvidia.com/gpu": *resource.NewQuantity(int64(in.Profile.GPUCount), resource.BinarySI),
+	}
+	if SnapshotsOn(in) {
+		limits[corev1.ResourceCPU] = requests[corev1.ResourceCPU]
+		limits[corev1.ResourceMemory] = requests[corev1.ResourceMemory]
+	}
+	return corev1.ResourceRequirements{Requests: requests, Limits: limits}
+}
+
+// engineArgs is the engine's command line, what follows the launcher's "--" (docs/design/platform.md
+// "The model's pod (v0.4, P06)"): `vllm serve` and the model's URI, then podserve's own arguments in
+// a fixed order — the loader's config, the graph sizes, the served name through the port, and
+// --shutdown-timeout — and spec.engine.extraArgs last, as given.
+func engineArgs(in Input) []string {
 	args := []string{
+		"vllm", "serve",
 		platform.ModelURI(in.Platform.Bucket, in.Repo, in.Revision),
 		"--load-format=runai_streamer",
-		"--model-loader-extra-config=" + string(extra),
-		"--served-model-name=" + in.Service.Spec.ServedModelName,
-		"--tensor-parallel-size=" + strconv.Itoa(in.Profile.TensorParallelSize),
-		"--max-model-len=" + strconv.Itoa(in.Profile.MaxModelLen),
-		fmt.Sprintf("--gpu-memory-utilization=0.%02d", in.Profile.GPUMemoryPercent),
-		"--dtype=" + in.Profile.Dtype,
-		"--port=" + strconv.Itoa(platform.ServingPort),
+		"--model-loader-extra-config=" + loaderConfig(in),
 	}
+	// The graph sizes come right after the loader's config, so a podserve flag always ends their
+	// list.
+	if sizes := in.Platform.Levers.CUDAGraphSizes; len(sizes) > 0 {
+		args = append(args, "--cudagraph-capture-sizes")
+		for _, n := range sizes {
+			args = append(args, strconv.Itoa(n))
+		}
+	}
+	args = append(args,
+		"--served-model-name="+in.Service.Spec.ServedModelName,
+		"--tensor-parallel-size="+strconv.Itoa(in.Profile.TensorParallelSize),
+		"--max-model-len="+strconv.Itoa(in.Profile.MaxModelLen),
+		fmt.Sprintf("--gpu-memory-utilization=0.%02d", in.Profile.GPUMemoryPercent),
+		"--dtype="+in.Profile.Dtype,
+		"--port="+strconv.Itoa(platform.ServingPort),
+	)
 	// The last of podserve's own arguments (D3): with autoscaling, a stopping pod finishes its
 	// running requests for this long before it goes.
 	if drain, _ := drainSeconds(in.Service); drain > 0 {
 		args = append(args, fmt.Sprintf("--shutdown-timeout=%d", drain))
 	}
-	args = append(args, in.Service.Spec.Engine.ExtraArgs...)
+	return append(args, in.Service.Spec.Engine.ExtraArgs...)
+}
 
-	probe := corev1.Probe{
-		ProbeHandler: corev1.ProbeHandler{
-			HTTPGet: &corev1.HTTPGetAction{Path: "/health", Port: intstr.FromString("http")},
-		},
-		PeriodSeconds: 10,
+// loaderConfig is --model-loader-extra-config's JSON, sorted keys and no spaces (Go's json.Marshal
+// of a map): the streamer's memory limit always, its concurrency with the lever on, and the
+// sharding setup with tensor parallelism above 1.
+func loaderConfig(in Input) string {
+	extra := map[string]any{"memory_limit": int64(4 << 30)}
+	if in.Platform.Levers.StreamerConcurrency > 0 {
+		extra["concurrency"] = in.Platform.Levers.StreamerConcurrency
 	}
-	startup := probe
-	startup.FailureThreshold = 180
+	if in.Profile.TensorParallelSize > 1 {
+		extra["distributed"] = true // only TP>1 needs the runai_streamer sharding setup
+	}
+	b, err := json.Marshal(extra)
+	if err != nil {
+		panic("render: model-loader-extra-config: " + err.Error()) // constant map: cannot fail
+	}
+	return string(b)
+}
 
-	return corev1.Container{
-		Name:           "vllm",
-		Image:          in.Platform.VLLMImage,
-		Args:           args,
-		Env:            []corev1.EnvVar{{Name: "HF_HUB_OFFLINE", Value: "1"}},
-		Ports:          []corev1.ContainerPort{{Name: "http", ContainerPort: platform.ServingPort}},
-		StartupProbe:   &startup,
-		ReadinessProbe: &probe,
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:              resource.MustParse(in.Profile.Shape.CPU),
-				corev1.ResourceMemory:           resource.MustParse(in.Profile.Shape.Memory),
-				corev1.ResourceEphemeralStorage: resource.MustParse("10Gi"),
-			},
-			Limits: corev1.ResourceList{
-				"nvidia.com/gpu": *resource.NewQuantity(int64(in.Profile.GPUCount), resource.BinarySI),
-			},
-		},
-		VolumeMounts: []corev1.VolumeMount{{Name: "shm", MountPath: "/dev/shm"}},
+// CacheKey is the compile cache's key for one model (K9): platform.CacheKey of the serving image's
+// digest, the profile's GPU type, the runtime class, the repo and revision, and the engine's
+// arguments after the model's URI — everything that changes what vLLM compiles, in order. The
+// served name, the port and --shutdown-timeout change nothing compiled and stay out. The runtime
+// class is gvisor with Pod snapshots on (v0.4, D8), so a snapshot pod never shares a compile cache
+// with a runc one, and runc otherwise.
+func CacheKey(in Input) string {
+	engine := engineArgs(in)
+	var args []string
+	for _, a := range engine[3:] {
+		if strings.HasPrefix(a, "--served-model-name=") || strings.HasPrefix(a, "--port=") ||
+			strings.HasPrefix(a, "--shutdown-timeout=") {
+			continue
+		}
+		args = append(args, a)
 	}
+	runtimeClass := platform.RuntimeRunc
+	if SnapshotsOn(in) {
+		runtimeClass = platform.RuntimeGVisor
+	}
+	return platform.CacheKey(platform.CacheKeyInputs{
+		VLLMImageDigest: platform.ImageDigest(in.Platform.VLLMImage),
+		GPUType:         in.Profile.GPUType,
+		RuntimeClass:    runtimeClass,
+		Repo:            in.Repo,
+		Revision:        in.Revision,
+		Args:            args,
+	})
+}
+
+// EnvHash is the environment's identity for the launcher (D10): the first 12 hex characters of the
+// SHA-256 of one NAME=VALUE line per variable, in order. GKE's snapshot hash doesn't cover a pod's
+// environment; the command line, which the launcher records, does.
+func EnvHash(env []corev1.EnvVar) string {
+	var b strings.Builder
+	for _, e := range env {
+		b.WriteString(e.Name)
+		b.WriteByte('=')
+		b.WriteString(e.Value)
+		b.WriteByte('\n')
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 // replicas is the Deployment's count: none while spec.autoscaling is set (D15), whatever

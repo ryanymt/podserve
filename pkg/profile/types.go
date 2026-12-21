@@ -55,6 +55,9 @@ type Shape struct {
 	MachineType string `json:"machineType"`
 	CPU         string `json:"cpu"`
 	Memory      string `json:"memory"`
+	// SnapshotMemory is the memory of a pod with Pod snapshots on (v0.4, P06 K36), on a shape that can
+	// have them; "" elsewhere. A save or a restore holds the GPU's memory in the pod's.
+	SnapshotMemory string `json:"snapshotMemory,omitempty"`
 }
 
 // Architectures is the set of text-generation architectures the pinned vLLM supports.

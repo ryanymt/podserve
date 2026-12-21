@@ -183,7 +183,8 @@ def plan(model, req, catalog, archs):
                 s = shapes[t]
                 return {
                     "gpuType": g["type"], "gpuCount": t,
-                    "shape": {"gpus": s["gpus"], "machineType": s["machineType"], "cpu": str(s["cpu"]), "memory": str(s["memory"])},
+                    "shape": {"gpus": s["gpus"], "machineType": s["machineType"], "cpu": str(s["cpu"]), "memory": str(s["memory"]),
+                              **({"snapshotMemory": str(s["snapshotMemory"])} if s.get("snapshotMemory") else {})},
                     "tensorParallelSize": t, "dtype": dtype, "maxModelLen": max_len, "gpuMemoryPercent": pct,
                     "deployable": bool(g["deployable"]),
                     "weightsBytes": weights, "kvBytesPerToken": kv_per_token, "kvCacheBytes": free * t,

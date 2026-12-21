@@ -1,0 +1,308 @@
+{
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+        "annotations": {
+            "dev.gvisor.spec.mount.cache.options": "rw,rprivate",
+            "dev.gvisor.spec.mount.cache.share": "container",
+            "dev.gvisor.spec.mount.cache.type": "bind"
+        },
+        "creationTimestamp": "2026-12-20T06:59:03Z",
+        "generateName": "f2-6bc75b756d-",
+        "generation": 1,
+        "labels": {
+            "pod-template-hash": "6bc75b756d",
+            "podserve.dev/cache-key": "f2",
+            "podserve.dev/model": "f2",
+            "podserve.dev/t1": "cpu",
+            "topology.kubernetes.io/region": "us-central1",
+            "topology.kubernetes.io/zone": "us-central1-c"
+        },
+        "name": "f2-6bc75b756d-kxspb",
+        "namespace": "podserve",
+        "ownerReferences": [
+            {
+                "apiVersion": "apps/v1",
+                "blockOwnerDeletion": true,
+                "controller": true,
+                "kind": "ReplicaSet",
+                "name": "f2-6bc75b756d",
+                "uid": "2dfe333d-fa87-4e52-ab13-04b247c2ac58"
+            }
+        ],
+        "resourceVersion": "1797750053496175013",
+        "uid": "941848c6-4db4-4b8a-b5bf-28ec0eafbc16"
+    },
+    "spec": {
+        "automountServiceAccountToken": false,
+        "containers": [
+            {
+                "command": [
+                    "python3",
+                    "-c",
+                    "\"\"\"P06 T1 (D8), the launcher without a sidecar: python3 -c SRC COMMAND... It reads the image's small files ahead (whole trees from T1_AHEAD, or the folders listed in T1_AHEAD_DIRS), gets the compile cache from GCS (the\nmetadata server's token and plain HTTPS, so no library), starts the engine, stores the cache after a miss, takes the snapshot, checks one real\ncompletion, and answers :8081: / is 200 while the engine may have traffic, /started once its /health has passed, /report always.\"\"\"\nimport http.server, io, json, os, signal, socket, subprocess, sys, tarfile, threading, time, urllib.error, urllib.request\nE = os.environ; ROOT = E.get(\"VLLM_CACHE_ROOT\", \"\"); BUCKET, KEY = E.get(\"T1_BUCKET\", \"\"), E.get(\"T1_KEY\", \"\"); CP = \"/proc/gvisor/checkpoint\"; AHEAD = [d for d in E.get(\"T1_AHEAD\", \"\").split(\":\") if d]\nDIRS = E.get(\"T1_AHEAD_DIRS\", \"\")  # base64 of a gzipped list of folders, one a line: read their own small files, not their subfolders\n\nT0 = time.monotonic(); state = {\"started\": False, \"ready\": False, \"cache\": \"off\", \"checkpoint\": \"off\", \"engine_starts\": 0}; asked = threading.Event()\ndef say(ev, **k): print(json.dumps({\"launcher\": ev, \"s\": round(time.monotonic() - T0, 2), \"host\": socket.gethostname(), **k}), flush=True)\ndef http_(url, data=None, headers={}, timeout=5, method=None):\n    with urllib.request.urlopen(urllib.request.Request(url, data=data, headers=headers, method=method), timeout=timeout) as r: return r.read()\ndef healthy():\n    try: http_(\"http://127.0.0.1:8000/health\", timeout=2); return True\n    except OSError: return False\nclass H(http.server.BaseHTTPRequestHandler):\n    def log_message(self, *a): pass\n    def do_GET(self):\n        ok = {\"/\": lambda: state[\"ready\"] and healthy(), \"/started\": lambda: state[\"started\"], \"/report\": lambda: True}.get(self.path, lambda: False)()\n        if self.path == \"/started\" and ok: asked.set()\n        b = json.dumps(state).encode(); self.send_response(200 if ok else 503); self.send_header(\"Content-Length\", str(len(b))); self.end_headers(); self.wfile.write(b)\ndef token(): return json.loads(http_(\"http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token\", headers={\"Metadata-Flavor\": \"Google\"}))[\"access_token\"]\ndef fetch():\n    t = time.monotonic()\n    try:\n        b = http_(f\"https://storage.googleapis.com/storage/v1/b/{BUCKET}/o/{urllib.request.quote(KEY, safe='')}?alt=media\", headers={\"Authorization\": \"Bearer \" + token()}, timeout=30); d = time.monotonic() - t\n        os.makedirs(ROOT, exist_ok=True); tarfile.open(fileobj=io.BytesIO(b)).extractall(ROOT, filter=\"data\"); state[\"cache\"] = \"hit\"; say(\"cache\", state=\"hit\", bytes=len(b), download_s=round(d, 2), unpack_s=round(time.monotonic() - t - d, 2))\n    except urllib.error.HTTPError as e: state[\"cache\"] = \"miss\" if e.code == 404 else \"error\"; say(\"cache\", state=state[\"cache\"], code=e.code, seconds=round(time.monotonic() - t, 2))\n    except Exception as e: state[\"cache\"] = \"error\"; say(\"cache\", state=\"error\", err=type(e).__name__ + \": \" + str(e)[:120])\ndef store():\n    t = time.monotonic(); f = io.BytesIO()\n    try:\n        with tarfile.open(fileobj=f, mode=\"w\") as tar: tar.add(ROOT, \".\")\n        p = time.monotonic() - t\n        http_(f\"https://storage.googleapis.com/upload/storage/v1/b/{BUCKET}/o?uploadType=media\u0026ifGenerationMatch=0\u0026name={urllib.request.quote(KEY, safe='')}\", f.getvalue(), {\"Authorization\": \"Bearer \" + token(), \"Content-Type\": \"application/x-tar\"}, 60)\n        state[\"cache\"] = \"stored\"; say(\"cache\", state=\"stored\", bytes=len(f.getvalue()), pack_s=round(p, 2), upload_s=round(time.monotonic() - t - p, 2))\n    except urllib.error.HTTPError as e: state[\"cache\"] = \"already there\" if e.code == 412 else \"not stored\"; say(\"cache\", state=state[\"cache\"], code=e.code)\n    except Exception as e: state[\"cache\"] = \"not stored\"; say(\"cache\", state=\"not stored\", err=type(e).__name__ + \": \" + str(e)[:120])\ndef ahead():\n    import concurrent.futures as cf; t = time.monotonic(); n = [0, 0, 0]\n    def one(p):\n        try:\n            if os.path.getsize(p) \u003c 1 \u003c\u003c 20:\n                with open(p, \"rb\", buffering=0) as f: n[1] += len(f.read()); n[0] += 1\n        except OSError: pass\n    with cf.ThreadPoolExecutor(64) as ex:\n        for top in AHEAD:\n            for d, _, fs in os.walk(top): n[2] += len(fs); [ex.submit(one, os.path.join(d, x)) for x in fs]\n        if DIRS:\n            import base64, gzip\n            for d in gzip.decompress(base64.b64decode(DIRS)).decode().split(\"\\n\"):\n                try: fs = [e.path for e in os.scandir(d) if e.is_file(follow_symlinks=False)]\n                except OSError: continue\n                n[2] += len(fs); [ex.submit(one, x) for x in fs]\n        w = time.monotonic() - t\n    say(\"read_ahead\", files=n[0], seen=n[2], mb=n[1] \u003e\u003e 20, walk_s=round(w, 2), seconds=round(time.monotonic() - t, 2))\nchild = None\ndef start():\n    global child\n    state[\"engine_starts\"] += 1; child = subprocess.Popen(sys.argv[1:]); say(\"engine\", pid=child.pid, n=state[\"engine_starts\"])\ndef main():\n    if AHEAD or DIRS: threading.Thread(target=ahead, daemon=True).start()\n    if BUCKET: fetch()\n    start()\n    while not healthy():\n        if child.poll() is not None:\n            if state[\"cache\"] != \"hit\": return\n            say(\"rejected\", code=child.returncode); subprocess.run([\"rm\", \"-rf\", ROOT]); state[\"cache\"] = \"rejected\"; start()\n        time.sleep(0.5)\n    say(\"healthy\")\n    if state[\"cache\"] == \"miss\": store()\n    state[\"started\"] = True; asked.wait(60)\n    if os.path.exists(CP):\n        t = time.time(); say(\"trigger\"); time.sleep(0.2)\n        try:\n            with open(CP, \"r+\") as f: f.write(\"1\"); f.flush(); res = f.read().strip()\n        except OSError as e: res = \"error: %s\" % e\n        state[\"checkpoint\"] = res; say(\"resumed\", result=res, wall_s=round(time.time() - t, 2))\n    body = json.dumps({\"model\": E.get(\"T1_SERVED\", \"x\"), \"prompt\": \"ping\", \"max_tokens\": 1}).encode(); t = time.time()\n    while child.poll() is None:\n        try: http_(\"http://127.0.0.1:8000/v1/completions\", body, {\"Content-Type\": \"application/json\"}, 120); break\n        except OSError: time.sleep(0.2)\n    state[\"ready\"] = True; say(\"ready\", first_completion_s=round(time.time() - t, 2))\nfor s in (signal.SIGTERM, signal.SIGINT): signal.signal(s, lambda n, f: child and child.send_signal(n))\nsrv = http.server.ThreadingHTTPServer((\"\", 8081), H); threading.Thread(target=srv.serve_forever, daemon=True).start()\nw = threading.Thread(target=main, daemon=True); w.start()\nwhile w.is_alive() or (child and child.poll() is None): time.sleep(0.2)\nrc = child.returncode; say(\"engine_exit\", code=rc); sys.exit(rc if rc \u003e= 0 else 128 - rc)\n",
+                    "python3",
+                    "-c",
+                    "import os,time,sys\nB=bytearray(os.urandom(1\u003c\u003c20)*256); os.makedirs(os.environ['VLLM_CACHE_ROOT'],exist_ok=True); open(os.environ['VLLM_CACHE_ROOT']+'/compiled','w').write('x'*1000)\ntime.sleep(15)\n\"\"\"A stand-in for a vLLM pod on an ordinary node (P06 T1, the keeper): it answers completions and shows the metrics the\nendpoint picker reads. Port 8000 serves; port 8081 answers the readiness probe, 503 while /tmp/notready exists and for the first READY_AFTER seconds.\n/tmp/metrics, when present, replaces the metrics shown (to play a loaded pod).\"\"\"\nimport http.server, json, os, socket, threading, time\nH = socket.gethostname(); N = [0]; T0 = time.time() + float(os.environ.get(\"READY_AFTER\", 0))\nM = \"\\n\".join(f'vllm:{k}{{engine=\"0\",model_name=\"x\"}} 0' for k in (\"num_requests_running\", \"num_requests_waiting\", \"kv_cache_usage_perc\")) + \"\\n\"\nclass S(http.server.BaseHTTPRequestHandler):\n    protocol_version = \"HTTP/1.1\"\n    def log_message(self, *a): pass\n    def _send(self, code, body, ct=\"application/json\"):\n        b = body.encode(); self.send_response(code); self.send_header(\"Content-Type\", ct); self.send_header(\"Content-Length\", str(len(b)))\n        self.send_header(\"x-pod\", H); self.end_headers(); self.wfile.write(b)\n    def do_GET(self):\n        if self.server.server_port == 8081: return self._send(503 if os.path.exists(\"/tmp/notready\") or time.time() \u003c T0 else 200, \"{}\")\n        if self.path == \"/metrics\": return self._send(200, open(\"/tmp/metrics\").read() if os.path.exists(\"/tmp/metrics\") else M, \"text/plain; version=0.0.4\")\n        self._send(200, json.dumps({\"served\": N[0]}) if self.path == \"/count\" else \"{}\")\n    def do_POST(self):\n        self.rfile.read(int(self.headers.get(\"Content-Length\", 0))); N[0] += 1\n        self._send(200, json.dumps({\"object\": \"text_completion\", \"model\": \"fake\", \"choices\": [{\"index\": 0, \"text\": \"pong\", \"finish_reason\": \"length\"}]}))\nfor p in (8000,):\n    s = http.server.ThreadingHTTPServer((\"\", p), S); threading.Thread(target=s.serve_forever).start()\n",
+                    "x"
+                ],
+                "env": [
+                    {
+                        "name": "VLLM_CACHE_ROOT",
+                        "value": "/cache/vllm"
+                    },
+                    {
+                        "name": "T1_SERVED",
+                        "value": "f2"
+                    },
+                    {
+                        "name": "T1_BUCKET",
+                        "value": "CACHE_BUCKET"
+                    },
+                    {
+                        "name": "T1_KEY",
+                        "value": "cpu1-f2"
+                    },
+                    {
+                        "name": "T1_AHEAD"
+                    }
+                ],
+                "image": "us-central1-docker.pkg.dev/PROJECT_ID/podserve/fetch@sha256:845b1b01bef7883cdd1012e2c7030bd363acf8e6ed764cd84b62a6c092c6ab23",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "vllm",
+                "ports": [
+                    {
+                        "containerPort": 8000,
+                        "name": "http",
+                        "protocol": "TCP"
+                    }
+                ],
+                "readinessProbe": {
+                    "failureThreshold": 2,
+                    "httpGet": {
+                        "path": "/",
+                        "port": 8081,
+                        "scheme": "HTTP"
+                    },
+                    "periodSeconds": 2,
+                    "successThreshold": 1,
+                    "timeoutSeconds": 2
+                },
+                "resources": {
+                    "limits": {
+                        "cpu": "500m",
+                        "memory": "1Gi"
+                    },
+                    "requests": {
+                        "cpu": "500m",
+                        "memory": "1Gi"
+                    }
+                },
+                "securityContext": {
+                    "capabilities": {
+                        "drop": [
+                            "NET_RAW"
+                        ]
+                    }
+                },
+                "startupProbe": {
+                    "failureThreshold": 900,
+                    "httpGet": {
+                        "path": "/started",
+                        "port": 8081,
+                        "scheme": "HTTP"
+                    },
+                    "periodSeconds": 2,
+                    "successThreshold": 1,
+                    "timeoutSeconds": 2
+                },
+                "terminationMessagePath": "/dev/termination-log",
+                "terminationMessagePolicy": "File",
+                "volumeMounts": [
+                    {
+                        "mountPath": "/cache",
+                        "name": "cache"
+                    }
+                ]
+            }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "enableServiceLinks": false,
+        "nodeName": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd",
+        "nodeSelector": {
+            "cloud.google.com/machine-family": "n2",
+            "cloud.google.com/pods-per-node": "any",
+            "sandbox.gke.io/runtime": "gvisor"
+        },
+        "preemptionPolicy": "PreemptLowerPriority",
+        "priority": 0,
+        "restartPolicy": "Always",
+        "runtimeClassName": "gvisor",
+        "schedulerName": "gke.io/optimize-utilization-scheduler",
+        "securityContext": {},
+        "serviceAccount": "podserve-model",
+        "serviceAccountName": "podserve-model",
+        "terminationGracePeriodSeconds": 5,
+        "tolerations": [
+            {
+                "effect": "NoSchedule",
+                "key": "cloud.google.com/machine-family",
+                "operator": "Equal",
+                "value": "n2"
+            },
+            {
+                "effect": "NoSchedule",
+                "key": "kubernetes.io/arch",
+                "operator": "Equal",
+                "value": "amd64"
+            },
+            {
+                "effect": "NoSchedule",
+                "key": "cloud.google.com/pods-per-node",
+                "operator": "Equal",
+                "value": "any"
+            },
+            {
+                "effect": "NoExecute",
+                "key": "node.kubernetes.io/not-ready",
+                "operator": "Exists",
+                "tolerationSeconds": 300
+            },
+            {
+                "effect": "NoExecute",
+                "key": "node.kubernetes.io/unreachable",
+                "operator": "Exists",
+                "tolerationSeconds": 300
+            },
+            {
+                "effect": "NoSchedule",
+                "key": "sandbox.gke.io/runtime",
+                "operator": "Equal",
+                "value": "gvisor"
+            }
+        ],
+        "volumes": [
+            {
+                "emptyDir": {
+                    "sizeLimit": "1Gi"
+                },
+                "name": "cache"
+            }
+        ]
+    },
+    "status": {
+        "allocatedResources": {
+            "cpu": "500m",
+            "memory": "1Gi"
+        },
+        "conditions": [
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-20T07:00:28Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodReadyToStartContainers"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-20T07:00:27Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "Initialized"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-20T07:00:53Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "Ready"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-20T07:00:53Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "ContainersReady"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-20T07:00:27Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodScheduled"
+            }
+        ],
+        "containerStatuses": [
+            {
+                "allocatedResources": {
+                    "cpu": "500m",
+                    "memory": "1Gi"
+                },
+                "containerID": "containerd://e0589eb7f94ce034c96488cf8532dfd4a2d5c1adbf45a4ce564b6ee58dac84a6",
+                "image": "sha256:a24a208dde140d9ff4d55d3180be5ae9355958a8467e0b5bc7ea7462987673ff",
+                "imageID": "us-central1-docker.pkg.dev/PROJECT_ID/podserve/fetch@sha256:845b1b01bef7883cdd1012e2c7030bd363acf8e6ed764cd84b62a6c092c6ab23",
+                "lastState": {},
+                "name": "vllm",
+                "ready": true,
+                "resources": {
+                    "limits": {
+                        "cpu": "500m",
+                        "memory": "1Gi"
+                    },
+                    "requests": {
+                        "cpu": "500m",
+                        "memory": "1Gi"
+                    }
+                },
+                "restartCount": 0,
+                "started": true,
+                "state": {
+                    "running": {
+                        "startedAt": "2026-12-20T07:00:31Z"
+                    }
+                },
+                "user": {
+                    "linux": {
+                        "gid": 0,
+                        "supplementalGroups": [
+                            0
+                        ],
+                        "uid": 0
+                    }
+                },
+                "volumeMounts": [
+                    {
+                        "mountPath": "/cache",
+                        "name": "cache"
+                    }
+                ]
+            }
+        ],
+        "hostIP": "10.10.15.200",
+        "hostIPs": [
+            {
+                "ip": "10.10.15.200"
+            }
+        ],
+        "observedGeneration": 1,
+        "phase": "Running",
+        "podIP": "10.32.1.68",
+        "podIPs": [
+            {
+                "ip": "10.32.1.68"
+            }
+        ],
+        "qosClass": "Guaranteed",
+        "resources": {
+            "limits": {
+                "cpu": "500m",
+                "memory": "1Gi"
+            },
+            "requests": {
+                "cpu": "489m",
+                "memory": "1Gi"
+            }
+        },
+        "startTime": "2026-12-20T07:00:27Z"
+    }
+}

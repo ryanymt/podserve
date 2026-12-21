@@ -211,21 +211,28 @@ func TestNewUsesThePublicHub(t *testing.T) {
 	}
 }
 
-func TestLargestFetchFile(t *testing.T) {
+func TestFetchScratchBytes(t *testing.T) {
 	for repo := range map[string]bool{"Qwen/Qwen3-8B": true, "JackFram/llama-160m": true, "mistralai/Ministral-8B-Instruct-2410": true} {
 		f, err := hffixture.Load(repo)
 		if err != nil {
 			t.Fatal(err)
 		}
 		m, _ := f.Model(false)
-		var want int64
+		// v0.4 (P06 D12): the two largest files the fetch copies, since one downloads while the other uploads.
+		var first, second int64
 		for _, file := range m.Files {
-			if platform.FetchFileAllowed(file.Name) && file.Size > want {
-				want = file.Size
+			if !platform.FetchFileAllowed(file.Name) {
+				continue
+			}
+			if file.Size > first {
+				first, second = file.Size, first
+			} else if file.Size > second {
+				second = file.Size
 			}
 		}
-		if got := hf.LargestFetchFile(m); got != want || got == 0 {
-			t.Errorf("%s: LargestFetchFile = %d, want %d", repo, got, want)
+		want := first + second
+		if got := hf.FetchScratchBytes(m); got != want || got == 0 {
+			t.Errorf("%s: FetchScratchBytes = %d, want %d", repo, got, want)
 		}
 	}
 }

@@ -42,13 +42,14 @@ var (
 type fakeRecorder struct {
 	seen  int
 	start *v1alpha1.LastStart
-	calls []string // "woke qwen3-8b", "slept qwen3-8b", "gone qwen3-8b"
+	calls []string // "woke qwen3-8b", "slept qwen3-8b", "gone qwen3-8b", "pool-silent qwen3-8b" (v0.4)
 }
 
 func (f *fakeRecorder) Seen(_ string, s *v1alpha1.LastStart) { f.seen, f.start = f.seen+1, s }
 func (f *fakeRecorder) Woke(m string)                        { f.calls = append(f.calls, "woke "+m) }
 func (f *fakeRecorder) Slept(m string)                       { f.calls = append(f.calls, "slept "+m) }
 func (f *fakeRecorder) Gone(m string)                        { f.calls = append(f.calls, "gone "+m) }
+func (f *fakeRecorder) PoolSilent(m string)                  { f.calls = append(f.calls, "pool-silent "+m) }
 
 // fakeLoads is the pods' metrics: pod i has loads[i], or errs[i]; a pod past either list has nothing to do and
 // has finished nothing.
@@ -187,12 +188,12 @@ func (h *harness) verbs(resource string, reads bool) []string {
 	return out
 }
 
-// newOperator puts a new operator process in place of the reconciler: the same cluster, and nothing remembered. Its
-// Hub refuses to answer, so whatever still works needs no plan.
+// newOperator puts a new operator process in place of the reconciler: the same cluster, the same pod (v0.4), and
+// nothing remembered. Its Hub refuses to answer, so whatever still works needs no plan.
 func (h *harness) newOperator() {
 	old := h.r
 	h.r = &operator.Reconciler{Kube: old.Kube, GCP: old.GCP, Prober: old.Prober, Clock: old.Clock, Version: old.Version,
-		PodMetrics: old.PodMetrics, Recorder: old.Recorder,
+		PodMetrics: old.PodMetrics, Recorder: old.Recorder, PodName: old.PodName, Launchers: old.Launchers,
 		Hubs: func(string) modelservice.Hub { return noHub{} }}
 }
 

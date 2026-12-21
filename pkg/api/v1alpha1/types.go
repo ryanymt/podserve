@@ -89,6 +89,15 @@ type ModelServiceSpec struct {
 	// keeps Replicas pods.
 	// +optional
 	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
+
+	// Snapshots starts the model's pods from a GKE Pod snapshot of its own first start (v0.4, P06 D8):
+	// true or false, or unset for the platform's default (podSnapshots in the platform ConfigMap, from
+	// Terraform's pod_snapshots, off unless set; K34). Only a model on one GPU can have them: Validate
+	// refuses true with an accelerator count above 1, the operator refuses it when the plan gives
+	// tensor parallelism above 1, and the platform's default doesn't apply there. A pod with snapshots
+	// runs under GKE Sandbox (gVisor) and is Guaranteed (docs/design/platform.md "Pod snapshots").
+	// +optional
+	Snapshots *bool `json:"snapshots,omitempty"`
 }
 
 // AutoscalingSpec bounds the serving pods of a model that scales with its traffic (P05 D4).
@@ -115,6 +124,13 @@ type AutoscalingSpec struct {
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$`
 	// +optional
 	IdleAfter string `json:"idleAfter,omitempty"`
+
+	// WarmNode keeps a GPU node ready for the model while it is Idle (v0.4, P06 D6): an active
+	// CapacityBuffer shaped from the model's Deployment, so a wake needn't wait for a node. The node is
+	// billed while the model sleeps. Only with MinReplicas 0, and refused on a cluster that doesn't
+	// serve the CapacityBuffer kind (docs/design/operator.md).
+	// +optional
+	WarmNode bool `json:"warmNode,omitempty"`
 }
 
 // ModelSource names a model revision.
@@ -172,7 +188,7 @@ type EngineSpec struct {
 
 	// ExtraArgs are passed to `vllm serve` after podserve's own arguments. Arguments podserve sets
 	// itself (model, served name, tensor parallelism, context length, memory, dtype, load format,
-	// port) are rejected; see docs/design/modelservice.md.
+	// port, CUDA graph sizes) are rejected; see docs/design/modelservice.md.
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	ExtraArgs []string `json:"extraArgs,omitempty"`
@@ -223,7 +239,7 @@ type ModelServiceStatus struct {
 	// +optional
 	Attempt *Attempt `json:"attempt,omitempty"`
 
-	// Stage is where the model is: fetch, node, image, loading, route, ready, idle or stopped.
+	// Stage is where the model is: fetch, node, image, loading, snapshot (v0.4), route, ready, idle or stopped.
 	// +optional
 	Stage Stage `json:"stage,omitempty"`
 
@@ -255,6 +271,13 @@ type ModelServiceStatus struct {
 	// model that v0.2's operator started has none.
 	// +optional
 	LastStart *LastStart `json:"lastStart,omitempty"`
+
+	// CacheKey is the key of the model's engine configuration (v0.4, P06 D13, K9): its compile cache is
+	// stored under it, its pods carry it as the podserve.dev/cache-key label, and its revision's
+	// ModelCache keeps one entry per key. The operator writes it on each pass that renders the model.
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	CacheKey string `json:"cacheKey,omitempty"`
 }
 
 // LastStart is one start of the model: a deploy, a restart, a wake-up, or a recovery after its pods
@@ -279,6 +302,12 @@ type LastStart struct {
 	// +kubebuilder:validation:MaxItems=20
 	// +optional
 	Stages []StartStage `json:"stages,omitempty"`
+
+	// Engine is how the start's pods began (v0.4, P06 D9): restored, when every Ready pod of the
+	// model's floor had GKE's PodRestored condition at the pass that ended the start, or cold. Set when
+	// the start ends Ready: absent while it runs, for a start that failed, and before v0.4.
+	// +optional
+	Engine StartEngine `json:"engine,omitempty"`
 }
 
 // MaxStartStages bounds LastStart.Stages (its MaxItems).
@@ -286,7 +315,7 @@ const MaxStartStages = 20
 
 // StartStage is one visit of a start to a stage.
 type StartStage struct {
-	// Stage is fetch, node, image, loading or route.
+	// Stage is fetch, node, image, loading, snapshot (v0.4) or route.
 	Stage Stage `json:"stage"`
 
 	// StartedAt is when the operator first saw the start at this stage.
@@ -311,6 +340,15 @@ const (
 	StartRestart StartKind = "restart" // a new restarted-at annotation on the same generation
 	StartWake    StartKind = "wake"    // a request for an Idle model
 	StartRecover StartKind = "recover" // a Ready model with fewer Ready pods than its floor
+)
+
+// StartEngine is how a start's pods began (v0.4, P06 D9; docs/design/modelservice.md "The last start").
+// +kubebuilder:validation:Enum=cold;restored
+type StartEngine string
+
+const (
+	EngineCold     StartEngine = "cold"     // a pod of the floor loaded the model itself
+	EngineRestored StartEngine = "restored" // every Ready pod of the floor was restored from a Pod snapshot
 )
 
 // Attempt identifies one deploy attempt: the generation and the restarted-at annotation it serves.
@@ -346,6 +384,11 @@ type FetchStatus struct {
 	// Code is the fetch Job's error code when Outcome is failed, e.g. GATED_NO_TOKEN.
 	// +optional
 	Code string `json:"code,omitempty"`
+
+	// Bytes is what the fetch copied into GCS, from its done event (v0.4, P06 AC6). Only a copied
+	// fetch has it: a reused or cached one copied nothing.
+	// +optional
+	Bytes int64 `json:"bytes,omitempty"`
 }
 
 // Failure records why an attempt failed. The CLI prints it and maps Kind to its exit code.
@@ -379,7 +422,7 @@ type Failure struct {
 }
 
 // Stage is where an attempt is (docs/design/modelservice.md).
-// +kubebuilder:validation:Enum=fetch;node;image;loading;route;ready;idle;stopped
+// +kubebuilder:validation:Enum=fetch;node;image;loading;snapshot;route;ready;idle;stopped
 type Stage string
 
 const (
@@ -387,10 +430,12 @@ const (
 	StageNode    Stage = "node"
 	StageImage   Stage = "image"
 	StageLoading Stage = "loading"
-	StageRoute   Stage = "route" // the pods are ready; waiting for a request through the Gateway to reach the model (D11)
-	StageReady   Stage = "ready"
-	StageIdle    Stage = "idle"    // asleep: the route is gone and the Deployment is at zero (v0.3)
-	StageStopped Stage = "stopped" // Failed, and the Deployment has zero replicas
+	// StageSnapshot (v0.4, P06 D9, K5): a pod has started and is frozen while GKE saves its Pod snapshot.
+	StageSnapshot Stage = "snapshot"
+	StageRoute    Stage = "route" // the pods are ready; waiting for a request through the Gateway to reach the model (D11)
+	StageReady    Stage = "ready"
+	StageIdle     Stage = "idle"    // asleep: the route is gone and the Deployment is at zero (v0.3)
+	StageStopped  Stage = "stopped" // Failed, and the Deployment has zero replicas
 )
 
 // FetchOutcome is the fetch Job's outcome for an attempt.

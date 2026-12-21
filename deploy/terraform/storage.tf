@@ -14,8 +14,58 @@ resource "google_storage_bucket" "models" {
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
 
+  # A fetch uploads a large file in parts; one killed mid-file leaves parts that bill until aborted (D12).
+  lifecycle_rule {
+    condition {
+      age = 1
+    }
+    action {
+      type = "AbortIncompleteMultipartUpload"
+    }
+  }
+
   soft_delete_policy {
     retention_duration_seconds = 0 # deleted weights must not keep billing
+  }
+
+  depends_on = [google_project_service.services]
+}
+
+# Pod snapshots (P06 D2): GKE writes each one here, about 19 GiB for an 8B model on an L4. GKE asks for
+# a hierarchical namespace and no soft delete. The bucket is separate from the weights and from the
+# compile cache, so that no right on those reaches a snapshot (D4). Named as the model bucket is (D-031).
+resource "google_storage_bucket" "snapshots" {
+  name          = "${var.name}-snapshots-${substr(sha256(var.project_id), 0, 12)}"
+  location      = var.region
+  force_destroy = true # AC1: terraform destroy removes the snapshots too
+
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  hierarchical_namespace {
+    enabled = true
+  }
+
+  soft_delete_policy {
+    retention_duration_seconds = 0 # GKE's parallel uploads delete their parts, which must not keep billing
+  }
+
+  depends_on = [google_project_service.services]
+}
+
+# vLLM's compile cache (P06 D4): one archive per cache key, written once by a model pod and read by the
+# next ones. The cache is code that vLLM runs, so it has a bucket of its own, where a model pod may read
+# and create but not replace or delete. Named as the model bucket is (D-031).
+resource "google_storage_bucket" "cache" {
+  name          = "${var.name}-cache-${substr(sha256(var.project_id), 0, 12)}"
+  location      = var.region
+  force_destroy = true # AC1: terraform destroy removes the cache too
+
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  soft_delete_policy {
+    retention_duration_seconds = 0 # a deleted cache must not keep billing
   }
 
   depends_on = [google_project_service.services]

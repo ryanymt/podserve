@@ -71,6 +71,7 @@ func TestInitV02(t *testing.T) {
 			"Building the operator image with Cloud Build...\n" +
 			"Operator image: " + operatorImage + "\n" +
 			"Installed CRD modelservices.podserve.dev\n" +
+			"Installed CRD modelcaches.podserve.dev\n" +
 			"Created namespace podserve and service accounts podserve-fetch, podserve-model\n" +
 			"Saved platform settings to podserve/podserve-platform\n" +
 			"Installed the operator (podserve/podserve-operator)\n" +
@@ -96,7 +97,7 @@ func TestInitV02(t *testing.T) {
 		}
 
 		// Every install object render.Install gives is applied, with its content.
-		objs, err := render.Install(operatorImage, operator.Rules)
+		objs, err := render.Install(operatorImage, operator.Rules, testPlatform.OperatorZone)
 		if err != nil {
 			t.Fatal(err)
 		}

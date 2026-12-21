@@ -61,5 +61,14 @@ resource "google_container_cluster" "podserve" {
     }
   }
 
+  # GKE Pod snapshots (P06 D2, D8): a model pod can start from a saved copy of its own first start.
+  # Switching it on is an update in place. It costs nothing by itself: only a pod that a
+  # PodSnapshotPolicy selects, under GKE Sandbox, is ever saved or restored.
+  addons_config {
+    pod_snapshot_config {
+      enabled = true
+    }
+  }
+
   depends_on = [google_project_service.services]
 }

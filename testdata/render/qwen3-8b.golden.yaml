@@ -1,6 +1,8 @@
 # Render golden (P01 T2): Qwen3-8B, auto profile (1x L4, spot), defaults everywhere.
 # Documents, in order: Record, FetchJob, Deployment, Service, PodMonitoring. Compared as parsed
 # objects with null/empty values pruned (render_test.go). Pod settings are the ones T0 proved live.
+# v0.4 (P06 T2, for T5): the launcher wraps vLLM (testdata/render/launcher/ stands in for it), every
+# lever on (render_test.go's platform), the pool and cache key labels, the cache volume, probes on 8081.
 apiVersion: podserve.dev/v1alpha1
 kind: ModelService
 metadata:
@@ -75,7 +77,7 @@ kind: Deployment
 metadata:
   name: qwen3-8b
   namespace: podserve
-  labels: &labels
+  labels:
     app.kubernetes.io/managed-by: podserve
     app.kubernetes.io/component: server
     podserve.dev/model: qwen3-8b
@@ -96,22 +98,58 @@ spec:
       podserve.dev/model: qwen3-8b
   template:
     metadata:
-      labels: *labels
+      labels:
+        app.kubernetes.io/managed-by: podserve
+        app.kubernetes.io/component: server
+        podserve.dev/model: qwen3-8b
+        podserve.dev/revision: b968826d9c46dd6066d109eabc6255188de91218
+        pool.podserve.dev/qwen3-8b: "true"
+        podserve.dev/cache-key: k196986ea991c911c2824
     spec:
       serviceAccountName: podserve-model
+      automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 25
       nodeSelector:
         cloud.google.com/gke-accelerator: nvidia-l4
+        cloud.google.com/gke-accelerator-count: "1"
         cloud.google.com/gke-gpu-driver-version: latest
         cloud.google.com/gke-spot: "true"
       containers:
       - name: vllm
         image: us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+        command:
+        - python3
+        - -c
+        - |
+          # The launcher's fixture for render's goldens and the CLI's --dry-run test (P06 T2): it stands in for
+          # pkg/render/launcher/launcher.py, so that a change to the launcher changes no golden.
         args:
+        - --env-hash=cde357956cd5
+        - --cache-bucket=podserve-cache-1c7cd944c28c
+        - --cache-key=k196986ea991c911c2824
+        - --read-ahead=RklYVFVSRTogdGhlIHJlYWQtYWhlYWQgbGlzdA==
+        - --
+        - vllm
+        - serve
         - gs://my-project-podserve-models/models/hf/Qwen/Qwen3-8B/b968826d9c46dd6066d109eabc6255188de91218/
         - --load-format=runai_streamer
-        - '--model-loader-extra-config={"memory_limit":4294967296}'
+        - '--model-loader-extra-config={"concurrency":16,"memory_limit":4294967296}'
+        - --cudagraph-capture-sizes
+        - "1"
+        - "2"
+        - "4"
+        - "8"
+        - "16"
+        - "32"
+        - "48"
+        - "64"
+        - "96"
+        - "128"
+        - "192"
+        - "256"
+        - "384"
+        - "512"
         - --served-model-name=Qwen/Qwen3-8B
         - --tensor-parallel-size=1
         - --max-model-len=17408
@@ -120,23 +158,31 @@ spec:
         - --port=8000
         env:
         - {name: HF_HUB_OFFLINE, value: "1"}
+        - {name: VLLM_CACHE_ROOT, value: /cache/vllm}
         ports:
         - {name: http, containerPort: 8000}
+        - {name: launcher, containerPort: 8081}
         resources:
           requests: {cpu: "6", memory: 24Gi, ephemeral-storage: 10Gi}
           limits: {nvidia.com/gpu: "1"}
         startupProbe:
-          httpGet: {path: /health, port: http}
-          periodSeconds: 10
-          failureThreshold: 180
+          httpGet: {path: /started, port: launcher}
+          periodSeconds: 2
+          timeoutSeconds: 2
+          failureThreshold: 900
         readinessProbe:
-          httpGet: {path: /health, port: http}
-          periodSeconds: 10
+          httpGet: {path: /, port: launcher}
+          periodSeconds: 2
+          timeoutSeconds: 2
+          failureThreshold: 2
         volumeMounts:
         - {name: shm, mountPath: /dev/shm}
+        - {name: cache, mountPath: /cache}
       volumes:
       - name: shm
         emptyDir: {medium: Memory, sizeLimit: 8Gi}
+      - name: cache
+        emptyDir: {sizeLimit: 4Gi}
 ---
 apiVersion: v1
 kind: Service

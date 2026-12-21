@@ -50,7 +50,7 @@ func TestDeployAutoscalingFlags(t *testing.T) {
 }
 
 func TestDeployAutoscalingFlagsRefused(t *testing.T) {
-	const both = "podserve: --replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas or --idle-after\n"
+	const both = "podserve: --replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas, --idle-after or --warm-node\n"
 	const file = "podserve: -f FILE cannot be combined with SOURCE or spec flags\n"
 	for name, c := range map[string]struct {
 		args []string

@@ -41,6 +41,12 @@
 // the start deadline's node grace (D13), the replica count and its floor (D15, D16), the sleep and the
 // wake (idle.go; D5-D8), and the operator's own metrics (metrics.go; D10). The constants, reasons,
 // messages and in-memory state they need are below.
+//
+// P06 adds (v0.4, docs/design/operator.md): the label pool (D16: the operator's own pod stands in a model's
+// pool while the model has no Ready pod, and the sleep's five steps), the warm node's buffer (D6), and
+// ModelCache (D7, D13). Spine file (P06 T3): the Role's new rules, the fields, constants, messages and the
+// Launchers interface. T12 builds the label pool and the warm node (label.go, idle.go, reconcile.go,
+// responder.go, probe.go); T13 builds ModelCache (modelcache.go, pkg/kube's report and fetch readers).
 package operator
 
 import (
@@ -49,6 +55,8 @@ import (
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/gcp"
@@ -95,14 +103,50 @@ const (
 	NodeGrace = 15 * time.Minute
 )
 
+// The label pool and the sleep (v0.4, P06 D16; operator.md "The label pool", "Sleep"; the numbers are T1's).
+const (
+	// LabelStreak probes in a row must reach the model, the last at least LabelStreakSpan after the
+	// first, while the label is on and a pod of the newest template is Ready, before the label comes off
+	// (the route review's R5). The same numbers as ReadyStreak, counted on their own.
+	LabelStreak     = 4
+	LabelStreakSpan = 15 * time.Second
+	// PoolWait is the sleep's wait from GoingIdle to the drain when this process has had an answer
+	// through the model's pool within PoolMemory, PoolWaitNew otherwise: the load balancer took 12-25 s to
+	// send to the operator in a zone the pool had used, and 104 s to more than 167 s in a new one.
+	PoolWait    = 60 * time.Second
+	PoolWaitNew = 300 * time.Second
+	PoolMemory  = 6 * time.Hour
+	// DrainAnswerLimit is how long after the drain the operator's answers may take to come (DrainStreak
+	// of them over DrainStreakSpan) before the sleep is cancelled (step 5).
+	DrainAnswerLimit = 60 * time.Second
+	// PoolSweepInterval is how often the stray labels are swept, after the sweep at start (R4).
+	PoolSweepInterval = 10 * time.Minute
+)
+
+// v0.4's log lines (operator.md "The label pool", "Sleep", "ModelCache"), word for word.
+const (
+	// LogNoPodName is logged once, at WARN, when the operator starts without POD_NAME.
+	LogNoPodName = "POD_NAME is not set: the operator stands in no model's pool, and no model goes to sleep"
+	// LogPoolSilent is logged at WARN, with the model, when a sleep is cancelled at step 5.
+	LogPoolSilent = "the operator's answers through the model's pool didn't come after the drain; the model stays up"
+	// LogSweepFailed is logged at WARN, with err, when a sweep of the pool's labels fails; the next one
+	// tries again.
+	LogSweepFailed = "sweeping the pool labels on the operator's pod"
+	// LogNoModelCache is logged once, at WARN, when the cluster doesn't serve ModelCaches.
+	LogNoModelCache = "this cluster has no ModelCache resource; run podserve init from v0.4 to install it: no cache is recorded"
+	// LogModelCacheFailed is logged at WARN, with the model, the cache's name and err, when a ModelCache
+	// can't be read or written. The pass goes on: the record is never a reason for a model to wait.
+	LogModelCacheFailed = "recording the model's cache"
+)
+
 // Reasons the operator adds to v0.1's (docs/design/cli.md, waiting reasons).
 const (
 	ReasonRouteNotReady          = "RouteNotReady"
 	ReasonPlatformNotInitialised = "PlatformNotInitialised"
 	ReasonHubUnavailable         = "HubUnavailable"
-	// ReasonGoingIdle is the reason of a Ready model that is going to sleep (P05 D6): its route is
-	// deleted and its last requests are finishing. It is the only record of that state, so that a
-	// restarted operator goes on with it.
+	// ReasonGoingIdle is the reason of a Ready model that is going to sleep (P05 D6): the operator stands
+	// in its pool and the sleep's steps run (v0.4, D16; until v0.3 its route was deleted). It is the only
+	// record of that state, so that a restarted operator goes on with it.
 	ReasonGoingIdle = "GoingIdle"
 )
 
@@ -121,7 +165,14 @@ const (
 	// The responder's words for a model with minReplicas 0 (P05 D6, D7). %s: the served model name.
 	MsgModelWaking    = "The model '%s' was asleep and is starting, which takes minutes; retry in a moment."
 	MsgModelGoingIdle = "The model '%s' was going to sleep and stays up for this request; retry in a moment."
-	CauseQuota        = " (autoscaler: a scale-up%s hit a quota; this model counts against %s in %s)" // %s: " in <ZONE>" or "", the metric, the region
+	// MsgModelNotReady is the responder's model_not_ready for any other deployed model (v0.4, the route
+	// review's R14: through the pool a model being loaded is routed, so v0.3's "deployed but not routed yet"
+	// is no longer true). %s: the served model name, then the phase (Pending when empty).
+	MsgModelNotReady = "The model '%s' isn't ready to answer yet (phase %s); retry in a moment."
+	// MsgNoCapacityBuffer is the Invalid failure of a model with a warm node on a cluster that doesn't serve
+	// CapacityBuffers (v0.4, P06 D6), as step 4 words a problem: PATH: MESSAGE.
+	MsgNoCapacityBuffer = "spec.autoscaling.warmNode: this cluster doesn't serve CapacityBuffers (autoscaling.x-k8s.io/v1beta1), which the warm node needs"
+	CauseQuota          = " (autoscaler: a scale-up%s hit a quota; this model counts against %s in %s)" // %s: " in <ZONE>" or "", the metric, the region
 	// CauseQuotaSpot is CauseQuota for a spot model (D16, D3; P03 T19 finding 5): the operator can't
 	// read quota values, so it names both metrics. %s: " in <ZONE>" or "", the spot metric, the
 	// region, the on-demand metric.
@@ -144,15 +195,32 @@ type Prober interface {
 }
 
 // ProbeResult is one probe's outcome. Reached is true only for HTTP 200 without ResponderHeader.
-// Responder is true when the answer has ResponderHeader, whatever its status: the gateway has no route to
-// the model (P05 D6). A timeout is neither: a busy model can keep a probe waiting longer than that.
-// Message is RouteNotReady's message when not Reached (MsgResponderHit, MsgOtherStatus or
-// MsgTransport, filled in).
+// Responder is true when the answer has ResponderHeader, whatever its value or status: the operator answered,
+// through the catch-all or the model's pool (P05 D6; v0.4). Pool is true when that value is
+// platform.ResponderPool: the operator answered through the model's pool (v0.4, D16). A timeout is neither:
+// a busy model can keep a probe waiting longer than that. Message is RouteNotReady's message when not
+// Reached (MsgResponderHit, MsgOtherStatus or MsgTransport, filled in).
 type ProbeResult struct {
 	Reached   bool
 	Responder bool
-	Status    int // 0 for a transport error
-	Message   string
+	Pool      bool
+	// Timeout (v0.4) is true when the request went out through the Gateway (written on a connection to it)
+	// and no answer came before the deadline: a backend took it and kept it. The responder answers at once,
+	// so that backend was a model pod, a busy one. Message is MsgTransport's. A connection that fails or is
+	// refused isn't a timeout. T12 sets it (probe.go); the label's streak counts it (operator.md).
+	Timeout bool
+	Status  int // 0 for a transport error
+	Message string
+}
+
+// Launchers is how the operator talks to its model pods' launchers on platform.LauncherPort (v0.4, P06
+// D13, D16); *kube.HTTPLaunchers is the real one.
+type Launchers interface {
+	// Reports reads each pod's GET /report, in pods' order, under kube.LauncherDeadline.
+	Reports(ctx context.Context, pods []unstructured.Unstructured) []kube.PodReport
+	// Drain sends POST /drain to each pod (drain true) or POST /undrain (false); the error names the
+	// first pod that failed. Every pod is asked.
+	Drain(ctx context.Context, pods []unstructured.Unstructured, drain bool) error
 }
 
 // Model is what the responder knows of one ModelService (D19).
@@ -168,7 +236,8 @@ type Model struct {
 }
 
 // Reconciler holds what Reconcile needs. Every field is required except Kube's Logs, Recorder, and
-// PodMetrics for models that never sleep.
+// PodMetrics, PodName and Launchers for models that never sleep. Kube's Discovery is v0.4's: without it
+// the cluster serves no CapacityBuffer and no ModelCache.
 type Reconciler struct {
 	Kube    *kube.Client // its Logs field may be nil: a crash loop is then reported without its log
 	GCP     gcp.API
@@ -181,6 +250,13 @@ type Reconciler struct {
 	PodMetrics kube.PodMetrics
 	// Recorder is told of each model's latest start, its wakes and its sleeps (P05 D10). nil: nobody is.
 	Recorder Recorder
+
+	// PodName is the operator's own pod, from POD_NAME (the downward API; v0.4, P06 D16): the label
+	// pool's labels go on it. "" (a test, a local run): no label is patched and no model goes idle.
+	PodName string
+	// Launchers reads the model pods' launchers and drains them (v0.4, P06 D13, D16). nil: no report is
+	// read and no model goes idle.
+	Launchers Launchers
 
 	// In-memory state, per process (operator.md): the plan of each attempt, keyed by
 	// "<name>/<uid>/<generation>/<restartedAt>", and the last autoscaler query per model name, for
@@ -210,6 +286,31 @@ type Reconciler struct {
 	// written under mu. enqueue is the loop's queue, set by Run; nil until then.
 	requested map[string]time.Time
 	enqueue   func(name string)
+
+	// labels is what this process knows of the label pool's keys on its own pod, by model name (v0.4,
+	// D16): true on, false off, absent unknown. A patch that went through, or the sweep's read, sets it;
+	// a patch that failed makes it unknown. Guarded by mu.
+	labels map[string]bool
+	// pools holds, by model name, when this process last had an answer through the model's pool: a probe
+	// answered with platform.ResponderPool, or a client's request the pool's responder answered
+	// (PoolAnswered). The sleep waits PoolWait within PoolMemory of it, PoolWaitNew otherwise. forget
+	// doesn't clear it. Guarded by mu.
+	pools map[string]time.Time
+	// buffers holds what this process knows of each model's warm-node buffer (D6), by name: true when it
+	// may exist (this process applied it), false when it doesn't (a delete went through, or one found
+	// nothing), absent unknown, which counts as may exist. Guarded by mu.
+	buffers map[string]bool
+	// served caches discovery's answer for a resource (CapacityBuffers, ModelCaches), once per process; a
+	// discovery that failed is asked again by the next pass that needs it. Guarded by mu.
+	served map[schema.GroupVersionResource]bool
+	// cacheStarts holds, by model name, the start (lastStart.startedAt) whose ModelCache entry this
+	// process has touched (T13, operator.md "ModelCache"). Guarded by mu.
+	cacheStarts map[string]time.Time
+	// noCacheLogged is set once LogNoModelCache has been logged: once per process. Guarded by mu.
+	noCacheLogged bool
+	// wants holds the label each model's running pass has decided (T12, label.go), by name, until Reconcile
+	// applies it after a pass that returned no error. Guarded by mu.
+	wants map[string]labelWant
 }
 
 // memory is what one process remembers of one model between passes. All of it may be lost: a restart
@@ -223,6 +324,21 @@ type memory struct {
 	// unread is true while the model's last metrics read had a pod that couldn't be read, so that the
 	// WARN is logged once per change.
 	unread bool
+
+	// label is the label pool's own streak (v0.4, D16; the route review's R5): probes in a row that
+	// reached the model while the label is on and a pod of the newest template is Ready.
+	label streak
+	// drainedAt is when this process told the launchers to drain (the sleep's step 4); zero before.
+	drainedAt time.Time
+	// finished is the finished-request sum at this process's first drain pass, if finishedSet, lowered
+	// when the sum falls (a pod went or restarted): a sum above it cancels the drain (the sleep's step 3,
+	// R11).
+	finished    int64
+	finishedSet bool
+
+	// snap is the model's Pod snapshots as this process keeps them (v0.4, P06 T19; snapshot.go): what it has
+	// seen frozen and since when, what it gave up and deleted, and the snapshot item it last wrote.
+	snap snapshotMemory
 }
 
 // idleClock is how long a model has had nothing to do (D5). The zero value has seen nothing yet: the
@@ -266,6 +382,30 @@ func (r *Reconciler) memoryOf(name string) *memory {
 	return m
 }
 
+// serves says whether the cluster serves a resource (CapacityBuffers, ModelCaches), from discovery
+// (Kube.Serves), asked once per process: the answer is kept in served. A discovery that fails is the
+// caller's error and is asked again next time. T12 (the warm node's check) and T13 (ModelCache) both
+// use it.
+func (r *Reconciler) serves(gvr schema.GroupVersionResource) (bool, error) {
+	r.mu.Lock()
+	v, ok := r.served[gvr]
+	r.mu.Unlock()
+	if ok {
+		return v, nil
+	}
+	v, err := r.Kube.Serves(gvr)
+	if err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.served == nil {
+		r.served = map[schema.GroupVersionResource]bool{}
+	}
+	r.served[gvr] = v
+	return v, nil
+}
+
 // forget drops everything this process remembers of the model called name between passes: for a new
 // attempt, and for a model that is gone.
 func (r *Reconciler) forget(name string) {
@@ -287,8 +427,10 @@ type plan struct {
 var Rules = []rbacv1.PolicyRule{
 	{APIGroups: []string{"podserve.dev"}, Resources: []string{"modelservices"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{"podserve.dev"}, Resources: []string{"modelservices/status"}, Verbs: []string{"get", "update", "patch"}},
+	{APIGroups: []string{"podserve.dev"}, Resources: []string{"modelcaches"}, Verbs: []string{"get", "list", "watch", "create"}},
+	{APIGroups: []string{"podserve.dev"}, Resources: []string{"modelcaches/status"}, Verbs: []string{"get", "update", "patch"}},
 	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "list", "watch"}},
-	{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch"}},
+	{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch", "patch", "delete"}},
 	{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}},
 	{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
@@ -303,6 +445,9 @@ var Rules = []rbacv1.PolicyRule{
 	{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"gateways"}, Verbs: []string{"get", "list", "watch"}},
 	{APIGroups: []string{"networking.gke.io"}, Resources: []string{"healthcheckpolicies", "gcpbackendpolicies"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
+	{APIGroups: []string{"autoscaling.x-k8s.io"}, Resources: []string{"capacitybuffers"}, Verbs: []string{"get", "create", "patch", "delete"}},
+	{APIGroups: []string{"podsnapshot.gke.io"}, Resources: []string{"podsnapshots"}, Verbs: []string{"get", "list", "delete"}},
+	{APIGroups: []string{"podsnapshot.gke.io"}, Resources: []string{"podsnapshotpolicies"}, Verbs: []string{"get", "create", "patch", "delete"}},
 }
 
 // Allows reports whether rules allow verb on resource (with its API group, and subresource as

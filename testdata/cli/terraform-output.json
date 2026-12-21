@@ -1,10 +1,18 @@
 {
   "build_service_account": {"sensitive": false, "type": "string", "value": "podserve-build@my-project.iam.gserviceaccount.com"},
+  "cache_bucket": {"sensitive": false, "type": "string", "value": "podserve-cache-1c7cd944c28c"},
   "cluster_name": {"sensitive": false, "type": "string", "value": "podserve"},
+  "compile_cache": {"sensitive": false, "type": "string", "value": "true"},
+  "cuda_graph_sizes": {"sensitive": false, "type": "string", "value": "1 2 4 8 16 32 48 64 96 128 192 256 384 512"},
   "dockerhub_mirror": {"sensitive": false, "type": "string", "value": "us-central1-docker.pkg.dev/my-project/podserve-dockerhub"},
   "hf_token_secret": {"sensitive": false, "type": "string", "value": "projects/my-project/secrets/podserve-hf-token"},
   "images_repo": {"sensitive": false, "type": "string", "value": "us-central1-docker.pkg.dev/my-project/podserve"},
   "model_bucket": {"sensitive": false, "type": "string", "value": "my-project-podserve-models"},
+  "operator_zone": {"sensitive": false, "type": "string", "value": "us-central1-a"},
   "project_id": {"sensitive": false, "type": "string", "value": "my-project"},
-  "region": {"sensitive": false, "type": "string", "value": "us-central1"}
+  "read_ahead": {"sensitive": false, "type": "string", "value": "true"},
+  "pod_snapshots": {"sensitive": false, "type": "string", "value": "false"},
+  "region": {"sensitive": false, "type": "string", "value": "us-central1"},
+  "snapshot_bucket": {"sensitive": false, "type": "string", "value": "podserve-snapshots-1c7cd944c28c"},
+  "streamer_concurrency": {"sensitive": false, "type": "string", "value": "16"}
 }

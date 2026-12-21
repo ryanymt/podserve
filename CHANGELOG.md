@@ -1,5 +1,101 @@
 # Changelog
 
+## v0.4.0
+
+A model starts faster. A wake on a new node now answers in about 6 minutes, and a wake whose node is still there in
+about 2, against 7 to 10 in v0.3.0. A first deploy takes about 10 minutes, against 12. Two opt-in levers go further:
+Pod snapshots, which restore a started model in about 30 seconds once it has its node, and a warm node, which keeps
+a sleeping model's GPU node for its wake. Upgrading restarts every running model once (see below).
+
+### Measured
+
+Qwen3-8B on one on-demand L4 in us-central1, twice each, on the release's code with its defaults (P05's numbers are
+v0.3.0's):
+
+| Start | v0.4.0 | v0.3.0 |
+|---|---|---|
+| First deploy, `podserve deploy` to Ready | 9:47 and 10:03 | 12:02 |
+| A wake on a new node, the first request to the first answer | 5:43 and 6:43 | 6:54 and 7:18 (a third: 8:16 to Ready) |
+| A wake whose node is still there | 2:10 and 2:10 | 9:45 |
+| A pod added under load, created to Ready | 4:47 and 3:36 | 5:37 for two pods (1 to 3), from the autoscaler's request |
+
+Most of it is the `loading` stage: about 2:35 on a new node and 1:40 on a kept one, against 4:46 to 5:06. The new
+node itself, 2:29 and 3:36 in the two wakes, is now the largest stage of a wake, and it is Google's: when the zone has no L4, a wake
+waits for one.
+
+### Added
+
+- **Faster loading, on by default.** Each is a Terraform variable (`deploy/terraform/variables.tf`), so you can turn
+  one off; changing one restarts the models it affects.
+  - **`compile_cache`:** vLLM's compile cache is kept in a new bucket, once per model revision and settings, and
+    later starts read it instead of compiling: about 1 minute less per start.
+  - **`streamer_concurrency`** (16): the weights are read from GCS with 16 threads.
+  - **`cuda_graph_sizes`:** vLLM captures CUDA graphs for 14 batch sizes up to 512, not 51.
+  - **`read_ahead`:** the model's pod reads the vLLM image's small files before vLLM starts.
+  - With each of them on, the load test's throughput stayed within 5 % of it off.
+- **A faster first fetch.** The copy from the Hub uploads one file while it downloads the next: 2:15 and 2:32 for
+  Qwen3-8B, against 4:39. The status has the bytes copied.
+- **Pod snapshots (opt-in):** `podserve deploy ... --snapshots`, or `pod_snapshots = true` for every model on one GPU.
+  - The model runs under GKE Sandbox (gVisor). Its first start saves a snapshot of the started vLLM, and later starts
+    restore it: `loading` took 18 to 21 seconds, against about 2:35 for a cold start on a new node, and 27 to 29
+    seconds passed from the node to Ready.
+  - The first start is slower (7 minutes of `loading`, and 34 seconds to save), so snapshots are off by default.
+  - **A restore needs the same pod on the same machine type.** GKE matches a snapshot on the pod's arguments and the
+    node's exact machine type: moving a model between spot and on demand, or a node of another size during a
+    stockout, starts it cold, and that start saves another snapshot. The model's pod needs a g2-standard-12, which
+    Google runs out of more often than the g2-standard-8, and which costs more: $1.00 an hour at list price on demand
+    in us-central1, against $0.85.
+  - `podserve status` says whether a start was `cold` or `restored`. A snapshot holds the model's memory. The
+    model's pod is given no secret, and two snapshots we searched for tokens and keys held none.
+  - One GPU only: GKE doesn't snapshot a model with tensor parallelism.
+- **The warm node (opt-in):** `--warm-node` with `--min-replicas 0` keeps the model's GPU node while it sleeps, so
+  its wake skips the new node: 2:32 to the first answer after 15 minutes asleep. The node is billed while the model
+  sleeps: a g2-standard-8 with one L4, $0.85 an hour at list price on demand in us-central1, plus Autopilot's
+  premium for the node.
+- **`podserve caches`** lists what is cached for each model revision: its weights, its compile caches and its
+  snapshots, each with a state, including revisions no model uses any more. `podserve status` shows the model's own.
+
+### Changed
+
+- **A wake keeps its route.** A sleeping model keeps its gateway route, and the operator answers through it, so a
+  wake no longer waits for the load balancer to learn a new backend: the `route` stage of a wake was 28 to 47
+  seconds, against 6:33 in the v0.3.0 validation, and about 2 minutes for a model's first pod in a new zone. A request to a sleeping model still gets `model_waking`.
+- **The weights stay when a model is deleted,** as before, and now so do its compile caches, its ModelCache and its
+  snapshots. `docs/design/cli.md` ("Removing one revision's cache") shows how to remove them.
+- **`--cudagraph-capture-sizes` is podserve's own argument** now. A `ModelService` whose `spec.engine.extraArgs`
+  sets it is refused, and **a running model whose spec sets it stops at the upgrade.** Remove it from the spec.
+
+### Fixed
+
+- `podserve init --help` shows `--config FILE`, not `--config terraform output -json`.
+- The quickstart names all three dashboards and GKE 1.37.
+- The example load-test Job survives a pod that Autopilot preempts (`backoffLimit: 3`).
+
+### Documented
+
+- **The `route` stage of a wake** (`docs/quickstart.md`, `docs/design/operator.md`): how long it takes, and why a
+  model's first pod in a new zone takes longer (up to about 2 minutes).
+- **Cloud NAT** carries one copy of a model's weights per fresh fetch: about $0.045 per GB, once per revision.
+- **`podserve port-forward NAME`** reaches a pod that isn't Ready yet. With snapshots on, a request sent through it
+  during the first start may be part of the snapshot.
+
+### Upgrading from v0.3.0
+
+1. Check out v0.4.0 of this repository, and build its CLI.
+2. `terraform -chdir=deploy/terraform apply`. It adds two buckets (the compile cache and the snapshots), turns on
+   GKE's Pod snapshots on the cluster (an update in place, about 7 minutes; it costs nothing by itself), and adds the
+   levers' variables and outputs.
+3. `terraform -chdir=deploy/terraform output -json > platform.json`, then `./podserve init --config platform.json`
+   from the checkout's root. It installs the new definitions and the new operator.
+
+**Every running model restarts once** with the new operator, since the faster loading changes each model's pod: it
+doesn't answer for the minutes its start takes. After that, only a change to a model's pod restarts it, such as a
+lever's setting. **A model asleep at the upgrade** has no route yet (v0.3.0 deleted it); its first wake creates it,
+so that one wake is as slow as in v0.3.0. Upgrade with `pod_snapshots` off; turn it on later if you want it for
+every model, and every model on one GPU then moves to GKE Sandbox with one cold start.
+
+We haven't run this upgrade on a live cluster; we tested v0.4.0 on a fresh install.
+
 ## v0.3.0
 
 A model can now scale out under load, go to zero when nobody uses it, and wake on the next request. Two new

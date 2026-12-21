@@ -82,6 +82,25 @@ func NotDeployable(res profile.Result) *Refusal {
 	}
 }
 
+// SnapshotsOneGPUCode is podserve's own refusal code for a model whose spec sets spec.snapshots to true
+// and whose plan puts it on more than one GPU (v0.4, P06 K35): GKE can't snapshot it.
+const SnapshotsOneGPUCode = "SNAPSHOTS_NEED_ONE_GPU"
+
+// SnapshotsRefusalMessage is that refusal's message, with the plan's GPU count.
+const SnapshotsRefusalMessage = "spec.snapshots: GKE can't snapshot a model on more than one GPU, and the plan puts this one on %d"
+
+// SnapshotsRefusal refuses a plan that puts a model whose spec sets spec.snapshots to true
+// (v1alpha1.SnapshotsRequested) on more than one GPU: res.GPUCount above 1, or tensor parallelism above
+// 1. nil otherwise, and always nil when the spec leaves the field unset or false: the platform's default
+// just doesn't apply to such a model (render.SnapshotsOn). Both deploy (exit 3, before anything is
+// created) and the operator (a Refused failure, step 5) use it, after NotDeployable.
+func SnapshotsRefusal(ms *v1alpha1.ModelService, res profile.Result) *Refusal {
+	if !v1alpha1.SnapshotsRequested(ms) || (res.GPUCount <= 1 && res.TensorParallelSize <= 1) {
+		return nil
+	}
+	return &Refusal{Code: SnapshotsOneGPUCode, Message: fmt.Sprintf(SnapshotsRefusalMessage, res.GPUCount)}
+}
+
 // RequestFor is the settings engine's request for a defaulted ModelService: its accelerator and
 // engine fields, and whether a Hub token is available.
 func RequestFor(ms *v1alpha1.ModelService, hasToken bool) profile.Request {

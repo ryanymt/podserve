@@ -320,6 +320,35 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
   operator isn't running at the first read, the waiting line comes between the Gateway line and
   `podserve is ready`.
 
+**v0.4 adds the cache bucket, the levers, the operator's zone and the snapshot bucket** (P06 D4, D11, D16, K35).
+- **Eight more outputs,** each a string (`platform.md`, "Terraform outputs"): `cache_bucket`,
+  `compile_cache`, `streamer_concurrency`, `cuda_graph_sizes`, `read_ahead`, `operator_zone`,
+  `snapshot_bucket`, `pod_snapshots`. A missing one is refused like the others,
+  `podserve: <FILE> has no output "<NAME>"`, exit 2: a v0.3 platform takes v0.4's `terraform apply` first.
+- **The ConfigMap** gets them as `cacheBucket`, `compileCache`, `streamerConcurrency`,
+  `cudaGraphSizes`, `readAhead`, `operatorZone`, `snapshotBucket` and `podSnapshots`, through
+  `platform.Platform` (`platform.md`, "The levers"), so a lever that is off (`false`, `0`, or no sizes)
+  has no key, and an empty zone or snapshot bucket none. Turning `pod_snapshots` on changes the cache key of
+  every model on one GPU that leaves `spec.snapshots` unset (its runtime becomes `gvisor`), so the operator rolls
+  each of them onto GKE Sandbox and their next start is a cold one that takes a snapshot (K34).
+- **The snapshot bucket's storage config:** with a snapshot bucket, `init` also applies the cluster-scoped
+  `PodSnapshotStorageConfig` `podserve` (`platform.md`, "init and the snapshot bucket"). It prints no line
+  of its own.
+- **A value that doesn't parse** is refused before anything is built or applied, naming the
+  ConfigMap key, exit 2:
+  ```
+  podserve: <FILE>: <KEY> is "<VALUE>", want <WHAT>
+  ```
+  `<KEY>`, `<VALUE>` and `<WHAT>` are `platform.DataError`'s fields, from `platform.FromData`. Terraform
+  validates the same rules, so only an edited outputs file gets here.
+- **Both CRDs** are applied (`config/crd`, `crd.All()`). Their line becomes two:
+  ```
+  Installed CRD modelservices.podserve.dev
+  Installed CRD modelcaches.podserve.dev
+  ```
+- **The operator's Deployment** prefers the zone in `operator_zone` (`platform.md`, "The operator's
+  Deployment"); with an empty one it has no zone preference.
+
 ## `podserve deploy (SOURCE [flags] | -f FILE) [--dry-run] [--timeout D]`
 
 **Flags.** It takes `plan`'s flags (not `-o`), plus:
@@ -333,6 +362,8 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 | `--min-replicas N` | `1` | `spec.autoscaling.minReplicas` (v0.3) |
 | `--max-replicas N` | none | `spec.autoscaling.maxReplicas` (v0.3) |
 | `--idle-after D` | `15m` with `--min-replicas 0` | `spec.autoscaling.idleAfter` (v0.3) |
+| `--warm-node BOOL` | `false` | `spec.autoscaling.warmNode` (v0.4) |
+| `--snapshots BOOL` | unset: the platform's default | `spec.snapshots` (v0.4, P06 K35); set only when the flag is given |
 | `--timeout D` | `30m` | |
 | `--dry-run` | | |
 
@@ -348,15 +379,19 @@ podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
   model part of only invalid characters becomes `m`.
 - **`-f FILE`** loads a ModelService (YAML). Combining `-f` with `SOURCE` or with spec flags is a
   usage error: `podserve: -f FILE cannot be combined with SOURCE or spec flags`.
-- **The autoscaling flags** (v0.3, P05 D4). Any of the three sets `spec.autoscaling`, with only the
-  fields whose flags were given; `Default` and `Validate` do the rest. So `--min-replicas 0` without
+- **The autoscaling flags** (v0.3, P05 D4; `--warm-node` from v0.4, P06 D6). Any of the four sets
+  `spec.autoscaling`, with only the fields whose flags were given; `Default` and `Validate` do the rest. So `--min-replicas 0` without
   `--max-replicas` fails with
   `podserve: invalid spec: spec.autoscaling.maxReplicas: required, between 1 and 8`.
   - **`--idle-after`** goes into the spec as typed. `Validate` checks it, so a value that isn't a
     duration is an invalid spec, not a flag error.
   - **With `--replicas`** they are a usage error, exit 2, before anything else runs:
-    `podserve: --replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas or --idle-after`.
+    `podserve: --replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas, --idle-after or --warm-node`.
   - **`spec.replicas`** stays unset by `deploy` then, so the CRD's default of 1 shows. It is ignored.
+  - **`--warm-node`** (v0.4) keeps a GPU node, billed, while the model sleeps (`modelservice.md`,
+    "Autoscaling"). It needs `--min-replicas 0`; otherwise `Validate` refuses it:
+    `podserve: invalid spec: spec.autoscaling.warmNode: needs spec.autoscaling.minReplicas 0 (only a model that sleeps has a warm node)`.
+    `--warm-node=false` sets nothing beyond `spec.autoscaling`.
 
 **Order.** Parse, default and validate the spec, then read the platform ConfigMap, then plan, then
 (unless `--dry-run`) check the quota, then touch the cluster.
@@ -408,7 +443,8 @@ What it prints, by case:
 when it needn't. `--dry-run` skips the preflight.
 
 **`--dry-run`** prints the rendered objects as YAML documents separated by `---`: the ModelService
-(with the annotations `deploy` would set), the fetch Job, the Deployment, the Service, the
+(with the annotations `deploy` would set), the fetch Job, for a model with snapshots on its
+PodSnapshotPolicy (v0.4), the Deployment, the Service, the
 PodMonitoring, for a model that scales out the AutoscalingMetric and the HorizontalPodAutoscaler
 (v0.3), then the InferencePool, the endpoint picker's Deployment and Service, the pool's
 HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute. The operator renders the same objects with
@@ -477,6 +513,8 @@ Try it: podserve port-forward   then   curl localhost:8000/v1/models
   (`done`) or `cached` or `reused` (`cached`). The operator usually writes the outcome and the next
   stage together, so the second fetch line prints before that read's stage line (found in T19).
 - **The node line** says `on-demand` instead of `spot` when `spec.accelerator.spot` is false.
+- **The snapshot line** (v0.4, a model with Pod snapshots on) reads `snapshot  saving a Pod snapshot of the started
+  model`, between `loading` and `route` (K42).
 - **Falling back:** when the stage goes back to an earlier one, its line prints again, as in v0.1.
 - **A model already `Ready`** for this attempt prints only its `ready` line and the endpoint lines.
 - **`<GATEWAY_ADDRESS>`** is taken from `status.endpoint`, which the operator writes once a probe
@@ -496,7 +534,10 @@ counts" below), plus:
 - `RouteNotReady` in the `route` stage (`operator.md`, the readiness probe);
 - `PlatformNotInitialised` and `HubUnavailable`, while the operator can't plan;
 - for `FailedScaleUp` and `NotTriggerScaleUp`, the autoscaler's cause, appended by the operator
-  (D16, `operator.md`).
+  (D16, `operator.md`);
+- `GKEPodSnapshotting` (v0.4), a pod whose restore GKE refused, while the operator gives the snapshot up
+  (`operator.md` "Pod snapshots"). The stage `snapshot` (v0.4) has a line of its own, like every stage: a pod
+  frozen while GKE saves it.
 
 **When its attempt fails,** `deploy` prints by `status.failure.kind` and exits:
 
@@ -532,7 +573,8 @@ podserve: stopped <NAME> (replicas 0) so its GPU is released; fix it and run pod
 
 **Which reason counts** (D-080, after D-051 and D-026), as the operator classifies.
 - **Order:** when several reasons apply, the first in this order wins: `FailedScaleUp` or
-  `NotTriggerScaleUp`, then `TerminationByKubelet`, then `ErrImagePull`, then `TriggeredScaleUp`.
+  `NotTriggerScaleUp`, then `TerminationByKubelet`, then `GKEPodSnapshotting` (v0.4, with the model's snapshots
+  on), then `ErrImagePull`, then `TriggeredScaleUp`.
 - **Scale-up events** count only while a pod of the newest template is unscheduled, and only that
   pod's latest.
 - **The message** is Kubernetes', whitespace collapsed. `TriggeredScaleUp`'s is always
@@ -542,6 +584,10 @@ podserve: stopped <NAME> (replicas 0) so its GPU is released; fix it and run pod
   `CreateContainerConfigError` or `CreateContainerError`. Also a container of the newest template
   restarted twice or more with a non-zero last exit and a `BackOff` event (D15, the earlier catch).
   Also an image pull failing for 2 minutes or more, whose message is the registry's own error.
+  **With the model's snapshots on** (v0.4, K6), a crash loop, or the earlier catch, whose last termination is
+  `StartError` is no failure when the pod had something to restore (its group has a ready `PodSnapshot`) or GKE
+  warned that it falls back to a cold start: that is a refused restore, which the operator gives up. A
+  `StartError` with nothing to restore fails as before (`operator.md` "Pod snapshots").
 - **The image-pull message** is the message of the pod's latest `Failed` event that starts with
   `Failed to pull image`, or the container's waiting message if there is no such event. It is used
   for the `ErrImagePull` waiting reason too. The 2 minutes count from the first `Failed` event.
@@ -666,21 +712,74 @@ Start:     wake, 7:12 (node 1:46, image 0:03, loading 4:20, route 1:03)
     `<KIND>, not ready yet (<STAGE> <TIME>, <STAGE>)`. The last stage has no time, unless the status
     has its `seconds`.
   - With no stages, the parentheses and the space before them are left out.
+  - **The engine** (v0.4): a finished start whose `lastStart.engine` is set gets `, <ENGINE>` after its time:
+    `wake, 0:51, restored (node 0:05, image 0:02, loading 0:24, route 0:20)`. A start without one prints as
+    before.
+- **The cache lines** (v0.4, P06 AC7) follow `Start` when the model's ModelCache exists: the one
+  named for its repo and `status.resolvedRevision` (`modelservice.md`, "ModelCache"). Otherwise
+  they are left out, as for a model with no revision yet, or on a cluster whose `init` predates
+  v0.4 (a `NotFound` for the object or the resource). Here for a model that slept:
+  ```
+  Start:     wake, 1:52 (image 0:02, loading 1:31, route 0:19)
+  Cache:     cache-93b36b699f72 (key k196986ea991c911c2824)
+  Weights:   present, 15.3 GiB
+  Compile:   present, 45.1 MiB
+  Snapshot:  -
+  ```
+  - `Cache` is the ModelCache's name, then ` (key <KEY>)` with `status.cacheKey` when there is one.
+  - `Weights` is from `status.weights`; `Compile` and `Snapshot` are from the entry whose key is
+    `status.cacheKey`. Each is `-` when there is nothing, or `<STATE>`, then `, <SIZE>` when bytes
+    are known (above 0), then ` (<NOTE>)` when there is one: the weights' `code`, an item's
+    `message`. So `failed (GATED_NO_TOKEN)`, `rejected, 0.5 MiB (the engine exited before it was healthy)`.
+  - `<SIZE>` is in MiB below 1 GiB, otherwise in GiB, to one decimal place, rounded half away from
+    zero (1 MiB = 2^20 bytes, 1 GiB = 2^30).
+  - Any other error reading the ModelCache prints `podserve: <ERROR>` and exits 1.
 - **`-o json`** prints one object: `{"name", "source", "revision", "gpuType", "gpuCount", "spot",
-  "phase", "stage", "reason", "message", "endpoint", "replicas", "readyReplicas", "lastStart"}`. The
-  last three are v0.3's.
-  - `stage` is `status.stage`: one of `fetch`, `node`, `image`, `loading`, `route`, `ready`, `idle`,
-    `stopped`, or `""`.
+  "phase", "stage", "reason", "message", "endpoint", "replicas", "readyReplicas", "lastStart",
+  "cache"}`. `replicas`, `readyReplicas` and `lastStart` are v0.3's; `cache` is v0.4's.
+  - `stage` is `status.stage`: one of `fetch`, `node`, `image`, `loading`, `snapshot` (v0.4), `route`,
+    `ready`, `idle`, `stopped`, or `""`.
   - `reason` is `status.reason`, `""` for none.
   - `message` is `status.reasonMessage`, or for a `Failed` model `status.message`.
   - `gpuCount` is a number, and `spot` is a boolean.
   - `replicas` and `readyReplicas` are numbers. `lastStart` is `status.lastStart` as stored
     (`modelservice.md`), or `null`.
+  - `cache` is `null` where the text leaves the cache lines out, otherwise `{"name", "key",
+    "weights", "compileCache", "snapshot"}`: `key` is `status.cacheKey` (`""` for none), `weights` the
+    ModelCache's `status.weights` as stored, and the other two the entry's items as stored. Each of
+    the three is `null` when absent.
 
 | Case | stderr | Exit |
 |---|---|---|
 | Unknown name | `podserve: no model named <NAME>` | 4 |
 | Platform not initialised | as for `deploy` | 4 |
+
+## `podserve caches [-o text|json]` (v0.4)
+
+Lists every ModelCache: what is cached for each model revision, including revisions no model uses
+any more (P06 AC7, D7).
+```
+NAME                MODEL                REVISION      WEIGHTS            KEYS  COMPILED  SNAPSHOTS  MODELS
+cache-8c1e5b0f2d4a  hf://Qwen/Qwen3-14B  40c069824f4f  failed             0     0         0          -
+cache-93b36b699f72  hf://Qwen/Qwen3-8B   b968826d9c46  present, 15.3 GiB  3     2         1          a-second-8b,qwen3-8b
+```
+- **Layout:** as `list`'s, with `tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)`. Rows are sorted by
+  `MODEL`, then by the full revision.
+  - `MODEL` is `hf://` and `spec.repo`; `REVISION` the first 12 characters of `spec.revision`.
+  - `WEIGHTS` is `<STATE>`, then `, <SIZE>` when bytes are known, with the size written as in
+    `status`; `-` with no `status.weights`. Unlike `status`, it leaves out the failure's `(CODE)`.
+  - `KEYS` counts the entries; `COMPILED` those whose `compileCache.state` is `present`, and
+    `SNAPSHOTS` those whose `snapshot.state` is `present`.
+  - `MODELS` names the ModelServices whose source's repo is `spec.repo` and whose
+    `status.resolvedRevision` is `spec.revision`, sorted and joined by `,`; `-` for none.
+- **Empty:** `No caches.`
+- **JSON:** an array, `[]` when empty, of `{"name", "repo", "revision", "weights", "entries",
+  "models"}`: `revision` in full, `weights` and `entries` as stored (`weights` `null` when absent,
+  `entries` `null` when there are none), and `models` an array, never `null`.
+
+| Case | stderr | Exit |
+|---|---|---|
+| The cluster doesn't serve ModelCaches (its `init` predates v0.4) | ``podserve: this cluster has no ModelCache resource; run `podserve init` from v0.4 to install it`` | 4 |
 
 ## `podserve delete NAME [--timeout D]`
 
@@ -730,6 +829,25 @@ Why the namespace, and the wait:
 - **Why it matters:** in P03 T19, deleting only the Gateway and waiting for its forwarding rule
   wasn't enough. The cluster went with the router's and the responder's NEGs still in place, and
   `destroy` failed on the network they held.
+
+**Removing one revision's cache** (v0.4, P06 D7). Deleting a model leaves its revision's weights, its
+compile cache archives and its ModelCache in place, so the next deploy of that revision starts from
+them. To remove them once no model uses the revision (`podserve caches` shows `-` under `MODELS`):
+```bash
+gcloud storage rm -r gs://<MODEL_BUCKET>/models/hf/<ORG>/<MODEL>/<SHA>
+gcloud storage rm gs://<CACHE_BUCKET>/compile/<KEY>.tar        # each key in the ModelCache's entries
+kubectl -n podserve delete modelcache <NAME>
+```
+**A deleted model's Pod snapshots** (v0.4, K39) stay too: GKE's `PodSnapshot`s, which have no owner, and their
+files, under a folder named after each. Remove them after the model is deleted:
+```bash
+for s in $(kubectl -n podserve get podsnapshots -o jsonpath='{range .items[?(@.spec.policyName=="<NAME>")]}{.metadata.name}{"\n"}{end}'); do
+  kubectl -n podserve delete podsnapshot "$s"
+  gcloud storage rm -r "gs://<SNAPSHOT_BUCKET>/$s"   # GKE doesn't always delete the files (T1)
+done
+```
+The full clean-up above removes everything, the ModelCaches and the `PodSnapshot`s with the namespace, and the
+buckets with `terraform destroy`.
 
 **Upgrading v0.2.1 to v0.3** (P05):
 1. Upgrade the CLI, and check out the same v0.3 release of the repository. Use only this CLI from then

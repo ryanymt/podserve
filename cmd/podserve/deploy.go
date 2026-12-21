@@ -50,12 +50,13 @@ const stallMargin = 2 * time.Minute
 var specFlags = []string{
 	"revision", "gpu", "gpus", "max-model-len", "gpu-memory-percent",
 	"name", "served-model-name", "spot", "replicas",
-	"min-replicas", "max-replicas", "idle-after",
+	"min-replicas", "max-replicas", "idle-after", "warm-node",
+	"snapshots",
 }
 
-// scalingFlags are deploy's autoscaling flags (v0.3, D4): any of them sets spec.autoscaling, with
-// only the fields whose flags were given.
-var scalingFlags = []string{"min-replicas", "max-replicas", "idle-after"}
+// scalingFlags are deploy's autoscaling flags (v0.3, D4; --warm-node from v0.4, P06 D6): any of them
+// sets spec.autoscaling, with only the fields whose flags were given.
+var scalingFlags = []string{"min-replicas", "max-replicas", "idle-after", "warm-node"}
 
 type deployOpts struct {
 	// plan's flags (without -o)
@@ -72,6 +73,8 @@ type deployOpts struct {
 	minReplicas int32
 	maxReplicas int32
 	idleAfter   string
+	warmNode    bool
+	snapshots   bool
 	timeout     time.Duration
 	dryRun      bool
 	file        string
@@ -87,6 +90,7 @@ func deployCmd(d deps) *cobra.Command {
 		minReplicas: 1,
 		maxReplicas: 0,
 		idleAfter:   "",
+		warmNode:    false,
 		timeout:     30 * time.Minute,
 	}
 	cmd := &cobra.Command{
@@ -108,6 +112,8 @@ func deployCmd(d deps) *cobra.Command {
 	cmd.Flags().Int32Var(&opts.minReplicas, "min-replicas", opts.minReplicas, "fewest serving pods when the model autoscales")
 	cmd.Flags().Int32Var(&opts.maxReplicas, "max-replicas", opts.maxReplicas, "most serving pods when the model autoscales (default: none)")
 	cmd.Flags().StringVar(&opts.idleAfter, "idle-after", opts.idleAfter, "how long a model with --min-replicas 0 goes without a request before it sleeps (default 15m with --min-replicas 0)")
+	cmd.Flags().BoolVar(&opts.warmNode, "warm-node", opts.warmNode, "keep a GPU node ready while the model sleeps (needs --min-replicas 0)")
+	cmd.Flags().BoolVar(&opts.snapshots, "snapshots", opts.snapshots, "start the model's pods from a GKE Pod snapshot (one GPU only)")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "how long to wait for the model to become ready")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "print the rendered objects as YAML instead of deploying")
 	cmd.Flags().StringVarP(&opts.file, "file", "f", opts.file, "load the ModelService from a YAML file")
@@ -143,7 +149,7 @@ func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.Mode
 		// A fixed count and autoscaling disagree about the pods (v0.3, D4): a usage error, reported
 		// before the SOURCE argument is checked (docs/design/cli.md, "The autoscaling flags").
 		if anyChanged(cmd, scalingFlags...) && cmd.Flags().Changed("replicas") {
-			return nil, modelSource{}, failf(exitUsage, "--replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas or --idle-after")
+			return nil, modelSource{}, failf(exitUsage, "--replicas sets a fixed count; it cannot be combined with --min-replicas, --max-replicas, --idle-after or --warm-node")
 		}
 		if len(args) != 1 {
 			return nil, modelSource{}, failf(exitUsage, "want a model source (hf://ORG/MODEL) or -f FILE")
@@ -174,7 +180,7 @@ func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.Mode
 		ms.Spec.Engine.MaxModelLen = int32(o.maxModelLen)
 		ms.Spec.Engine.GPUMemoryPercent = int32(o.gpuMemPct)
 		if anyChanged(cmd, scalingFlags...) {
-			// Any of the three sets spec.autoscaling, with only the fields whose flags were given;
+			// Any of the four sets spec.autoscaling, with only the fields whose flags were given;
 			// Default and Validate do the rest. spec.replicas stays unset then, so the CRD's
 			// default of 1 shows — and is ignored.
 			a := &v1alpha1.AutoscalingSpec{}
@@ -187,9 +193,17 @@ func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.Mode
 			if cmd.Flags().Changed("idle-after") {
 				a.IdleAfter = o.idleAfter // as typed; Validate checks it
 			}
+			if cmd.Flags().Changed("warm-node") {
+				a.WarmNode = o.warmNode // v0.4, D6; Validate refuses it without a minimum of 0
+			}
 			ms.Spec.Autoscaling = a
 		} else {
 			ms.Spec.Replicas = &o.replicas
+		}
+		if cmd.Flags().Changed("snapshots") {
+			// v0.4 (P06 K35): set only when the flag is given; unset, the platform's default applies.
+			// Validate refuses true on more than one GPU, and the plan's refusal runs after planning.
+			ms.Spec.Snapshots = &o.snapshots
 		}
 	}
 	v1alpha1.Default(&ms)
@@ -265,6 +279,9 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	if nd := modelservice.NotDeployable(res); nd != nil {
 		return refusal{code: nd.Code, message: nd.Message}.error(src.repo)
 	}
+	if sr := modelservice.SnapshotsRefusal(ms, res); sr != nil { // v0.4 (P06 K35)
+		return refusal{code: sr.Code, message: sr.Message}.error(src.repo)
+	}
 	fmt.Fprintf(d.Stdout, "Planned: %dx %s, tensor-parallel %d, context %d (%s @ %s)\n",
 		res.GPUCount, res.GPUType, res.TensorParallelSize, res.MaxModelLen, src.repo, shortSHA(m.Revision))
 
@@ -298,13 +315,14 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	}
 
 	in := render.Input{
-		Service:               ms,
-		Repo:                  src.repo,
-		Revision:              m.Revision,
-		Profile:               res,
-		Platform:              plat,
-		LargestFetchFileBytes: hf.LargestFetchFile(m),
-		Version:               d.Version,
+		Service:           ms,
+		Repo:              src.repo,
+		Revision:          m.Revision,
+		Profile:           res,
+		Platform:          plat,
+		FetchScratchBytes: hf.FetchScratchBytes(m),
+		Version:           d.Version,
+		Launcher:          d.Launcher,
 	}
 	if o.dryRun {
 		rec, err := render.Record(in)
@@ -314,6 +332,12 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		// The annotation deploy would set (D14): the start timeout.
 		rec.Annotations = map[string]string{v1alpha1.AnnotationStartTimeout: o.timeout.String()}
 		job, err := render.FetchJob(in)
+		if err != nil {
+			return failf(exitUnexpected, "%s", err)
+		}
+		// A model with snapshots on prints its PodSnapshotPolicy after the fetch Job, before the
+		// Deployment (v0.4; docs/design/cli.md, --dry-run).
+		pol, err := render.SnapshotPolicy(in, dryRunOwner(ms.Name))
 		if err != nil {
 			return failf(exitUnexpected, "%s", err)
 		}
@@ -331,7 +355,11 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		if err != nil {
 			return failf(exitUnexpected, "%s", err)
 		}
-		objs := []runtime.Object{rec, job, dep, svc, pm}
+		objs := []runtime.Object{rec, job}
+		if pol != nil {
+			objs = append(objs, pol)
+		}
+		objs = append(objs, dep, svc, pm)
 		for _, a := range as {
 			objs = append(objs, a)
 		}
@@ -566,7 +594,7 @@ func fetchOutcomeText(outcome v1alpha1.FetchOutcome) string {
 	return ""
 }
 
-// stageText is a stage line's text (docs/design/cli.md, "Steps"): v0.1's, plus route. The fetch and
+// stageText is a stage line's text (docs/design/cli.md, "Steps"): v0.1's, plus route and snapshot. The fetch and
 // node lines come from what deploy planned locally, not from the status.
 func (f *follower) stageText(s v1alpha1.Stage) string {
 	switch s {
@@ -583,6 +611,8 @@ func (f *follower) stageText(s v1alpha1.Stage) string {
 		return "pulling the vLLM image"
 	case v1alpha1.StageLoading:
 		return "loading weights and warming up"
+	case v1alpha1.StageSnapshot:
+		return "saving a Pod snapshot of the started model"
 	case v1alpha1.StageRoute:
 		return "waiting for the gateway to route " + f.served
 	case v1alpha1.StageReady:

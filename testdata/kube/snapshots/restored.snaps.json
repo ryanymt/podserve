@@ -1,0 +1,72 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "podsnapshot.gke.io/v1",
+      "kind": "PodSnapshot",
+      "metadata": {
+        "annotations": {
+          "podsnapshot.gke.io/origin-node": "gk3-podserve-nap-w7olq9he-e72bf27a-snbd",
+          "podsnapshot.gke.io/origin-pod": "f1-56c957ff8c-44mc7",
+          "podsnapshot.gke.io/ps-complete-hash": "7bc7440591383effd998eaa145dd40449160954b510d23af8d5dab8253a2e726"
+        },
+        "creationTimestamp": "2026-12-20T07:00:28Z",
+        "finalizers": [
+          "podsnapshot.gke.io/podsnapshot-finalizer"
+        ],
+        "generation": 1,
+        "labels": {
+          "podserve.dev/cache-key": "f1",
+          "podsnapshot.gke.io/node-cache-line-size": "64",
+          "podsnapshot.gke.io/node-cpu-features": "EMLlPGMUahjEG7P0S0qEphaCGYa31jRpvIOOqoaXwC7",
+          "podsnapshot.gke.io/node-machine-family": "n2",
+          "podsnapshot.gke.io/node-version": "v1.37.2-gke.1803000",
+          "podsnapshot.gke.io/pod-template-hash": "ed096e98a2b7f89e625b0b59685682d2ddaec48d5a7bd8de9eba932670f2348"
+        },
+        "name": "666c5674-c686-481d-94ed-317554c1cc14",
+        "namespace": "podserve",
+        "resourceVersion": "1797750111497183023",
+        "uid": "58970fa2-6783-4450-ab6a-0b6755c5834b"
+      },
+      "spec": {
+        "policyName": "f1"
+      },
+      "status": {
+        "conditions": [
+          {
+            "lastTransitionTime": "2026-12-20T07:00:28Z",
+            "message": "",
+            "reason": "Succeeded",
+            "status": "True",
+            "type": "Checkpoint"
+          },
+          {
+            "lastTransitionTime": "2026-12-20T07:01:28Z",
+            "message": "",
+            "reason": "Succeeded",
+            "status": "True",
+            "type": "StorageReplicated"
+          },
+          {
+            "lastTransitionTime": "2026-12-20T07:01:28Z",
+            "message": "",
+            "reason": "AllSnapshotsAvailable",
+            "status": "True",
+            "type": "Ready"
+          }
+        ],
+        "lastAccessTime": "2026-12-20T07:01:51Z",
+        "observedGeneration": 1,
+        "storageStatus": {
+          "gcs": {
+            "observedGCSPath": "gs://SNAPSHOT_BUCKET/666c5674-c686-481d-94ed-317554c1cc14"
+          }
+        }
+      }
+    }
+  ],
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  }
+}

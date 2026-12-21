@@ -22,6 +22,40 @@ resource "google_storage_bucket_iam_member" "workloads" {
   depends_on = [google_project_service.services]
 }
 
+# The cache bucket's rights (v0.4, D4): a model pod reads a compile-cache archive and creates one,
+# but cannot replace or delete one, so every key is written once — a second create gets 412, and an
+# overwrite or a delete 403 (T1 checked it live).
+resource "google_storage_bucket_iam_member" "cache" {
+  for_each = {
+    cache-viewer  = { member = "${local.wif}/podserve-model", role = "roles/storage.objectViewer" }
+    cache-creator = { member = "${local.wif}/podserve-model", role = "roles/storage.objectCreator" }
+  }
+
+  bucket = google_storage_bucket.cache.name
+  role   = each.value.role
+  member = each.value.member
+
+  depends_on = [google_project_service.services]
+}
+
+# The snapshot bucket's rights (v0.4, P06 K35): GKE's own service agents save and restore the Pod
+# snapshots — the node agent writes and reads them with storage.admin, the cluster agent creates
+# the objects with objectUser. They are the project's numbered agents (service-<NUMBER>@...), not
+# Workload Identity principals, and model pods get no right on this bucket: the storage config's
+# tokenSource is federatedP4SA, GKE's own identity, so no snapshot ever reaches a pod's rights.
+resource "google_storage_bucket_iam_member" "snapshots" {
+  for_each = {
+    gkenode = { member = "serviceAccount:service-${data.google_project.this.number}@gcp-sa-gkenode.iam.gserviceaccount.com", role = "roles/storage.admin" }
+    robot   = { member = "serviceAccount:service-${data.google_project.this.number}@container-engine-robot.iam.gserviceaccount.com", role = "roles/storage.objectUser" }
+  }
+
+  bucket = google_storage_bucket.snapshots.name
+  role   = each.value.role
+  member = each.value.member
+
+  depends_on = [google_project_service.services]
+}
+
 resource "google_secret_manager_secret_iam_member" "fetch" {
   secret_id = google_secret_manager_secret.hf_token.id
   role      = "roles/secretmanager.secretAccessor"

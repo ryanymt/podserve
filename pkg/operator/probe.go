@@ -8,10 +8,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 
 	"github.com/ryanymt/podserve/pkg/platform"
 )
@@ -55,14 +58,23 @@ func (p httpProber) Probe(ctx context.Context, address, servedName string) Probe
 	// for it nor counts it.
 	req.Header.Set(platform.ProbeHeader, "true")
 
+	// A request that was written to a connection and then got no answer before the deadline was taken by a
+	// backend that kept it (v0.4): a timeout. A connection that failed or was refused is not.
+	var written atomic.Bool // set by the transport's goroutine
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) { written.Store(info.Err == nil) },
+	}))
+
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return ProbeResult{Message: fmt.Sprintf(MsgTransport, err)}
+		return ProbeResult{Timeout: written.Load() && errors.Is(err, context.DeadlineExceeded), Message: fmt.Sprintf(MsgTransport, err)}
 	}
 	defer drain(resp)
 
-	if resp.Header.Get(platform.ResponderHeader) == "true" {
-		return ProbeResult{Status: resp.StatusCode, Responder: true, Message: fmt.Sprintf(MsgResponderHit, resp.StatusCode)}
+	// Any value of the header means the responder answered; "pool" says it was through the model's pool.
+	if values, ok := resp.Header[http.CanonicalHeaderKey(platform.ResponderHeader)]; ok {
+		pool := len(values) > 0 && values[0] == platform.ResponderPool
+		return ProbeResult{Status: resp.StatusCode, Responder: true, Pool: pool, Message: fmt.Sprintf(MsgResponderHit, resp.StatusCode)}
 	}
 	if resp.StatusCode == http.StatusOK {
 		return ProbeResult{Reached: true, Status: resp.StatusCode}

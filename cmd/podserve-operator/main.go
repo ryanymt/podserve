@@ -4,8 +4,9 @@
 // sends it (D19), probes each model through the Gateway to decide Ready (D11), and serves its own
 // metrics (v0.3, P05 D10).
 //
-// Three servers in the pod: the TCP forwarder on :8080, the HTTP responder on :8081, the metrics
-// page on :8082, nothing else (operator.md "Runtime"). Logs are one JSON line per event on stderr.
+// Four servers in the pod: the TCP forwarder on :8080, the HTTP responder on :8081 and, for the label
+// pool, on the pool's port :8000 (v0.4, P06 D16), the metrics page on :8082, nothing else (operator.md
+// "Runtime"). Logs are one JSON line per event on stderr.
 // SIGTERM ends the loop and the servers; a server that fails for its own reasons exits non-zero, so
 // Kubernetes restarts the pod.
 package main
@@ -74,7 +75,7 @@ func run() int {
 	// the process non-zero.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	failed := make(chan error, 4)
+	failed := make(chan error, 5)
 
 	// The TCP forwarder on :8080 (D12): each connection reads the Gateway's address from the
 	// informers' cache (P05 T22), so the relay follows the load balancer the Gateway points at.
@@ -105,6 +106,24 @@ func run() int {
 		_ = responder.Shutdown(context.Background())
 	}()
 
+	// The same responder on the pool's port :8000 (v0.4, P06 D16), for the models whose pool the
+	// operator's pod stands in: its answers say "pool", and each one tells the reconciler that the pool
+	// answered through this pod.
+	poolResponder := &http.Server{
+		Addr:              fmt.Sprintf(":%d", platform.ServingPort),
+		Handler:           newPoolResponder(ctx, informers, r, metrics),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		if err := poolResponder.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failed <- err
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		_ = poolResponder.Shutdown(context.Background())
+	}()
+
 	// The metrics page on :8082 (v0.3, P05 D10), scraped by the install's PodMonitoring. Never on
 	// the responder's port, which the catch-all route opens to the VPC.
 	metricsServer := &http.Server{
@@ -132,7 +151,7 @@ func run() int {
 	slog.Info("podserve operator started",
 		"version", r.Version, "namespace", platform.Namespace,
 		"forwardPort", platform.ForwardPort, "respondPort", platform.RespondPort,
-		"metricsPort", platform.MetricsPort)
+		"poolPort", platform.ServingPort, "metricsPort", platform.MetricsPort, "pod", r.PodName)
 
 	select {
 	case err := <-failed:
@@ -159,6 +178,11 @@ func newReconciler(kc *kube.Client, metrics *operator.Metrics) *operator.Reconci
 		// minReplicas 0 can go to sleep, and what the page of its own shows it.
 		PodMetrics: &kube.HTTPPodMetrics{},
 		Recorder:   metrics,
+
+		// The v0.4 parts (P06): the operator's own pod, which the label pool's labels go on (D16), and
+		// what asks the model pods' launchers for their reports and drains them (D13, D16).
+		PodName:   os.Getenv("POD_NAME"),
+		Launchers: &kube.HTTPLaunchers{},
 	}
 }
 
@@ -203,6 +227,19 @@ func newResponder(ctx context.Context, informers dynamicinformer.DynamicSharedIn
 	return operator.Responder(models(ctx, informers),
 		operator.OnRequest(r.Requested),
 		operator.OnAnswer(metrics.Answered))
+}
+
+// newPoolResponder is the handler on the pool's port :8000 (v0.4, P06 D16): newResponder's, marked as the
+// pool's, and each request it answers about a deployed model is recorded as an answer through that model's
+// pool (Reconciler.PoolAnswered), which the sleep's wait reads.
+func newPoolResponder(ctx context.Context, informers dynamicinformer.DynamicSharedInformerFactory,
+	r *operator.Reconciler, metrics *operator.Metrics,
+) http.Handler {
+	return operator.Responder(models(ctx, informers),
+		operator.ForPool(),
+		operator.OnRequest(r.Requested),
+		operator.OnAnswer(metrics.Answered),
+		operator.OnPool(r.PoolAnswered))
 }
 
 // gatewayTarget is what the forwarder relays to: the Gateway's first status address on port 80, or

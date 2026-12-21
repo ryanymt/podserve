@@ -8,6 +8,8 @@ package operator
 import (
 	"context"
 	"log/slog"
+	"sort"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic/dynamicinformer"
@@ -60,11 +62,45 @@ func Run(ctx context.Context, r *Reconciler, informers dynamicinformer.DynamicSh
 		}
 	}
 
+	// v0.4 (D16, the route review's R4): the operator's pod gives up the pool labels of models that are
+	// gone, before the first pass and every PoolSweepInterval after. Without POD_NAME there are none.
+	if r.PodName == "" {
+		slog.Warn(LogNoPodName)
+	}
+	sweepPoolLabels(ctx, r, msInformer.GetStore())
+	go func() {
+		t := time.NewTicker(PoolSweepInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				sweepPoolLabels(ctx, r, msInformer.GetStore())
+			}
+		}
+	}()
+
 	go work(ctx, r, q)
 
 	<-ctx.Done()
 	q.ShutDown()
 	return nil
+}
+
+// sweepPoolLabels runs one sweep with the names of the ModelServices in store that aren't being deleted,
+// sorted, and logs a failure (LogSweepFailed): the next sweep tries again.
+func sweepPoolLabels(ctx context.Context, r *Reconciler, store cache.Store) {
+	var names []string
+	for _, obj := range store.List() {
+		if u := asUnstructured(obj); u != nil && u.GetDeletionTimestamp() == nil {
+			names = append(names, u.GetName())
+		}
+	}
+	sort.Strings(names)
+	if err := r.SweepPoolLabels(ctx, names); err != nil {
+		slog.Warn(LogSweepFailed, "err", err.Error())
+	}
 }
 
 // enqueuer adds to the workqueue the ModelService name an event's object names.

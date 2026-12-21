@@ -126,6 +126,18 @@ func gib1(b int64) string {
 	return fmt.Sprintf("%.1f", math.Floor(float64(b)/gib*10+0.5)/10)
 }
 
+// cacheSize is a cache's size as `status` and `caches` print it (docs/design/cli.md, status "The
+// cache lines"): MiB below 1 GiB, otherwise GiB, to one decimal place, rounded half away from zero
+// (1 MiB = 2^20 bytes, 1 GiB = 2^30; like gib1's rounding).
+func cacheSize(b int64) string {
+	const mib = float64(int64(1) << 20)
+	const gib = float64(int64(1) << 30)
+	if float64(b) < gib {
+		return fmt.Sprintf("%.1f MiB", math.Floor(float64(b)/mib*10+0.5)/10)
+	}
+	return fmt.Sprintf("%.1f GiB", math.Floor(float64(b)/gib*10+0.5)/10)
+}
+
 // shortSHA is a commit SHA's first 12 characters.
 func shortSHA(sha string) string {
 	if len(sha) > 12 {

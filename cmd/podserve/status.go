@@ -6,6 +6,7 @@ package main
 // message the operator stored.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,10 +18,11 @@ import (
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/kube"
+	"github.com/ryanymt/podserve/pkg/platform"
 )
 
 // statusJSON is `status -o json`'s document: one object, no key omitted (docs/design/cli.md). The
-// last three keys are v0.3's.
+// last three keys are v0.3's, cache v0.4's.
 type statusJSON struct {
 	Name          string              `json:"name"`
 	Source        string              `json:"source"`
@@ -36,6 +38,18 @@ type statusJSON struct {
 	Replicas      int32               `json:"replicas"`
 	ReadyReplicas int32               `json:"readyReplicas"`
 	LastStart     *v1alpha1.LastStart `json:"lastStart"`
+	Cache         *cacheJSON          `json:"cache"`
+}
+
+// cacheJSON is `status -o json`'s cache object (v0.4, P06 AC7): the ModelCache's name, the key the
+// model's entry is stored under (status.cacheKey, "" for none), and its weights and entry's items
+// as stored. Each of the three is null when absent.
+type cacheJSON struct {
+	Name         string                  `json:"name"`
+	Key          string                  `json:"key"`
+	Weights      *v1alpha1.CachedWeights `json:"weights"`
+	CompileCache *v1alpha1.CachedItem    `json:"compileCache"`
+	Snapshot     *v1alpha1.CachedItem    `json:"snapshot"`
 }
 
 func statusCmd(d deps) *cobra.Command {
@@ -65,6 +79,11 @@ func statusCmd(d deps) *cobra.Command {
 				return notFoundOrFail(name, err)
 			}
 			r := statusOf(ms)
+			if r.cache, err = cacheOf(ctx, kc, ms); err != nil {
+				// Any other error reading the ModelCache is not a miss (that is nil, no error), so
+				// it is unexpected (docs/design/cli.md, status "The cache lines").
+				return failf(exitUnexpected, "%s", err)
+			}
 			if output == "json" {
 				return printStatusJSON(d.Stdout, r)
 			}
@@ -89,10 +108,22 @@ type statusReport struct {
 	replicas, ready        int32                     // status.replicas and status.readyReplicas (v0.3)
 	auto                   *v1alpha1.AutoscalingSpec // spec.autoscaling, for the Replicas line's bounds
 	lastStart              *v1alpha1.LastStart       // status.lastStart, the latest start (v0.3)
+	cache                  *cacheReport              // the revision's ModelCache, nil when there is none (v0.4)
 	failed                 bool                      // phase Failed: the model is stopped, and the message is the stored one
 	stage                  string                    // status.stage
 	reason                 string                    // status.reason
 	message                string                    // status.reasonMessage; a Failed model's status.message
+}
+
+// cacheReport is what the cache lines and -o json's cache hold (v0.4, P06 AC7): the ModelCache
+// found for the model's repo and resolved revision, and what its entry for status.cacheKey keeps.
+// nil when there is no ModelCache to show.
+type cacheReport struct {
+	name     string                  // the ModelCache's name
+	key      string                  // status.cacheKey, "" for none
+	weights  *v1alpha1.CachedWeights // status.weights as stored
+	compile  *v1alpha1.CachedItem    // the key's entry's compile cache, nil when there is no entry
+	snapshot *v1alpha1.CachedItem    // the key's entry's snapshot
 }
 
 // statusOf reads one model's record and its status as of now (docs/design/cli.md, "v0.2: from the
@@ -124,6 +155,30 @@ func statusOf(ms *v1alpha1.ModelService) statusReport {
 	return r
 }
 
+// cacheOf reads the ModelCache named for the model's repo and resolved revision (v0.4, P06 AC7),
+// nil when there is none: a model with no revision yet reads nothing, and so does one on a cluster
+// whose init predates v0.4 — both are a NotFound for the object or the resource, which
+// GetModelCache reports as nil with no error (docs/design/cli.md, status "The cache lines").
+func cacheOf(ctx context.Context, kc *kube.Client, ms *v1alpha1.ModelService) (*cacheReport, error) {
+	sha := ms.Status.ResolvedRevision
+	if sha == "" {
+		return nil, nil // no revision yet: nothing to name the object after
+	}
+	repo, err := platform.RepoFromSource(ms.Spec.Model.Source)
+	if err != nil {
+		return nil, nil // a source that doesn't parse names no object either
+	}
+	mc, err := kc.GetModelCache(ctx, platform.ModelCacheName(repo, sha))
+	if err != nil || mc == nil {
+		return nil, err
+	}
+	c := &cacheReport{name: mc.Name, key: ms.Status.CacheKey, weights: mc.Status.Weights}
+	if e := mc.Status.FindEntry(ms.Status.CacheKey); e != nil {
+		c.compile, c.snapshot = e.CompileCache, e.Snapshot
+	}
+	return c, nil
+}
+
 // printStatusText writes the text document: label and value, the labels padded to 11 columns, a
 // missing value as - (docs/design/cli.md).
 func printStatusText(out io.Writer, r statusReport) {
@@ -136,6 +191,60 @@ func printStatusText(out io.Writer, r statusReport) {
 	fmt.Fprintf(out, "%-11s%s\n", "Endpoint:", orDash(r.endpoint))
 	fmt.Fprintf(out, "%-11s%s\n", "Replicas:", orDash(replicasValue(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "Start:", orDash(startValue(r.lastStart)))
+	cacheLines(out, r.cache)
+}
+
+// cacheLines are the cache lines (v0.4, P06 AC7): Cache, Weights, Compile and Snapshot, after
+// Start, printed only when the model's ModelCache exists — left out for a model with no revision
+// yet, or on a cluster whose init predates v0.4 (docs/design/cli.md, status "The cache lines").
+func cacheLines(out io.Writer, c *cacheReport) {
+	if c == nil {
+		return
+	}
+	fmt.Fprintf(out, "%-11s%s\n", "Cache:", cacheValue(c))
+	fmt.Fprintf(out, "%-11s%s\n", "Weights:", orDash(weightsValue(c.weights)))
+	fmt.Fprintf(out, "%-11s%s\n", "Compile:", orDash(entryValue(c.compile)))
+	fmt.Fprintf(out, "%-11s%s\n", "Snapshot:", orDash(entryValue(c.snapshot)))
+}
+
+// cacheValue is the Cache line: the ModelCache's name, then " (key <KEY>)" with status.cacheKey
+// when there is one.
+func cacheValue(c *cacheReport) string {
+	if c.key == "" {
+		return c.name
+	}
+	return fmt.Sprintf("%s (key %s)", c.name, c.key)
+}
+
+// weightsValue is the Weights line from status.weights: the state, the size when bytes are known,
+// then the fetch's error code (docs/design/cli.md, status "The cache lines").
+func weightsValue(w *v1alpha1.CachedWeights) string {
+	if w == nil {
+		return ""
+	}
+	return cacheStateValue(string(w.State), w.Bytes, w.Code)
+}
+
+// entryValue is the Compile or Snapshot line from the key's entry's item: the state, the size when
+// bytes are known, then the message saying why (docs/design/cli.md, status "The cache lines").
+func entryValue(i *v1alpha1.CachedItem) string {
+	if i == nil {
+		return ""
+	}
+	return cacheStateValue(string(i.State), i.Bytes, i.Message)
+}
+
+// cacheStateValue is one cached thing's text: <STATE>, then ", <SIZE>" when bytes are known (above
+// 0), then " (<NOTE>)" when there is one — the weights' code, an item's message.
+func cacheStateValue(state string, bytes int64, note string) string {
+	s := state
+	if bytes > 0 {
+		s += ", " + cacheSize(bytes)
+	}
+	if note != "" {
+		s += " (" + note + ")"
+	}
+	return s
 }
 
 // modelLine is the source, @, and the resolved revision's first 12 characters; the revision is left
@@ -217,7 +326,8 @@ func mmss(d time.Duration) string {
 // "<KIND>, <TIME> (<STAGE> <TIME>, …)", the first time from startedAt to readyAt and each stage's
 // its seconds; running or never finished, "<KIND>, not ready yet (<STAGE> <TIME>, <STAGE>)", the
 // last stage without a time unless the status has its seconds. With no stages, the parentheses and
-// the space before them are left out (docs/design/cli.md, status "Start").
+// the space before them are left out. A finished start whose engine is set gets ", <ENGINE>" after
+// its time (v0.4; docs/design/cli.md, status "Start").
 func startValue(ls *v1alpha1.LastStart) string {
 	if ls == nil {
 		return ""
@@ -225,6 +335,9 @@ func startValue(ls *v1alpha1.LastStart) string {
 	elapsed := "not ready yet"
 	if ls.ReadyAt != nil {
 		elapsed = mmss(ls.ReadyAt.Sub(ls.StartedAt.Time))
+		if ls.Engine != "" {
+			elapsed += ", " + string(ls.Engine)
+		}
 	}
 	s := string(ls.Kind) + ", " + elapsed
 	parts := make([]string, 0, len(ls.Stages))
@@ -242,8 +355,9 @@ func startValue(ls *v1alpha1.LastStart) string {
 }
 
 // printStatusJSON writes one JSON object (docs/design/cli.md): the stage and reason as the status
-// has them, the message as the reason's — a Failed model's stored failure instead — and, from
-// v0.3, the counts and the latest start, `lastStart` null when there is none.
+// has them, the message as the reason's — a Failed model's stored failure instead — the counts and
+// the latest start from v0.3, `lastStart` null when there is none, and the cache object from v0.4,
+// null where the text leaves the cache lines out.
 func printStatusJSON(out io.Writer, r statusReport) error {
 	doc := statusJSON{
 		Name:          r.name,
@@ -260,6 +374,15 @@ func printStatusJSON(out io.Writer, r statusReport) error {
 		Replicas:      r.replicas,
 		ReadyReplicas: r.ready,
 		LastStart:     r.lastStart,
+	}
+	if c := r.cache; c != nil {
+		doc.Cache = &cacheJSON{
+			Name:         c.name,
+			Key:          c.key,
+			Weights:      c.weights,
+			CompileCache: c.compile,
+			Snapshot:     c.snapshot,
+		}
 	}
 	b, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {

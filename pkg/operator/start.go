@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
+	"github.com/ryanymt/podserve/pkg/kube"
 )
 
 // beginStart replaces st.LastStart with a start of kind begun at now, at stage, with that one open
@@ -79,6 +80,21 @@ func endStart(st *v1alpha1.ModelServiceStatus, now time.Time) {
 	}
 	at := metav1.NewTime(now)
 	ls.ReadyAt = &at
+}
+
+// recordEngine records how the start that has just ended Ready began (v0.4, P06 D9, K38):
+// status.lastStart.engine is d.Engine, the diagnosis of the pass that ends the start, or cold when the
+// diagnosis has none (the model's snapshots are off). Called right after endStart, in the pass that
+// writes Ready; a status without lastStart, or whose lastStart already has an engine, is left as it is.
+func recordEngine(st *v1alpha1.ModelServiceStatus, d kube.Diagnosis) {
+	ls := st.LastStart
+	if ls == nil || ls.ReadyAt == nil || ls.Engine != "" {
+		return
+	}
+	ls.Engine = v1alpha1.StartEngine(d.Engine)
+	if ls.Engine == "" {
+		ls.Engine = v1alpha1.EngineCold
+	}
 }
 
 // stageSeconds is how long a stage took, in whole Unix seconds — never a rounded duration, so a

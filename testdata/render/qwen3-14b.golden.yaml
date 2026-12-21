@@ -77,7 +77,7 @@ kind: Deployment
 metadata:
   name: qwen3-14b
   namespace: podserve
-  labels: &labels
+  labels:
     app.kubernetes.io/managed-by: podserve
     app.kubernetes.io/component: server
     podserve.dev/model: qwen3-14b
@@ -98,13 +98,21 @@ spec:
       podserve.dev/model: qwen3-14b
   template:
     metadata:
-      labels: *labels
+      labels:
+        app.kubernetes.io/managed-by: podserve
+        app.kubernetes.io/component: server
+        podserve.dev/model: qwen3-14b
+        podserve.dev/revision: 40c069824f4251a91eefaf281ebe4c544efd3e18
+        pool.podserve.dev/qwen3-14b: "true"
+        podserve.dev/cache-key: k2c26ddd3ef01cdb44dbb
     spec:
       serviceAccountName: podserve-model
+      automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 25
       nodeSelector:
         cloud.google.com/gke-accelerator: nvidia-l4
+        cloud.google.com/gke-accelerator-count: "2"
         cloud.google.com/gke-gpu-driver-version: latest
       tolerations:
       - key: nvidia.com/gpu
@@ -113,10 +121,38 @@ spec:
       containers:
       - name: vllm
         image: us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+        command:
+        - python3
+        - -c
+        - |
+          # The launcher's fixture for render's goldens and the CLI's --dry-run test (P06 T2): it stands in for
+          # pkg/render/launcher/launcher.py, so that a change to the launcher changes no golden.
         args:
+        - --env-hash=cde357956cd5
+        - --cache-bucket=podserve-cache-1c7cd944c28c
+        - --cache-key=k2c26ddd3ef01cdb44dbb
+        - --read-ahead=RklYVFVSRTogdGhlIHJlYWQtYWhlYWQgbGlzdA==
+        - --
+        - vllm
+        - serve
         - gs://my-project-podserve-models/models/hf/Qwen/Qwen3-14B/40c069824f4251a91eefaf281ebe4c544efd3e18/
         - --load-format=runai_streamer
-        - '--model-loader-extra-config={"distributed":true,"memory_limit":4294967296}'
+        - '--model-loader-extra-config={"concurrency":16,"distributed":true,"memory_limit":4294967296}'
+        - --cudagraph-capture-sizes
+        - "1"
+        - "2"
+        - "4"
+        - "8"
+        - "16"
+        - "32"
+        - "48"
+        - "64"
+        - "96"
+        - "128"
+        - "192"
+        - "256"
+        - "384"
+        - "512"
         - --served-model-name=qwen-14b
         - --tensor-parallel-size=2
         - --max-model-len=32768
@@ -126,23 +162,31 @@ spec:
         - --enable-prefix-caching
         env:
         - {name: HF_HUB_OFFLINE, value: "1"}
+        - {name: VLLM_CACHE_ROOT, value: /cache/vllm}
         ports:
         - {name: http, containerPort: 8000}
+        - {name: launcher, containerPort: 8081}
         resources:
           requests: {cpu: "20", memory: 80Gi, ephemeral-storage: 10Gi}
           limits: {nvidia.com/gpu: "2"}
         startupProbe:
-          httpGet: {path: /health, port: http}
-          periodSeconds: 10
-          failureThreshold: 180
+          httpGet: {path: /started, port: launcher}
+          periodSeconds: 2
+          timeoutSeconds: 2
+          failureThreshold: 900
         readinessProbe:
-          httpGet: {path: /health, port: http}
-          periodSeconds: 10
+          httpGet: {path: /, port: launcher}
+          periodSeconds: 2
+          timeoutSeconds: 2
+          failureThreshold: 2
         volumeMounts:
         - {name: shm, mountPath: /dev/shm}
+        - {name: cache, mountPath: /cache}
       volumes:
       - name: shm
         emptyDir: {medium: Memory, sizeLimit: 8Gi}
+      - name: cache
+        emptyDir: {sizeLimit: 4Gi}
 ---
 apiVersion: v1
 kind: Service

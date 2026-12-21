@@ -18,7 +18,7 @@ import (
 	"github.com/ryanymt/podserve/pkg/platform"
 )
 
-// responderRetryAfter is the Retry-After of a deployed model that isn't routed yet. A stopped model
+// responderRetryAfter is the Retry-After of a deployed model that isn't ready yet. A stopped model
 // gets none: retrying won't help until it is deployed again.
 const responderRetryAfter = "30"
 
@@ -62,6 +62,21 @@ type ResponderOption func(*responderOptions)
 type responderOptions struct {
 	requested func(name string)
 	answered  func(model, code string)
+	pool      bool              // v0.4: the pool's responder (ForPool)
+	pooled    func(name string) // v0.4: OnPool
+}
+
+// ForPool makes the handler the pool's, served on the pool's port 8000 (v0.4, P06 D16): the same answers,
+// with ResponderHeader platform.ResponderPool instead of platform.ResponderCatchAll, and OnPool's function
+// called for each request naming a deployed model, the operator's own probes included.
+func ForPool() ResponderOption {
+	return func(o *responderOptions) { o.pool = true }
+}
+
+// OnPool has the pool's responder (ForPool) call f with the ModelService's name for each request naming a
+// deployed model that it answers: Reconciler.PoolAnswered. Without ForPool it is never called.
+func OnPool(f func(name string)) ResponderOption {
+	return func(o *responderOptions) { o.pooled = f }
 }
 
 // OnRequest has the responder call f with the ModelService's name for each client request naming a model
@@ -101,8 +116,17 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 			answered(model, code)
 		}
 	}
+	// The pool's responder (v0.4) marks its answers "pool", the catch-all's "true", and tells OnPool's function
+	// of each request naming a deployed model.
+	mark, pooled := platform.ResponderCatchAll, func(string) {}
+	if o.pool {
+		mark = platform.ResponderPool
+		if o.pooled != nil {
+			pooled = o.pooled
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(platform.ResponderHeader, "true")
+		w.Header().Set(platform.ResponderHeader, mark)
 
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/":
@@ -138,7 +162,11 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 
 		known := models()
 		probe := markedAsProbe(r)
-		switch m, ok := findModel(known, name); {
+		m, ok := findModel(known, name)
+		if ok {
+			pooled(m.Name)
+		}
+		switch {
 		case !ok:
 			// Not one of the model answers: the name is the client's, so neither hook is called.
 			respondJSON(w, http.StatusNotFound, errorResponse(paramPtr("model"),
@@ -184,8 +212,7 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 			}
 			w.Header().Set("Retry-After", responderRetryAfter)
 			respondJSON(w, http.StatusServiceUnavailable, errorResponse(paramPtr("model"),
-				"The model '"+name+"' is deployed but not routed yet (phase "+phase+"); retry in a moment.",
-				"ServiceUnavailableError", CodeNotReady))
+				fmt.Sprintf(MsgModelNotReady, name, phase), "ServiceUnavailableError", CodeNotReady))
 		}
 	})
 }

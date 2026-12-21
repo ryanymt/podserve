@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/ryanymt/podserve/pkg/platform"
 	"github.com/ryanymt/podserve/pkg/profile"
 	"github.com/ryanymt/podserve/pkg/render"
+	"github.com/ryanymt/podserve/pkg/render/launcher"
 )
 
 // Reconcile runs one pass for the ModelService name, exactly as operator.md's numbered steps say:
@@ -40,7 +42,13 @@ import (
 // other not-found is an error as before.
 func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error) {
 	res, err := r.pass(ctx, name)
-	if err == nil || !notFoundErr(err) {
+	if err == nil {
+		// v0.4: the label the pass decided, patched last, after its status write ("The label pool"). A
+		// patch that failed is the pass's error.
+		return res, r.applyLabel(ctx, name, r.takeWant(name))
+	}
+	r.takeWant(name) // a pass that returns an error leaves the label as it is
+	if !notFoundErr(err) {
 		return res, err
 	}
 	ms, readErr := r.Kube.Get(ctx, name)
@@ -50,7 +58,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, name string) (Result, error)
 	if readErr == nil && ms.DeletionTimestamp == nil {
 		return res, err // the model is there: the not-found was one of its children's
 	}
-	return r.modelGone(name), nil
+	return r.modelGone(ctx, name)
 }
 
 // notFoundErr says whether err is a not-found: of the ModelService itself (kube.ErrNotFound), or of
@@ -60,12 +68,15 @@ func notFoundErr(err error) bool {
 }
 
 // modelGone is how a pass ends for a model that is gone, or being deleted (step 1; W13): forget
-// what this process remembers of it, tell the recorder it is Gone, and return Result{} — garbage
-// collection removes its children.
-func (r *Reconciler) modelGone(name string) Result {
+// what this process remembers of it, tell the recorder it is Gone, take its label off the operator's pod
+// (v0.4; a patch that failed is the error), and return Result{} — garbage collection removes its children.
+func (r *Reconciler) modelGone(ctx context.Context, name string) (Result, error) {
 	r.forget(name)
 	r.recorder().Gone(name)
-	return Result{}
+	if r.PodName == "" {
+		return Result{}, nil
+	}
+	return Result{}, r.setLabel(ctx, name, false)
 }
 
 // pass is Reconcile's one pass, operator.md's steps in order.
@@ -76,15 +87,23 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 	ms, err := r.Kube.Get(ctx, name)
 	if err != nil {
 		if errors.Is(err, kube.ErrNotFound) {
-			return r.modelGone(name), nil
+			return r.modelGone(ctx, name)
 		}
 		return Result{}, err
 	}
 	if ms.DeletionTimestamp != nil {
-		return r.modelGone(name), nil
+		return r.modelGone(ctx, name)
 	}
 	r.recorder().Seen(name, ms.Status.LastStart)
 	now := r.Clock.Now()
+
+	// v0.4: a model that isn't Idle has no warm-node buffer; one this process doesn't know it lacks is deleted.
+	// A delete that fails is logged (LogBufferFailed), and the pass goes on.
+	if ms.Status.Phase != v1alpha1.PhaseIdle {
+		if err := r.dropBuffer(ctx, ms); err != nil {
+			slog.Warn(LogBufferFailed, "model", ms.Name, "err", err.Error())
+		}
+	}
 
 	// 2. The attempt (D13, D14): a spec change (the generation) or a new restarted-at annotation
 	// starts a new one, with a start record begun at now, at stage fetch — a restart when only the
@@ -142,10 +161,10 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		}
 	case st.Phase == v1alpha1.PhaseReady && st.Reason == ReasonGoingIdle && r.isRequested(name):
 		// 3b. A client's request keeps the model up: the drain is cancelled.
-		return r.cancelDrain(ctx, ms, st, name)
+		return r.cancelRequested(ctx, ms, st)
 	case st.Phase == v1alpha1.PhaseReady && st.Reason == ReasonGoingIdle:
 		// 3b. A drain pass: it needs no plan, and no Hub after an operator restart, and nothing
-		// applies the route that it deletes.
+		// applies or deletes the route (v0.4).
 		return r.drain(ctx, ms, st, now)
 	}
 	// In any other phase, a recorded request is dropped: it was for a sleep that is over.
@@ -161,6 +180,18 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		}
 		st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureInvalid, Message: strings.Join(lines, "; ")}
 		return r.failAndStop(ctx, ms, st)
+	}
+	// v0.4: a warm node needs a cluster that serves CapacityBuffers. The answer is kept for the process; a
+	// discovery that failed is the pass's error.
+	if v1alpha1.WarmNode(def) {
+		served, err := r.serves(kube.CapacityBuffers)
+		if err != nil {
+			return Result{}, err
+		}
+		if !served {
+			st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureInvalid, Message: MsgNoCapacityBuffer}
+			return r.failAndStop(ctx, ms, st)
+		}
 	}
 
 	// The platform settings everything later renders from.
@@ -178,6 +209,13 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 	plat, err := platform.FromData(data)
 	if err != nil {
 		return Result{}, err
+	}
+	// v0.4: a model that asks for Pod snapshots needs a snapshot bucket and a cluster that serves them (K35).
+	if f, err := r.snapshotInvalid(def, plat); err != nil {
+		return Result{}, err
+	} else if f != nil {
+		st.Failure = f
+		return r.failAndStop(ctx, ms, st)
 	}
 	repo, err := platform.RepoFromSource(def.Spec.Model.Source)
 	if err != nil {
@@ -228,6 +266,10 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 			st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureRefused, Message: nd.Line(repo)}
 			return r.failAndStop(ctx, ms, st)
 		}
+		if sr := modelservice.SnapshotsRefusal(def, res); sr != nil { // v0.4 (K35)
+			st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureRefused, Message: sr.Line(repo)}
+			return r.failAndStop(ctx, ms, st)
+		}
 		p = plan{model: m, result: res}
 		r.keepPlan(key, p)
 		if ms.Status.ResolvedRevision == "" {
@@ -241,13 +283,14 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 
 	// Everything later renders from the attempt's plan.
 	in := render.Input{
-		Service:               def,
-		Repo:                  repo,
-		Revision:              ms.Status.ResolvedRevision,
-		Profile:               p.result,
-		Platform:              plat,
-		LargestFetchFileBytes: hf.LargestFetchFile(p.model),
-		Version:               r.Version,
+		Service:           def,
+		Repo:              repo,
+		Revision:          ms.Status.ResolvedRevision,
+		Profile:           p.result,
+		Platform:          plat,
+		FetchScratchBytes: hf.FetchScratchBytes(p.model),
+		Version:           r.Version,
+		Launcher:          launcher.Files(),
 	}
 
 	// 6. Fetch, polled (D-004: the Job has no owner reference), and only while servingSince is
@@ -284,6 +327,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 			if st.Fetch == nil {
 				st.Fetch = &v1alpha1.FetchStatus{Outcome: v1alpha1.FetchRunning}
 			}
+			r.recordFetch(ctx, ms, st, state) // v0.4: the revision's ModelCache (T13)
 			if err := r.writeStatus(ctx, ms, *st); err != nil {
 				return Result{}, err
 			}
@@ -297,6 +341,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 				return Result{RequeueAfter: RequeueRetry}, nil
 			}
 			st.Fetch = &v1alpha1.FetchStatus{Outcome: v1alpha1.FetchFailed, Code: state.Code}
+			r.recordFetch(ctx, ms, st, state)       // v0.4: the revision's ModelCache (T13)
 			noteStage(st, v1alpha1.StageFetch, now) // the record ends where it failed
 			st.Failure = &v1alpha1.Failure{Kind: v1alpha1.FailureFetchFailed,
 				Message: fmt.Sprintf("fetching %s failed: %s", repo, state.Code)}
@@ -312,6 +357,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 			at := metav1.NewTime(now)
 			st.Attempt.ServingSince = &at
 		}
+		r.recordFetch(ctx, ms, st, state) // v0.4: the revision's ModelCache and fetch.bytes (T13)
 	}
 
 	// 7. Children (D11, D-021): the serving objects, the model's gateway objects and, for a model
@@ -322,6 +368,12 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	// v0.4: the model's PodSnapshotPolicy goes first, so no pod is created before it (K35, K38).
+	policy, err := r.snapshotPolicy(ctx, ms, in, owner)
+	if err != nil {
+		return Result{}, err
+	}
+	objs = append(policy, objs...)
 	if err := r.Kube.ApplyChildren(ctx, objs...); err != nil {
 		return Result{}, err
 	}
@@ -344,8 +396,32 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		return Result{}, err
 	}
 	serving.Floor = v1alpha1.Floor(def)
+	// v0.4: with the model's snapshots on, its PodSnapshots say which pods are frozen (K38). snapshotInvalid
+	// has made sure the cluster serves them. A list that fails is logged and the pass goes on without them:
+	// no pod is frozen, and this pass gives nothing up and records no snapshot item.
+	snapshotsRead := false
+	if serving.Snapshots = render.SnapshotsOn(in); serving.Snapshots {
+		if serving.PodSnapshots, err = r.Kube.ListPodSnapshots(ctx, name); err != nil {
+			slog.Warn(LogSnapshotStepFailed, "model", name, "err", err.Error())
+		} else {
+			snapshotsRead = true
+		}
+	}
 	d := kube.Diagnose(serving, now)
+	// Without the PodSnapshot list a refused restore's StartError can't be told from a start failure, so
+	// on such a pass a failure whose last termination is StartError doesn't fail the model: the next pass
+	// that reads the list decides (K42).
+	if serving.Snapshots && !snapshotsRead && d.Failed && d.Last != nil && d.Last.Reason == kube.TerminationStartError {
+		d.Failed = false
+	}
 	copyCounts(st, serving.Deployment)
+	r.recordCaches(ctx, ms, st, in, serving) // v0.4: status.cacheKey and the launchers' reports (T13)
+	if snapshotsRead {
+		r.snapshots(ctx, ms, st, in, serving, d, now) // v0.4: the give-ups and the snapshot item (T19)
+	}
+	r.undrainLeft(ctx, name, serving) // v0.4: a pod a cancelled sleep or a restart left drained
+	// v0.4: the label, from this pass's count of Ready pods of the newest template ("The label pool").
+	streaking := r.labelBegins(name, kube.NewestReady(serving))
 
 	// The count (v0.3, P05 D15): a model with spec.autoscaling whose Deployment sits below its floor
 	// is raised to it — how a restarted model leaves 0 and a floor of 2 is reached, the API server
@@ -380,6 +456,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 			}
 		}
 		st.Failure = f // the waiting reason is cleared; the failure says why
+		r.snapshotStartEnds(ctx, ms, in, d, now)
 		return r.failAndStop(ctx, ms, st)
 	case !d.Ready:
 		r.memoryOf(name).ready = streak{} // the streak is only of Ready pods
@@ -389,7 +466,13 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 			st.ReasonMessage += r.scaleUpCause(ctx, ms, plat, p.result, d, now)
 		}
 		noteStage(st, st.Stage, now)
+		if streaking { // a pod serves while the floor isn't Ready: the label's streak has a probe of its own
+			if _, err := r.labelProbes(ctx, name, def.Spec.ServedModelName, now); err != nil {
+				return Result{}, err
+			}
+		}
 		if message, failed := timedOut(def, st, now, timeout); failed {
+			r.snapshotStartEnds(ctx, ms, in, d, now)
 			return r.missedDeadline(ctx, ms, st, message)
 		}
 		if err := r.writeStatus(ctx, ms, *st); err != nil {
@@ -417,14 +500,25 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		// The idle check (P05 D5): a model that sleeps and has had nothing to do for its idle period
 		// gives its GPU back, and the pass ends in step 3b's drain. A model that never sleeps makes
 		// no PodMetrics call. Going idle ends the pass here, with the reason GoingIdle in the status
-		// and the route deleted (P05 D6).
-		if v1alpha1.Sleeps(def) && r.idleFor(ctx, def, kube.ReadyPods(serving), now) {
+		// (v0.4: the label on, the route kept; with an operator that has its pod's name and its launchers).
+		if v1alpha1.Sleeps(def) && r.PodName != "" && r.Launchers != nil && r.idleFor(ctx, def, kube.ReadyPods(serving), now) {
 			return r.goIdle(ctx, ms, st, now)
+		}
+		// The label's streak (v0.4): while the label is on or unknown, a probe of its own, every 5 s.
+		wait := RequeueReady
+		if streaking {
+			running, err := r.labelProbes(ctx, name, def.Spec.ServedModelName, now)
+			if err != nil {
+				return Result{}, err
+			}
+			if running {
+				wait = RequeueFetch
+			}
 		}
 		if err := r.writeStatus(ctx, ms, *st); err != nil {
 			return Result{}, err
 		}
-		return Result{RequeueAfter: RequeueReady}, nil
+		return Result{RequeueAfter: wait}, nil
 	}
 	mem := r.memoryOf(name)
 	st.Phase, st.Stage = v1alpha1.PhaseDeploying, v1alpha1.StageRoute
@@ -436,10 +530,13 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 	}
 	switch {
 	case address == "":
-		mem.ready = streak{} // nothing to probe through
+		mem.ready, mem.label = streak{}, streak{} // nothing to probe through
 		st.ReasonMessage = MsgNoAddress
 	default:
-		probe := r.Prober.Probe(ctx, address, def.Spec.ServedModelName)
+		probe := r.probe(ctx, address, name, def.Spec.ServedModelName)
+		if streaking { // this probe counts for the label's streak too (v0.4): a timeout reached the model
+			r.labelCounts(name, probe, now)
+		}
 		if !probe.Reached {
 			mem.ready = streak{}
 			st.ReasonMessage = probe.Message
@@ -455,6 +552,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 				st.Attempt.ReadyAt = &at
 			}
 			endStart(st, now)                           // the start record ends with the model Ready
+			recordEngine(st, d)                         // v0.4: cold or restored (T11)
 			mem.ready, mem.idle = streak{}, idleClock{} // the streak and the idle clock are forgotten
 			if err := r.writeStatus(ctx, ms, *st); err != nil {
 				return Result{}, err
@@ -464,6 +562,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		st.ReasonMessage = MsgSettling
 	}
 	if message, failed := timedOut(def, st, now, timeout); failed {
+		r.snapshotStartEnds(ctx, ms, in, d, now)
 		return r.missedDeadline(ctx, ms, st, message)
 	}
 	if err := r.writeStatus(ctx, ms, *st); err != nil {
@@ -584,6 +683,7 @@ func (r *Reconciler) writeStatus(ctx context.Context, ms *v1alpha1.ModelService,
 // stopped, but only when the model has its own Deployment: one that failed before it had one keeps
 // the stage it reached.
 func (r *Reconciler) stop(ctx context.Context, ms *v1alpha1.ModelService, st *v1alpha1.ModelServiceStatus) (Result, error) {
+	r.decide(ms.Name, labelOff) // v0.4: a stopped model's label is off, after the pass's status write
 	serving, err := r.Kube.Serving(ctx, ms.Name)
 	if err != nil {
 		return Result{}, err

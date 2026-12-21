@@ -49,14 +49,27 @@ type Input struct {
 	Revision string
 	Profile  profile.Result
 	Platform platform.Platform
-	// LargestFetchFileBytes sizes the fetch Job's volume (hf.LargestFetchFile).
-	LargestFetchFileBytes int64
+	// FetchScratchBytes sizes the fetch Job's volume (hf.FetchScratchBytes): from v0.4 the two
+	// largest files' sum (P06 D12).
+	FetchScratchBytes int64
 	// Version is the CLI's version (`podserve version`). The fetch Job passes it as
 	// PODSERVE_VERSION, which the completion marker records (P03 T1, validation finding F3).
 	Version string
+	// Launcher is the script that wraps vLLM in every model pod (v0.4, P06 D10, D15, D16): the
+	// operator and the CLI pass launcher.Files(); render's goldens pass a fixture.
+	Launcher Launcher
 }
 
-// Fetch Job sizing (docs/design/platform.md): the volume holds one file at a time.
+// Launcher is the launcher as render takes it (docs/design/platform.md "The launcher").
+type Launcher struct {
+	// Source is the Python source, passed inline as `python3 -c SOURCE`.
+	Source string
+	// AheadDirs is the read-ahead's folder list as the launcher's --read-ahead takes it: base64 of the
+	// gzipped list. Render passes it only while the platform's read-ahead lever is on.
+	AheadDirs string
+}
+
+// Fetch Job sizing (docs/design/platform.md): the volume holds the two largest files from v0.4.
 const (
 	FetchVolumeMarginBytes = 2 << 30  // + 2 GiB on top of the largest file
 	FetchVolumeMinBytes    = 10 << 30 // never below 10 GiB

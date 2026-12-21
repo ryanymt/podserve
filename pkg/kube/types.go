@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -44,6 +45,10 @@ var (
 	// v0.3: a model's scale-out (P05 D3, D15).
 	HPAs               = schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}
 	AutoscalingMetrics = schema.GroupVersionResource{Group: "autoscaling.gke.io", Version: "v1beta1", Resource: "autoscalingmetrics"}
+
+	// v0.4 (P06 T2): each revision's cache record (D7, D13), and a sleeping model's warm node (D6).
+	ModelCaches     = schema.GroupVersionResource{Group: "podserve.dev", Version: "v1alpha1", Resource: "modelcaches"}
+	CapacityBuffers = schema.GroupVersionResource{Group: "autoscaling.x-k8s.io", Version: "v1beta1", Resource: "capacitybuffers"}
 )
 
 // ResourceFor maps the kind of an object podserve applies to its resource: the serving objects, the
@@ -80,6 +85,12 @@ func ResourceFor(kind string) (schema.GroupVersionResource, bool) {
 		return HPAs, true
 	case "AutoscalingMetric":
 		return AutoscalingMetrics, true
+	case "CapacityBuffer": // the warm node's (v0.4, P06 D6): applied and deleted as a child
+		return CapacityBuffers, true
+	case "PodSnapshotPolicy": // a model's, with Pod snapshots on (v0.4, P06 T20): applied and deleted as a child
+		return PodSnapshotPolicies, true
+	case "PodSnapshotStorageConfig": // init's, cluster-scoped (v0.4, P06 T20): Install applies it without a namespace
+		return PodSnapshotStorageConfigs, true
 	}
 	return schema.GroupVersionResource{}, false
 }
@@ -105,6 +116,9 @@ type FetchJobState struct {
 	Code string
 	// FailedAt is a failed Job's Failed condition's lastTransitionTime (zero when unknown).
 	FailedAt time.Time
+	// Bytes is a copied Job's "bytes" from its done event (v0.4, P06 AC6, D13): what the fetch wrote to
+	// the model bucket. 0 for a cached Job, or when the event has none.
+	Bytes int64
 }
 
 // Stage is a step of `podserve deploy`'s wait, printed as it is reached (docs/design/cli.md).
@@ -115,7 +129,11 @@ const (
 	StageNode    Stage = "node"    // serving pod waiting for a node (Autopilot provisioning)
 	StageImage   Stage = "image"   // pulling the vLLM image
 	StageLoading Stage = "loading" // container started, not yet Ready (weights + CUDA graphs)
-	StageReady   Stage = "ready"
+	// StageSnapshot (v0.4, P06 D9, K5, K38): with Serving.Snapshots, a frozen pod (Serving.PodSnapshots):
+	// its vllm container has started (the kubelet's startup probe passed), it isn't Ready, it has no
+	// PodRestored condition, and its own PodSnapshot is still saving.
+	StageSnapshot Stage = "snapshot"
+	StageReady    Stage = "ready"
 )
 
 // Clock is injected so tests run in milliseconds.
@@ -151,6 +169,15 @@ type Client struct {
 	// Logs reads a crash-looping container's previous log (D-029). May be nil: the failure is then
 	// reported without log lines.
 	Logs LogReader
+	// Discovery says which kinds the cluster serves (v0.4, P06 D6: CapacityBuffer). May be nil: then
+	// Serves says no kind is served.
+	Discovery Discovery
+}
+
+// Discovery is the one discovery call the operator makes: discovery.DiscoveryInterface has it, and a
+// test gives a map.
+type Discovery interface {
+	ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error)
 }
 
 // LogReader reads the last lines of a container's previous run (D-029):
@@ -177,6 +204,11 @@ const (
 	ReasonScaleUpFailed Reason = "FailedScaleUp"        // Autopilot tried to add a node and couldn't
 	ReasonNoScaleUp     Reason = "NotTriggerScaleUp"    // Autopilot won't add a node for this pod
 	ReasonReclaimed     Reason = "TerminationByKubelet" // a pod ended before Ready (spot reclaim); its ReplicaSet starts another
+	// ReasonRestoreRefused (v0.4, P06 K6), only with Serving.Snapshots: a pod of the newest template whose
+	// restore GKE refused (Diagnosis.Refused), with that RefusedRestore's message. GKE's own event reason.
+	// It comes after TerminationByKubelet and before ErrImagePull in "Which reason counts" (cli.md). The
+	// operator gives the snapshot up (operator.md "Pod snapshots"); Diagnose never makes it a failure.
+	ReasonRestoreRefused Reason = EventPodSnapshotting
 )
 
 // ImagePullGrace is how long an image pull may keep failing before the deploy fails: a cold pull
@@ -195,6 +227,17 @@ type Serving struct {
 	// "Which reason counts"). 0 keeps D-036's rule: every replica the Deployment asks for, once it has
 	// observed this generation.
 	Floor int32
+	// Snapshots says the model's Pod snapshots are on (v0.4, P06 D8; render.SnapshotsOn): a frozen pod
+	// (below) is at StageSnapshot, a refused restore's StartError is no failure (K6; RefusedRestore), and
+	// the Diagnosis carries Engine, Frozen and Refused. Without it, Diagnose is v0.3's and PodSnapshots is
+	// ignored.
+	Snapshots bool
+	// PodSnapshots are the model's PodSnapshots (ListPodSnapshots of its policy; nil when the cluster
+	// doesn't serve the kind). A pod is frozen while its vllm container has started, it isn't Ready, it
+	// has no PodRestored=True, and the PodSnapshot whose origin-pod annotation names it is still saving
+	// (SnapshotSaving). Started and not Ready alone isn't enough: a drained pod and an unhealthy one look
+	// the same from the API (K38, amended 2026-12-20).
+	PodSnapshots []unstructured.Unstructured
 }
 
 // Diagnosis is where a model's serving pods are and why (D-025). Diagnose (classify.go) computes it,
@@ -216,7 +259,60 @@ type Diagnosis struct {
 	// docs/design/operator.md).
 	EventAt time.Time
 	Zones   []string
+	// v0.4 (P06 D9, K5, K6, K38), only with Serving.Snapshots; zero otherwise:
+	// Engine is set when Ready: restored when every Ready pod of the floor (every Ready pod of the newest
+	// template without a floor) has PodRestored=True, cold otherwise.
+	Engine Engine
+	// Frozen are the newest template's live pods that are frozen (Serving.PodSnapshots), by name in the
+	// API's order, whether they count toward the floor or not. Such a pod's stage is StageSnapshot.
+	Frozen []string
+	// Refused are the newest template's live pods whose restore GKE refused, in the API's order.
+	Refused []RefusedRestore
 }
+
+// Engine is how a pod began: cold or restored (v0.4, P06 D9), as status.lastStart.engine has it.
+type Engine string
+
+const (
+	EngineCold     Engine = "cold"
+	EngineRestored Engine = "restored"
+)
+
+// RefusedRestore is a pod whose restore GKE refused (v0.4, P06 K6): its vllm container isn't running, and
+// either the pod has GKE's warning that it falls back to a cold start (an event of type Warning with the
+// reason GKEPodSnapshotting), or its last run ended with the reason StartError and Serving.PodSnapshots
+// holds a ready one (SnapshotReady) of the pod's group (the label platform.SnapshotGroupLabel, the same on
+// the pod and the PodSnapshot): there was something to restore. A StartError with nothing to restore is a
+// start failure, as in v0.3 (under gVisor a real one ends StartError too; the T20 review's M2). Only for a
+// pod with GKE's warning or something to restore (a refused pod, or one running between such starts, which
+// D15's earlier catch also reads) is a CrashLoopBackOff, or that catch, with a StartError last no failure,
+// as cli.md's "Failures" says. GKE also
+// writes Normal events with the reason GKEPodSnapshotting ("Successfully checkpointed the pod…",
+// "Successfully restored the pod…"), which say nothing of a refusal. A pod that came up after such starts
+// (the restore race, T1) runs, so it isn't one.
+type RefusedRestore struct {
+	Pod string
+	// Since is the time of the pod's first Failed event at or after its first Pulled event (an image
+	// pull's failures come before it and don't count); of its first Failed event when it has no Pulled
+	// one. An event's time is its firstTimestamp, or eventTime when that is empty. Zero without one.
+	Since time.Time
+	// WarnedAt is GKE's GKEPodSnapshotting Warning's time, the same way (the first, when there are
+	// several); zero without one.
+	WarnedAt time.Time
+	// Message is the warning's message, or else the first Failed event's, with whitespace collapsed and
+	// cut at MaxRefusedMessage characters: GKE's events quote the whole inline launcher (T1).
+	Message string
+}
+
+// MaxRefusedMessage bounds RefusedRestore.Message.
+const MaxRefusedMessage = 200
+
+// GKE's names for a refused restore (T1's fixtures): the container's last termination reason, and the
+// warning event's reason.
+const (
+	TerminationStartError = "StartError"
+	EventPodSnapshotting  = "GKEPodSnapshotting"
+)
 
 // Termination is how a container's previous run ended.
 type Termination struct {

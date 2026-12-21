@@ -21,7 +21,8 @@ metadata:
     app.kubernetes.io/managed-by: podserve
     app.kubernetes.io/component: loadtest
 spec:
-  backoffLimit: 0
+  # Autopilot may preempt this pod for a system pod; the Job then runs again.
+  backoffLimit: 3
   ttlSecondsAfterFinished: 3600
   template:
     spec:

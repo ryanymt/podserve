@@ -57,9 +57,12 @@ A model that scales with its traffic, and sleeps when it has none (v0.3), has th
 | `spec.autoscaling.minReplicas` | int32 | `1` | 0 – 8; 0 lets the model sleep |
 | `spec.autoscaling.maxReplicas` | int32 | (required) | 1 – 8, at least `minReplicas` |
 | `spec.autoscaling.idleAfter` | string | 15m with a minimum of 0, else none | a Go duration, 5m – 24h; only with a minimum of 0 |
+| `spec.autoscaling.warmNode` | bool | off | v0.4: keep a GPU node ready while the model is `Idle`; only with a minimum of 0 |
+| `spec.snapshots` | bool | the platform's default (off) | v0.4: start the pods from a Pod snapshot of the model's first start; one GPU only |
 <!-- specfields:end -->
 
-`spec.autoscaling` itself is optional. "Autoscaling" below says what it does.
+`spec.autoscaling` itself is optional. "Autoscaling" below says what it does, and "Pod snapshots"
+`spec.snapshots`.
 
 ## Autoscaling (v0.3, P05 D4, D15, D16)
 
@@ -71,6 +74,7 @@ Without `spec.autoscaling`, nothing changes from v0.2: the model keeps `spec.rep
 | the **ceiling** | `maxReplicas`; `spec.replicas` for a fixed model. The quota check counts its GPUs. | `v1alpha1.Ceiling` |
 | scaling out | between the floor and the ceiling, on the requests waiting in vLLM and its KV-cache usage, by an HPA that exists only when the ceiling is above the floor (`platform.md`) | `v1alpha1.ScalesOut` |
 | sleeping | only with `minReplicas: 0`: with no request for `idleAfter`, the model goes to zero pods, and the next request wakes it (`operator.md`) | `v1alpha1.Sleeps`, `v1alpha1.IdleAfter` |
+| the **warm node** (v0.4, P06 D6) | only with `minReplicas: 0` and `warmNode: true`: while the model is `Idle`, a `CapacityBuffer` keeps room for one of its pods, so the node it ran on stays and a wake skips the `node` stage (`operator.md`, `platform.md`) | `v1alpha1.WarmNode` |
 
 - **`spec.replicas` is ignored while `spec.autoscaling` is set.** The two together are valid, because
   the CRD's default puts `replicas: 1` on every object.
@@ -81,6 +85,9 @@ Without `spec.autoscaling`, nothing changes from v0.2: the model keeps `spec.rep
 - **The operator owns the Deployment's count.** Its apply leaves `replicas` out, and it sets the count
   through the `scale` subresource (`operator.md`). A fixed model that gains `spec.autoscaling` goes to
   its floor first, and the HPA scales it out again if the load asks for it.
+- **The warm node bills an idle GPU** for as long as the model sleeps, so it is off unless the spec asks
+  for it. The operator refuses it on a cluster that doesn't serve `CapacityBuffer`s (`operator.md`).
+  Turning it on or off changes nothing in the pod's template, so it restarts nothing.
 - **Adding or removing `spec.autoscaling` restarts the model's pods.** With it, a pod that is told to stop
   first finishes its requests (`platform.md`, "Finishing requests"), which changes the pod's template.
 
@@ -102,6 +109,7 @@ the cluster, and adds these:
    - `--model`, `--served-model-name`, `--tensor-parallel-size` (`-tp`)
    - `--max-model-len`, `--gpu-memory-utilization`, `--dtype`
    - `--load-format`, `--model-loader-extra-config`
+   - `--cudagraph-capture-sizes` (v0.4: the CUDA graph sizes are a platform lever, `platform.md`)
    - `--port`, `--host`, `--download-dir`
    - `--config`, which loads arguments from a file
 
@@ -120,8 +128,12 @@ the cluster, and adds these:
    Items that don't start with `-` are values and are never refused.
 5. **`spec.engine.maxModelLen`:** if non-zero, must be at least 256.
 6. **`spec.autoscaling`** (v0.3): `maxReplicas` must be at least `minReplicas`, and `idleAfter` is
-   allowed only with a minimum of 0, between 5 minutes and 24 hours. `spec.replicas` keeps its own
+   allowed only with a minimum of 0, between 5 minutes and 24 hours. `warmNode` (v0.4) is allowed only
+   with a minimum of 0. `spec.replicas` keeps its own
    check, though it is ignored.
+7. **`spec.snapshots`** (v0.4, P06 K35): `true` is allowed only with `spec.accelerator.count` 0 (choose)
+   or 1, since GKE can't snapshot a model on more than one GPU. A model the plan puts on more than one
+   GPU is refused by the operator instead (`operator.md`, step 5).
 
 Each problem is a `FieldError{Path, Message}`. `Path` uses the CRD's JSON path, e.g.
 `spec.engine.extraArgs[2]`. The CLI prints one line per problem: `invalid spec: PATH: MESSAGE`.
@@ -155,6 +167,8 @@ Problems are reported in the order of the table below, with every problem listed
 | `spec.autoscaling.maxReplicas` | in range, but below a `minReplicas` in range | `must be at least spec.autoscaling.minReplicas (<MIN>)` |
 | `spec.autoscaling.idleAfter` | set, and `minReplicas` isn't 0 | `needs spec.autoscaling.minReplicas 0 (only a model that can sleep has an idle period)` |
 | `spec.autoscaling.idleAfter` | set with a minimum of 0, and not a Go duration from 5m to 24h | `must be a duration from 5m to 24h, such as 15m` |
+| `spec.autoscaling.warmNode` | `true`, and `minReplicas` isn't 0 | `needs spec.autoscaling.minReplicas 0 (only a model that sleeps has a warm node)` |
+| `spec.snapshots` | `true`, and `spec.accelerator.count` above 1 | `needs one GPU: GKE can't snapshot a model on more than one (spec.accelerator.count is <N>)` |
 
 At most one problem per field is reported: the first row that applies.
 
@@ -197,11 +211,12 @@ from v0.2** (D13; D-005 superseded). The CLI writes the spec and the annotations
 | `attempt.readyAt` | when the attempt first became `Ready`; the start deadline stops applying from then (D14) |
 | `attempt.generation` | the `metadata.generation` the attempt serves |
 | `attempt.restartedAt` | the `podserve.dev/restarted-at` value it serves, `""` for none |
-| `stage` | `fetch`, `node`, `image`, `loading`, `route`, `ready`, `idle` (v0.3) or `stopped` (below) |
+| `stage` | `fetch`, `node`, `image`, `loading`, `snapshot` (v0.4), `route`, `ready`, `idle` (v0.3) or `stopped` (below) |
 | `reason` | the current waiting or failure reason code (`cli.md`, waiting reasons), `""` for none |
 | `reasonMessage` | the reason's message: Kubernetes' text with whitespace collapsed, plus the autoscaler's cause (D16) |
 | `fetch.outcome` | `running`, `reused`, `cached`, `copied` or `failed` |
 | `fetch.code` | the fetch Job's error code when `failed`, e.g. `GATED_NO_TOKEN` |
+| `fetch.bytes` | v0.4: what a `copied` fetch wrote to the model bucket; absent for the other outcomes |
 | `failure.kind` | `Invalid`, `Refused`, `FetchFailed`, `StartFailed` or `Timeout` (below) |
 | `failure.message` | the failure in one line, as `deploy` prints it |
 | `failure.lastExitCode`, `failure.lastTerminationReason` | the crash-looping container's last run (`StartFailed`) |
@@ -213,16 +228,20 @@ from v0.2** (D13; D-005 superseded). The CLI writes the spec and the annotations
 | `lastStart` | v0.3: the latest start and its stages (below) |
 | `resolvedRevision` | the commit SHA |
 | `profile` | the chosen profile (GPU type and count, machine, TP, dtype, max context, estimates) |
+| `cacheKey` | v0.4: the cache key of the model's engine configuration (`platform.md`, "The cache key"), written when the operator renders its pods, which carry it as the label `podserve.dev/cache-key`. It picks the model's entry in its `ModelCache` (below) |
 | `endpoint` | `http://<GATEWAY_ADDRESS>/v1` once `Ready` (v0.1: `http://NAME.podserve.svc:8000/v1`). Kept while `Idle`, since a request there wakes the model; cleared when the model is stopped (v0.3) |
 | `message` | a one-line summary: `failure.message` when `Failed` |
 
 **Stages.** The first five are v0.1's (`cli.md`, deploy).
 - **`route`** is new: the pods are ready, and the operator is waiting for a request through the
   Gateway to reach the model (D11).
+- **`snapshot`** (v0.4, P06 D9) comes between `loading` and `route`, only for a model with Pod snapshots
+  on: a pod has started and is frozen while GKE saves its snapshot ("Pod snapshots" below).
 - **`stopped`** is a `Failed` model whose Deployment has zero replicas and whose gateway objects the
   operator has deleted (P04 D1). It doesn't wait for GKE to clear the load balancer.
-- **`idle`** (v0.3) is an `Idle` model: its HTTPRoute is gone and its Deployment is at zero. The rest
-  of its gateway objects stay, so that a wake has only the route to create (P05 D6).
+- **`idle`** (v0.3) is an `Idle` model: its Deployment is at zero. From v0.4 its route, pool and policies
+  stay, and the operator's own pod stands in its pool, so a wake creates nothing and waits for no new
+  backend (P06 D16). Until v0.3 its HTTPRoute was deleted, and a wake created it again (P05 D6).
 
 **The last start (v0.3, P05 D9).** `lastStart` answers "how long did this start take, and where did
 the time go":
@@ -233,6 +252,7 @@ the time go":
 | `lastStart.startedAt` | when the start began: `attempt.startedAt` for a deploy or a restart, so the fetch is one of its stages; the wake's pass for a wake; the pass that found too few Ready pods for a recover |
 | `lastStart.readyAt` | when it ended with the model `Ready`; absent while it runs, and for a start that failed |
 | `lastStart.stages[]` | each stage it went through, in order: `stage`, `startedAt`, and `seconds` once it left the stage. The last one is where the start is |
+| `lastStart.engine` | v0.4: `restored` when every Ready pod of the model's floor was restored from a Pod snapshot (GKE's `PodRestored` condition) at the pass that ended the start, otherwise `cold`; set when the start ends `Ready` |
 
 - The operator notes a stage when a pass finds the model there, so a time is good to one pass, about
   5 seconds. A stage shorter than that may not show.
@@ -240,6 +260,29 @@ the time go":
   20 entries are kept; the oldest go first.
 - **A model that v0.2.1's operator started has no `lastStart`** until its next start.
 - A scale-out is no start: the model stays `Ready`, and `lastStart` doesn't change.
+- **`engine`** is absent while the start runs, for a start that failed, and in a status v0.3 wrote. GKE
+  marks a restored pod `PodRestored` 1 s before Ready on an L4 and up to 21 s after on CPU (P06 T1); the
+  route's 15-second streak comes in between, so a restore isn't recorded as `cold` in practice.
+
+**Pod snapshots (v0.4, P06 D2, D8, K34–K39).** A model with Pod snapshots on starts its pods from a GKE
+Pod snapshot of its own first start: a pod that starts cold saves one before it is Ready, and later pods of
+the same engine configuration (cache key) restore from it, a scale-up's and a wake's included.
+- **On** when `spec.snapshots` is `true`, or unset with the platform's default on (`platform.md`, "The
+  levers": off unless Terraform's `pod_snapshots` is `true`), and the plan puts the model on one GPU. A
+  model planned on more GPUs never gets the platform's default, and one that sets `true` is refused
+  (`Refused`, `operator.md` step 5).
+- **What changes:** the pod runs under GKE Sandbox (gVisor), is Guaranteed with the shape's
+  `snapshotMemory`, and the operator applies a `PodSnapshotPolicy` for it (`platform.md`, "Pod
+  snapshots"). Its cache key names the runtime, so turning snapshots on or off restarts the model's pods
+  with a new key.
+- **The first start is slower** (278 s of `loading` against 148 s for runc on an L4, the save included, K34),
+  and every later start of the same key restores (24 s from scheduled to Ready on the same node).
+- **A snapshot that can't be used** gives a cold start: a refused restore, a save that fails or never ends,
+  or a start that ends while a pod is saving. The operator then gives the snapshot up for the key
+  (`operator.md`, "Pod snapshots"), records it `failed` in the ModelCache, and the model's pods start cold,
+  still under gVisor, until a new key or a new attempt (`podserve deploy` again) tries once more.
+- **A deleted model's snapshots stay** in the snapshot bucket, as its weights and its ModelCache do (D7):
+  `cli.md`'s clean-up removes them.
 
 **`Idle` (v0.3, P05 D1, D6, D7).** Only a model with `spec.autoscaling.minReplicas: 0` gets there.
 These things bring it back:
@@ -273,7 +316,7 @@ details.
 
 ## Children (D-021, D11)
 
-| Object | Name | Owner reference | When the model stops | When it sleeps (v0.3) |
+| Object | Name | Owner reference | When the model stops | When it sleeps (v0.3; v0.4 where it differs) |
 |---|---|---|---|---|
 | Deployment | `NAME` | the ModelService | scaled to 0 | scaled to 0 |
 | Service (ClusterIP, port 8000) | `NAME` | the ModelService | stays | stays |
@@ -285,7 +328,9 @@ details.
 | Service (endpoint picker, ports 9002 and 9090) | `NAME-epp` | the ModelService | deleted | stays |
 | HealthCheckPolicy (on the pool) | `NAME` | the ModelService | deleted | stays |
 | GCPBackendPolicy (on the pool, 300 s) | `NAME` | the ModelService | deleted | stays |
-| HTTPRoute | `NAME` | the ModelService | deleted | deleted |
+| HTTPRoute | `NAME` | the ModelService | deleted | deleted in v0.3; stays from v0.4 (the label pool, D16) |
+| PodSnapshotPolicy (v0.4, snapshots on) | `NAME` | the ModelService | stays | stays |
+| CapacityBuffer (v0.4, the warm node) | `NAME` | the ModelService | deleted | created at 0 by the sleep's last pass, raised to 1 once the pod is gone, deleted at the wake |
 | Job | `podserve-fetch-HASH` | none (per-revision cache object; see `platform.md`) | stays | stays |
 
 The HPA and the AutoscalingMetric exist only when the model scales out (the ceiling above the floor).
@@ -293,3 +338,45 @@ The HPA does nothing while the Deployment is at 0, so neither a stop nor a sleep
 
 Deleting the ModelService deletes all but the Job through Kubernetes garbage collection.
 `platform.md` gives each object's contents.
+
+## ModelCache (v0.4, P06 D7, D13)
+
+A second resource, `modelcaches.podserve.dev` (short name `mcache`, category `podserve`), records
+what is cached for one model revision: its weights, and for each engine configuration its compile
+cache and its Pod snapshot. The operator writes it; `podserve status` and `podserve caches` read it
+(`cli.md`). Nothing in it is set by a user.
+
+- **One per revision,** in namespace `podserve`, named `cache-<HASH>`, where `<HASH>` is the fetch
+  Job's: the first 12 hex characters of sha256 of `ORG/MODEL@SHA` (`platform.ModelCacheName`).
+  `spec.repo` (`ORG/MODEL`) and `spec.revision` (the commit SHA) say which revision it is.
+- **Kept after the revision's last model goes** (D7), as the weights stay in GCS. It has no owner
+  reference, so garbage collection never removes it. Clean-up is by hand, the object together with its
+  GCS objects (`cli.md`, "Clean-up and upgrade").
+- **Its status,** written through `/status`:
+
+| Field | Meaning |
+|---|---|
+| `weights.state` | `pending` while a fetch runs; `present` once a fetch `copied` the weights, `reused` them or found them `cached`, or, for a revision fetched before v0.4, once a start of its model is under way; `failed` when the last fetch failed |
+| `weights.bytes` | what a `copied` fetch wrote, as `status.fetch.bytes`; absent for the other outcomes |
+| `weights.code` | the fetch's error code when `failed`, e.g. `GATED_NO_TOKEN` |
+| `weights.updatedAt` | when the state last changed |
+| `entries[]` | one per engine configuration, by cache key, the most recently used first, at most 8 (`v1alpha1.MaxCacheEntries`) |
+| `entries[].key` | the cache key, as the model's `status.cacheKey` and its pods' label have it |
+| `entries[].gpuType` | the GPU type, for a reader (the key covers more, `platform.md`) |
+| `entries[].lastUsedAt` | the last time the operator rendered a model with this key or read a report for it |
+| `entries[].compileCache` | vLLM's compile cache archive, `compile/<KEY>.tar` in the cache bucket, from the launcher's report (`operator.md`) |
+| `entries[].snapshot` | the configuration's Pod snapshot, from GKE's `PodSnapshot` objects (`operator.md`); absent while the model's snapshots are off. It has no `bytes`: GKE doesn't report a snapshot's size |
+
+- **An item** (`compileCache`, `snapshot`) has a `state`, `bytes` when known, a `message` for
+  `rejected` and `failed`, and `updatedAt`. Its state is one of:
+  - `present`;
+  - `absent`;
+  - `pending`, being made;
+  - `rejected`, a compile cache vLLM refused at start, which stays under its key until removed by hand;
+  - `failed`, a snapshot given up for its key (`operator.md`, "Pod snapshots").
+- **The entries** are kept in use order by two helpers on `ModelCacheStatus` (T4):
+  - `Entry(key, now)` returns the key's entry with `lastUsedAt` set to `now`, moved to the front, or a
+    new entry put there. Past 8 entries the last one is dropped.
+  - `FindEntry(key)` returns the entry, or `nil`, and changes nothing.
+- **The operator never reads GCS** (D-022): every state comes from what the fetch, the launcher and
+  GKE report, so an object removed by hand from a bucket still shows until its record is removed too.

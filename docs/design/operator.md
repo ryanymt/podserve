@@ -9,7 +9,8 @@ writes the spec and reads the status (`cli.md`). `modelservice.md` defines the s
 - **Code:**
   - `cmd/podserve-operator` (the binary);
   - `pkg/operator` (the reconcile, the loop, the forwarder, the responder, the readiness probe; from
-    v0.3 the sleep and the wake, `idle.go`, and the metrics page, `metrics.go`);
+    v0.3 the sleep and the wake, `idle.go`, and the metrics page, `metrics.go`; from v0.4 the label pool,
+    `label.go`, and ModelCache, `modelcache.go`);
   - `pkg/gcp` (Google APIs over REST);
   - `pkg/modelservice` (planning and status helpers shared with the CLI).
 - **Types and signatures:** `pkg/operator/types.go` and `pkg/gcp/types.go`.
@@ -27,6 +28,8 @@ writes the spec and reads the status (`cli.md`). `modelservice.md` defines the s
   - for a Job, the one named by its `podserve.dev/repo` annotation and revision label: every
     ModelService whose spec source and `status.resolvedRevision` match;
   - a client's request for a sleeping model enqueues it too (`Reconciler.Requested`, v0.3, "Wake");
+  - once the caches have synced, and before the first pass, the label pool's sweep runs, and again every
+    10 minutes (v0.4, "The label pool");
   - one worker calls `Reconcile(ctx, name)` and re-adds the name after the returned
     `RequeueAfter`;
   - an error is logged and the name is requeued with the queue's rate limit.
@@ -42,13 +45,29 @@ writes the spec and reads the status (`cli.md`). `modelservice.md` defines the s
 - **The limit on API requests** (v0.3, P05) is 20 a second, and 40 at once after a quiet spell (`apiQPS`, `apiBurst`).
   Until v0.2.1 it was client-go's default, 5 and 10. A pass makes 15 requests for a Ready model every 30 s, 17 with
   autoscaling, and 17 for a starting one about every 5 s.
-- **Three servers in the pod:**
+  - **v0.4 recounted** (P06 T3). A Ready model's pass makes no more: its label is known off and changes only
+    with its state, and its ModelCache is read only during a start. The first pass after the operator starts
+    asks once whether the model has a warm-node buffer (1 more). A starting model's pass adds at most 3: its
+    ModelCache read and status write, and a label patch when the label changes; a pass of step 8 that runs
+    the label's streak reads the Gateway (1 more), so at most 21 every 5 s. Once per start, the pass that ends
+    the fetch reads and writes the ModelCache twice (the weights at step 6, then the entry at step 8: 22), and
+    the revision's first pass creates it (1 more); a conflict is read and written again once (2 more). All
+    stay far below 20 a second. A drain pass no longer deletes a route
+    (1 fewer). An idle pass makes 1 to 2 as before, and up to 3 more with a warm node: the buffer's read, a
+    list of the model's pods while the buffer is at 0, and its apply. The sweep makes 1, plus one patch per
+    stray label, every 10 minutes. The launchers' reports and drains are plain HTTP to the pods, as the
+    metrics are: no API request.
+- **Four servers in the pod:**
   - the TCP forwarder on `:8080` (D12);
-  - the HTTP responder on `:8081` (D19);
+  - the HTTP responder on `:8081` (D19), and the same responder on `:8000` (v0.4, P06 D16), the port of
+    every model's pool, for the pools the operator's pod stands in ("The label pool");
   - the operator's metrics on `:8082` (v0.3, P05 D10), which no Service and no route points at;
   - nothing else listens.
 
   The pod's liveness and readiness probes are `GET /` on 8081.
+- **Its own pod's name** comes from `POD_NAME` (the downward API, v0.4): the label pool's labels go on that
+  pod. Without it (a test, a local run) the operator logs `LogNoPodName` at `WARN` once at start, patches no
+  label, and puts no model to sleep.
 - **Logs:** stderr is JSON lines only, one per event: `{"ts", "level", "msg", "model"}`, with extra
   fields as needed. Nothing secret is logged: no token, and no secret value.
   - **The API server's warnings** (P04 D4): a warning header is one line at level `WARN`, with `msg`
@@ -74,13 +93,20 @@ the status. Each is safe to lose halfway: the next pass finishes it.
 error. If the model is gone or being deleted, the pass was overtaken by the delete: it ends as step 1 does,
 with no error, and nothing is logged. Any other not-found is an error as before.
 
+**v0.4 adds to each pass** (P06): the label the operator's own pod carries for the model, decided by the
+step the pass ends in and patched after its status write ("The label pool"); the warm node's buffer, only
+while the model is `Idle` ("The warm node"); and the model revision's ModelCache, at the fetch and while a
+start is under way ("ModelCache").
+
 Each pass, in order (the first step that applies ends the pass, except where a step says
 "continue"):
 
 1. **Read.** Get the ModelService. Not found, or `metadata.deletionTimestamp` set: forget what this
-   process remembers of it (`Reconciler.forget`), tell the recorder it is `Gone` (v0.3), and return
-   `Result{}` (garbage collection removes its children; D-021). Otherwise tell the recorder the model's
-   `lastStart`, as the status has it (`Seen`).
+   process remembers of it (`Reconciler.forget`), tell the recorder it is `Gone` (v0.3), take its label off
+   the operator's pod (v0.4), and return `Result{}` (garbage collection removes its children, the warm
+   node's buffer included; D-021). Otherwise tell the recorder the model's `lastStart`, as the status has it
+   (`Seen`). **A model that isn't `Idle`** has no warm-node buffer (v0.4): if this process doesn't know it has
+   none, delete it ("The warm node"); a delete that fails is logged, and the pass goes on to step 2.
 2. **The attempt** (D13, D14). An attempt is identified by `metadata.generation` and the
    `podserve.dev/restarted-at` annotation. If `status.attempt` is nil, or its `generation` or
    `restartedAt` differ:
@@ -103,6 +129,8 @@ Each pass, in order (the first step that applies ends the pass, except where a s
    3. **Record it:** clear `stopError` if set, clear `endpoint` (v0.3: nothing answers there), copy
       `replicas` and `readyReplicas` ("Status writes"), set `stage` to `stopped` when the model has a
       Deployment, and return `Result{}`.
+   4. **The label off** (v0.4): every pass of a `Failed` model takes its label off the operator's pod, after
+      its status write.
 
    - **Only its own objects.** It scales down the Deployment, and deletes an object, only when that
      object's controlling owner reference is this ModelService (its UID). The operator reads the
@@ -131,19 +159,26 @@ Each pass, in order (the first step that applies ends the pass, except where a s
    step 7 then creates its gateway objects again.
    **3a. An idle model** (v0.3, P05 D1). If `status.phase` is `Idle`: with a client's request recorded,
    this is the wake's pass ("Wake"), which **continues** with step 4. With none, it is an idle pass
-   ("Sleep"), which ends here. So an idle model is never planned, validated or classified, and its pass
-   reads no pods and no events.
+   ("Sleep"), which ends here, with the label on. So an idle model is never planned, validated or
+   classified, and its pass reads no events, and no pods but the warm node's list ("The warm node").
 
    **3b. A model going idle** (v0.3, P05 D6): phase `Ready` with the reason `GoingIdle`. With a client's
    request recorded, the drain is cancelled; with none, this is a drain pass ("Sleep"). Either way the pass
-   ends here. So a drain needs no plan, and no Hub after an operator restart, and nothing applies the
-   route that it deletes.
+   ends here, with the label on. So a drain needs no plan, and no Hub after an operator restart.
 
    In any other phase, a recorded request is dropped (`Reconciler.dropRequest`): it was for a sleep that
    is over.
 4. **Validate** (D-019). Default a copy of the spec and run `v1alpha1.Validate`, since `kubectl
    apply` skips the CLI's check. Errors fail the attempt (step 10) with kind `Invalid`, and the
    message is the problems joined by `; ` as `PATH: MESSAGE`.
+   - **The warm node needs the cluster** (v0.4, P06 D6). A spec that passes, and has a warm node
+     (`v1alpha1.WarmNode`), on a cluster that doesn't serve CapacityBuffers (`kube.Client.Serves` on
+     `kube.CapacityBuffers`, through discovery) fails the attempt the same way, with the message
+     `MsgNoCapacityBuffer`. Discovery's answer is kept for the process; a discovery that fails is the
+     pass's error, and the next pass asks again.
+   - **Pod snapshots need a bucket and the cluster** (v0.4, P06 K35). Once the platform is read, a model that
+     asks for snapshots it can't have fails the attempt as `Invalid` (`snapshotInvalid`: `MsgNoSnapshotBucket`,
+     `MsgNoPodSnapshots`; "Pod snapshots").
 5. **Plan** (D8), once per attempt. If `status.profile` is empty:
    - read the platform ConfigMap (`kube.PlatformData`); if it's missing, return `RequeueAfter 30s`
      with reason `PlatformNotInitialised` and its message;
@@ -158,7 +193,8 @@ Each pass, in order (the first step that applies ends the pass, except where a s
      `FetchFailed`, `fetch.outcome` `failed`, `fetch.code` `GATED_NO_TOKEN`, and the message
      `fetching <ORG/MODEL> failed: GATED_NO_TOKEN`. No fetch Job is created;
    - any other refusal, or a profile `podserve` can't deploy, fails the attempt with kind
-     `Refused` and the message `cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)`;
+     `Refused` and the message `cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)`. So does, after those, a spec
+     that sets `spec.snapshots: true` on a plan of more than one GPU (v0.4, `modelservice.SnapshotsRefusal`);
    - a Hub error that isn't a refusal (unreachable, 5xx) is a waiting reason `HubUnavailable` with
      its message, `RequeueAfter 30s`;
    - otherwise write `resolvedRevision` and `profile`, and return `Result{Requeue: true}`.
@@ -183,6 +219,9 @@ Each pass, in order (the first step that applies ends the pass, except where a s
      termination message. On the
      first pass that sees it complete, set `attempt.servingSince = now`. **Continue.**
 
+   Each of these passes but the earlier attempt's delete records what it found on the revision's ModelCache,
+   and a `copied` fetch's bytes in `fetch.bytes` (v0.4, "ModelCache").
+
    While the fetch runs, the deadline is `startedAt` plus the start timeout (D14, "the fetch has its
    own limit of the same length"). Past it, fail with kind `Timeout`, stage `fetch`.
 7. **Children** (D11, D-021). Apply with server-side apply, owned by the ModelService:
@@ -191,6 +230,8 @@ Each pass, in order (the first step that applies ends the pass, except where a s
      the pool's HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute.
 
    - from `render.Autoscaling` (v0.3): the AutoscalingMetric and the HPA, for a model that scales out.
+   - from `render.SnapshotPolicy` (v0.4), first in the apply: the model's PodSnapshotPolicy, while its snapshots
+     are on and not given up. Without it, one an earlier pass left is deleted once per attempt ("Pod snapshots").
 
    The apply is unconditional and idempotent, so a restarted model gets back the gateway objects its stop
    deleted.
@@ -208,7 +249,18 @@ Each pass, in order (the first step that applies ends the pass, except where a s
    **Continue.**
 8. **Classify** (D15; v0.3, P05 D16). Read `kube.Serving`, set its `Floor` to `v1alpha1.Floor`, and run
    `kube.Diagnose(serving, now)`. `cli.md`, "Which reason counts", says what makes a model Ready: its
-   floor of Ready pods. Copy `replicas` and `readyReplicas` into the status. Then:
+   floor of Ready pods. Copy `replicas` and `readyReplicas` into the status. v0.4 then:
+   - writes `status.cacheKey` and, while a start is under way, records its pods' reports on the ModelCache
+     ("ModelCache");
+   - sends `POST /undrain` to each of the model's running pods that carries its pool label, has started
+     (`kube.PodStarted`) and isn't Ready (`kube.PodReady`): a pod a cancelled sleep, a new attempt or an
+     operator restart left drained ("Sleep"). An error is ignored; the next pass asks again. A pod frozen for
+     its snapshot is asked too, and its call times out ("Pod snapshots");
+   - with the model's snapshots on, reads its `PodSnapshot`s first, then gives up a snapshot that can't serve
+     and records the ModelCache's snapshot item ("Pod snapshots");
+   - decides the label ("The label pool"), from this pass's count of Ready pods of the newest template.
+
+   Then:
    - **failed:** for `CrashLoopBackOff`, read the vllm container's previous log, the last 20 lines,
      through `pods/log`. Then fail the attempt with kind `StartFailed`, the message
      `<REASON>: <MESSAGE>`, `failure.lastExitCode` and `failure.lastTerminationReason` from
@@ -244,7 +296,9 @@ Each pass, in order (the first step that applies ends the pass, except where a s
    **A model already in phase `Ready`** whose floor of pods is still ready isn't probed, however slow it
    is: a busy model can keep a probe waiting for longer than the probe's 10 s (T1). Its counts and its
    reason are written when they change. A model that sleeps has its idle check here ("Sleep").
-   `RequeueAfter 30s`.
+   `RequeueAfter 30s`. The one exception (v0.4) is the label's streak: while the model's label is on or
+   unknown, this pass probes once for it ("The label pool") and returns `RequeueAfter 5s`. A busy model's
+   probe that times out counts for that streak, so it ends in four probes ("The label pool").
 
    One whose pods aren't ready goes back to `Deploying` with its stage and reason (step 8). When its pods
    are ready again, the streak decides as before. A failure (D15) still fails and stops it.
@@ -308,9 +362,84 @@ fails or misses its deadline has no `readyAt`, and its last stage no `seconds`.
     and the current stage beginning `now`. Its deadline counts from `servingSince`, as above.
   - A model that has been `Ready` gets one at its next start. Losing its pods is a `recover`.
 
-## Sleep (v0.3, P05 D5, D6)
+## The label pool (v0.4, P06 D16)
 
-Only a model with `spec.autoscaling.minReplicas: 0` sleeps (`v1alpha1.Sleeps`).
+A model's route, InferencePool, health check and endpoint picker stay from its deploy to its stop: a sleep and a
+wake never touch them, so a wake no longer waits minutes for the load balancer to learn a new backend. The pool
+selects the label `pool.podserve.dev/NAME: "true"` (`platform.PoolLabel`). The model's pods always carry it
+(`platform.md`). The operator's own pod carries it while the model has no Ready pod of its newest template, so
+that a request through the pool reaches the responder on 8000 instead of a plain 503: it wakes an `Idle` model,
+and says a starting one is starting. The pool's health check asks `GET /` on 8081 of each endpoint: the model
+pod's launcher, or the operator's responder.
+
+- **The patch:** a JSON merge patch of one key on the operator's own pod (`POD_NAME`), `kube.PatchPodLabel`:
+  `{"metadata":{"labels":{"pool.podserve.dev/NAME":"true"}}}` to set it, `null` to remove it. Only that pod,
+  only that key (the route review's R12).
+- **What this process knows** (`Reconciler.labels`): each model's key on, off or unknown, as its last patch
+  that went through, or the sweep's read, left it. A pass patches only when the label it decides differs from
+  what is known; unknown counts as differing. A patch that fails makes the key unknown and is the pass's
+  error (the status is already written), so the loop tries again.
+- **After the status write** (R4): the pass decides the label from the state it has just written, and patches
+  last. So a pass that writes `Ready` takes the label off only once `Ready` is written: if the write fails,
+  the label stays on with the status that still says the start.
+
+**The label, by the step the pass ends in:**
+
+| The pass | The label |
+|---|---|
+| step 1: the model is gone, or being deleted | off |
+| step 2, a new attempt; steps 4 to 6 (`Pending`, `Caching`), and a pass that returns an error | as it is |
+| a `Failed` model (step 3), or a pass that fails the attempt (step 10) | off |
+| step 3a, an idle pass | on |
+| a wake past its deadline, back to `Idle` | on, patched whatever this process knows (below) |
+| step 3b, a drain pass, cancelled or not | on |
+| steps 8 and 9, with no Ready pod of the newest template (`kube.NewestReady` 0) | on, and the label's streak starts again |
+| steps 8 and 9, with one or more, and the label known off | off |
+| steps 8 and 9, with one or more, and the label on or unknown | the label's streak: off once it is complete; until then on when known on, as it is when unknown |
+
+The wake's pass goes on to the later steps, which decide; so does a cancelled drain's next pass. A model's
+pod of an older template doesn't count (a restart's old pod is leaving), nor does one being deleted.
+
+**The label's streak** (`memory.label`; the route review's R5): `LabelStreak` (4) probes in a row reached the
+model, the last at least `LabelStreakSpan` (15 s) after the first, while a pod of the newest template was
+Ready. It is the label's own, separate from step 9's streak (`memory.ready`), because step 9 runs only once
+the floor's pods are Ready, and a model with a floor of 2 would keep the operator in its pool while one pod
+serves.
+- In step 9's `route` stage, step 9's own probe counts for both streaks.
+- Otherwise (step 8's not-ready branch, or a model already `Ready`), a pass that runs the streak sends a probe
+  of its own, through the Gateway as step 9's, and returns `RequeueAfter 5s` while the streak runs.
+- **A probe that times out** after it went out through the Gateway (`ProbeResult.Timeout`) counts as one that
+  reached the model: the responder answers at once, so a probe kept waiting was taken by a model pod, a busy
+  one. The streak then ends in four probes rather than probing a busy model, and holding the one worker for
+  10 s a pass, for as long as its load lasts (the T3 review's M3). Step 9's own streak still starts again on a
+  timeout, as in v0.3.
+- A probe that doesn't reach the model otherwise, a missing address, and no Ready pod of the newest template
+  each start it again.
+- For a model with a floor of 1, the probe that completes step 9's streak completes the label's too, so the
+  label comes off in the pass that writes `Ready`, after the write.
+
+**The sweep** (R4): once the loop's caches have synced, before the first pass, and every 10 minutes
+(`PoolSweepInterval`), `SweepPoolLabels` reads the operator's pod and removes each `pool.podserve.dev/` key whose
+model isn't in the cache or is being deleted: a model deleted while the operator was down. It then sets what
+this process knows from the pod as read, for each model whose key it doesn't know (at the first sweep, every
+one), checked and set under one lock: the sweeps run beside the worker, and a later one must not undo what a
+pass learned between the sweep's read and its set (the T3 review). A sweep that fails logs `LogSweepFailed` at `WARN`; the next one tries
+again.
+- **What the sweep doesn't correct:** a key changed by hand while this process knows it. The sweep can't tell that
+  from a read that raced a pass's patch. So the one pass that matters for a sleeping model, a wake past its
+  deadline going back to `Idle`, patches the label on whatever is known: its start's label streak ran beside it
+  for up to the whole timeout. The patch is idempotent, and the path is rare (T12, kept at its review). A container restart keeps the pod's labels, and a new pod has none: either way, the next pass of each
+model puts back what its state asks for.
+
+**The operator's pod** prefers one zone, which `init` records (`platform.md`, `operatorZone`), and carries
+`cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. While it is replaced, every model whose pool it
+stands in has no healthy endpoint: plain 503s for the new pod's start plus 18 s or more, and no wake (R6).
+
+## Sleep (v0.3, P05 D5, D6; v0.4, P06 D16)
+
+Only a model with `spec.autoscaling.minReplicas: 0` sleeps (`v1alpha1.Sleeps`), and only with an operator that
+has its pod's name and its launchers (`Reconciler.PodName`, `Reconciler.Launchers`): without them the idle check
+doesn't run.
 
 **1. The idle check,** in step 9, on each pass of a model in phase `Ready`. The operator reads the model's
 Ready pods (`kube.ReadyPods`) with `PodMetrics.Read`, which asks each pod's own vLLM `/metrics` at its IP, all
@@ -324,46 +453,76 @@ finished requests, summed:
 - **A pod that can't be read counts as busy.** The operator logs `LogUnreadable` at `WARN` when a model's pods
   stop being readable, once, and says nothing until they can be read again.
 
-**2. Going idle.** Write phase `Ready` with the reason `GoingIdle` and `MsgGoingIdle`. Then delete the model's
-HTTPRoute (`render.ModelRouteRef`, `kube.DeleteOwned`) and nothing else: the pool, its policies, the endpoint
-picker and the HPA stay. `RequeueAfter 5s`. The status comes first, and every drain pass starts by deleting the
-route if it is there, so a delete that failed is retried. After a restart the operator goes on with the drain
-from the status alone. `MsgGoingIdle` names the idle period as the defaulted spec has it.
+**2. Going idle** (the sleep's step 1). Write phase `Ready` with the reason `GoingIdle` and `MsgGoingIdle`, then
+put the label on. `RequeueAfter 5s`. Nothing is deleted: the route stays (v0.3 deleted it here). After a
+restart the operator goes on with the sleep from the status alone. `MsgGoingIdle` names the idle period as the
+defaulted spec has it.
 
-**3. The drain** (step 3b), every 5 seconds. The load balancer takes minutes to forget the route (5 min 54 s at
-worst in T1), and until then a request may still reach the model. The pod must outlive that. A drain pass
-deletes the route, then:
-   1. Reads the model's objects (`kube.Serving`), and the Ready pods' metrics, as in the idle check. **If a pod
-      has a request running or waiting, cancel.** The finished requests don't count here, because the drain's
-      own probes add to them.
-   2. **If the route is gone** (the streak in 4 is complete) and every pod could be read: the sleep's last
-      pass. Scale the Deployment to 0 (`kube.Scale`). Write phase `Idle`, stage `idle`, no reason, and the
-      counts; keep `endpoint`, since a request there wakes the model. Tell the recorder it `Slept`.
-      `RequeueAfter 30s`.
-   3. **Otherwise, past `DrainLimit`** (10 minutes since this process first saw the drain): if every pod could
-      be read, do the same, and log `LogDrainLimit` at `WARN`. If one couldn't, cancel, and log
-      `LogDrainGaveUp` at `WARN`: a model nobody can see into is never put to sleep.
-   4. Otherwise probe through the gateway. An answer from the responder (`ProbeResult.Responder`) adds to the
-      drain's streak: 4 in a row, the last at least 15 s after the first (`DrainStreak`, `DrainStreakSpan`).
-      Any other answer, a timeout or a missing address starts it again. `RequeueAfter 5s`, or at once when
-      this probe completed the streak.
+**3. The drain passes** (step 3b), every 5 seconds (`RequeueAfter 5s`). The model's pods stay up while the
+load balancer learns to send the model's requests to the operator: the drain asks each pod's launcher to fail
+the pool's health check, and the model sleeps only once the operator's own answers come back through the pool.
+`memory.drainAt` is when this process first saw the drain under way (its first drain pass, or the pass that
+went idle). Each drain pass, in order:
+   1. **Reads** the model's objects (`kube.Serving`) and the metrics of its running pods (`kube.RunningPods`:
+      Ready or not, since a drained pod isn't Ready).
+   2. **Cancels** if a pod has a request running or waiting. Until the drain (step 4 below), it also cancels
+      when the pods' finished requests, summed, rise above this process's first reading in the drain
+      (`memory.finished`): the model answered a request after it went idle (the route review's R11). A sum
+      that falls (a pod went, or its container restarted) answered nothing: `memory.finished` falls to it,
+      so the next request still counts. After the
+      drain the finished requests don't count: a probe or a request the load balancer still sent before it
+      learned adds to them, and was answered.
+   3. **Past `DrainLimit`** (10 minutes since `drainAt`): cancel, and log `LogDrainGaveUp` at `WARN`. Its words
+      name no cause, since the drain may have waited on unreadable pods or on a label never known on.
+   4. **Waits, then drains.** Until `drainAt` plus the wait W, the pass ends here. W is `PoolWait` (60 s) when
+      this process has had an answer through the model's pool within `PoolMemory` (6 hours), and `PoolWaitNew`
+      (300 s) otherwise (`Reconciler.pools`, which `forget` doesn't clear: a probe answered with the header
+      value `pool`, or a client's request the pool's responder answered). The load balancer took 12 to 25 s
+      to send to the operator in a zone the pool had used, and 104 s to more than 167 s in a new one (T1); W is
+      a first guess, and step 5 checks it. Once W has passed, the label is known on (a patch or the sweep said
+      so) and every running pod could be read with nothing running or waiting: send `POST /drain` to each
+      running pod that carries the model's pool label (`Launchers.Drain`), so its launcher's `GET /` fails and
+      the load balancer stops sending to it. A v0.3 pod has neither the label nor a launcher, and is skipped.
+      A drain that fails is the pass's error, and the next pass drains again. Note `memory.drainedAt = now`. The
+      pass that drains ends there and probes nothing; the next pass probes first.
+   5. **Checks, then sleeps.** Each pass after the drain probes through the gateway. An answer from the
+      responder (`ProbeResult.Responder`, through the pool or the catch-all) adds to the drain's streak (4 in
+      a row, the last at least 15 s after the first: `DrainStreak`, `DrainStreakSpan`); any other answer, a
+      timeout or a missing address starts it again. An answer with the value `pool` is also an answer through
+      the pool for W. **The sleep's last pass** is the one whose probe completes the streak, when every running
+      pod could be read and none has a request running or waiting: scale the Deployment to 0 (`kube.Scale`);
+      write phase `Idle`, stage `idle`, no reason, and the counts, keeping `endpoint`, since a request there
+      wakes the model; tell the recorder it `Slept`; apply the warm node's buffer at 0 when the model has one
+      ("The warm node"). `RequeueAfter 30s`. **If the streak isn't complete `DrainAnswerLimit` (60 s) after
+      `drainedAt`** (a pass at `drainedAt` plus 60 s or later whose probe doesn't complete it), cancel, log `LogPoolSilent` at `WARN` with the model, and tell the recorder (`PoolSilent`,
+      the metric `podserve_pool_silent_total`): the model stays up rather than sleep where requests would get
+      plain 503s and wake nothing.
 
    - **The counts** are written when they change. The stage and `lastStart` stay as they are.
-   - **A model with no Ready pod left** (its spot node was reclaimed, or its container crashed) goes on
-     draining: nothing is running, and bringing a GPU back for a model with nothing to do helps nobody. The
-     pods aren't classified here, so nothing fails the model; its next wake does, if it can't start.
+   - **A model with no running pod left** (its spot node was reclaimed, or its container crashed) goes on: it
+     has nothing to drain, and step 5 checks the answers as before. The pods aren't classified here, so nothing
+     fails the model; its next wake does, if it can't start.
+   - **A model going idle at the upgrade from v0.3** has no route (v0.3 deleted it) and v0.3 pods: they get no
+     drain call, and step 5's probes are answered through the catch-all, which counts. It sleeps as above.
 
-**Cancelling a drain:** write the status with no reason. Then forget the drain, its streak and the idle clock,
-drop the recorded request, and return `Result{Requeue: true}`. In that order, so that a failed write is tried
-again. The next pass finds a Ready model and applies its route again. The route takes minutes to come back; the
-responder answers until then.
+**Cancelling a drain** (a client's request, or steps 2, 3 and 5 above): send `POST /undrain` to each running
+pod that carries the model's pool label; an error is logged at `WARN` (`LogUndrainFailed`, with the model and
+the error) and the cancel goes on (step 8's undrain asks again). Write the status with no reason. Then forget the drain (`drainAt`, `drainedAt`, the finished sum),
+its streak and the idle clock, drop the recorded request, and return `RequeueAfter 5s`. In that order, so that
+a failed write is tried again. The label stays on until its streak takes it off ("The label pool"). A pod that
+was drained turns Ready again within seconds of the undrain; a pass that still finds it not Ready goes to
+`Deploying` and records a `recover`, which ends at `Ready` with step 9's streak.
 
 **4. Idle passes** (step 3a), every 30 s:
-- delete the model's HTTPRoute if there is one, and scale its Deployment to 0 if it isn't there (`kube.Deployment`
-  reads it alone), each only when this ModelService controls it, as in step 3;
-- write the counts. The reason and the message stay: they say why the last wake failed, if it did.
+- scale the model's Deployment to 0 if it isn't there (`kube.Deployment` reads it alone), only when this
+  ModelService controls it, as in step 3;
+- keep the warm node's buffer ("The warm node");
+- write the counts. The reason and the message stay: they say why the last wake failed, if it did;
+- put the label on. Nothing is deleted or applied: the route, the pool and its policies stay. A model asleep at
+  the upgrade from v0.3 has no route and a pool that selects its model label; its first wake's step 7 applies
+  the new ones, so that wake waits for a new backend once, as v0.3's did (the route review's R7, choice a).
 
-The HPA leaves a Deployment at 0 alone, and Autopilot removes the empty GPU node.
+The HPA leaves a Deployment at 0 alone, and Autopilot removes the empty GPU node unless a warm node keeps it.
 
 ## Wake (v0.3, P05 D7, D8)
 
@@ -374,19 +533,229 @@ The HPA leaves a Deployment at 0 alone, and Autopilot removes the empty GPU node
   1. Begin a start of kind `wake` at `now`, at stage `node`. Write phase `Deploying`, stage `node`, no reason
      and no message.
   2. Once that is written, drop the recorded request and tell the recorder it `Woke`. If the write failed, the
-     request stays, and the next pass tries again.
-  3. Go on with step 4. In the same pass, step 7 applies every child with the route, and raises the count to
-     the floor. The route's minutes then pass while the node, the image and the weights come.
+     request stays, and the next pass tries again. Delete the warm node's buffer, if the model has one (v0.4); a
+     delete that fails is logged, and the pass goes on.
+  3. Go on with step 4. In the same pass, step 7 applies every child, and raises the count to the floor. In
+     v0.4 the route, the pool and its health check were never deleted, so the load balancer already sends the
+     model's requests to the operator's pod, which keeps the label until the label's streak ("The label
+     pool"); a pod that comes up joins the same backend.
 - **From there it is a normal start,** with its own deadline (above).
 - **After an operator restart,** the wake's plan is made again against `status.resolvedRevision` (step 5), which
   needs the Hugging Face Hub. While the Hub doesn't answer, the model waits at `node` with the reason
   `HubUnavailable` and no pod, so it costs nothing.
 - **Past its deadline,** a wake, or a `recover` of a model with a minimum of 0, goes back to `Idle`: scale the
-  Deployment to 0, delete the route, and write phase `Idle`, stage `idle`, the counts, and the timeout's message
-  (above) in `message`. `reason` and `reasonMessage` stay as they were, `endpoint` stays, and the start keeps no
+  Deployment to 0, and write phase `Idle`, stage `idle`, the counts, and the timeout's message (above) in
+  `message`, with the label on (v0.4: the route stays; v0.3 deleted it). `reason` and `reasonMessage` stay as they were, `endpoint` stays, and the start keeps no
   `readyAt`. Log `LogWakeTimeout` at `WARN`. It isn't a sleep for the recorder. Clients were still
   getting the wake's 503s, so there is no request to drain. The next request tries again.
 - **A model that can't start** (D15) fails and stops, as in a deploy.
+
+## The warm node (v0.4, P06 D6)
+
+A model with a warm node (`v1alpha1.WarmNode`: `minReplicas` 0 and `warmNode: true`) keeps its GPU node while
+it is `Idle`, through a `CapacityBuffer` that names its Deployment (`render.WarmNodeBuffer`, `platform.md` "The
+warm node"). The buffer exists only while the model is `Idle`:
+- **Created at 0** by the sleep's last pass, after its status write (server-side apply).
+- **Raised to 1** by the first idle pass whose list of the model's pods (by its model label, `kube.ModelPods`)
+  finds none that hasn't finished: the pod has gone, and its node is free for the buffer's room. A pod in phase
+  `Succeeded` or `Failed` (evicted, or stopped by a spot node's shutdown) is kept until it is garbage-collected,
+  but holds no node. Raised while the pod still held the node, the room
+  wouldn't fit beside it and GKE could add a second node.
+- **Kept by each idle pass:** it reads the buffer; one that is missing is applied at 0 (a wake that missed its
+  deadline went back to `Idle` without a sleep, or the buffer was deleted by hand), and a later idle pass raises
+  it as above. One at 1 costs the pass that read and nothing more.
+- **Deleted** by the wake's pass, right after its status write and before step 7 raises the count, so the
+  model's own pod gets the node; and by any pass that finds the model not `Idle` (step 1), only when this
+  process doesn't know it has none (`Reconciler.buffers`): once per process per model, and after each buffer
+  this process applied. A delete goes through `kube.DeleteOwned` (only the buffer this ModelService controls). A
+  model being deleted loses it with its other children.
+- **A buffer error never ends a pass** (the T10–T15 review's M1 and M2). A read, a list of the pods, an apply or a
+  delete of the buffer that fails is logged at `WARN` (`LogBufferFailed`, with the model and the error), and the
+  pass goes on as if the buffer needed nothing: an idle pass still writes its counts and puts the label on, the
+  sleep's last pass returns its result with no error, a wake still raises the count and still has its deadline, and
+  step 1 goes on to step 2. A failed delete leaves `Reconciler.buffers` as it was, so the next pass deletes again;
+  a failed apply, so the next idle pass applies again. The warm node only saves a wake its node; a model's
+  reachability and its start's limits never wait on it. Deletes that keep failing leave a buffer at 1 that bills
+  its node; the `WARN` at each pass is the alarm.
+- **A cluster that doesn't serve CapacityBuffers** refuses the field at step 4. A buffer GKE refuses at the apply
+  is a buffer error, as above. GKE may also accept a buffer and never provision it (`ReadyForProvisioning`
+  false); the operator doesn't read the buffer's conditions, so that shows only on the buffer itself
+  (`kubectl describe capacitybuffer NAME`), and the model then wakes on a new node (parked: the review's minor 3).
+- **What it costs:** the node, billed while the model sleeps: one L4 on demand is a g2-standard-8, $0.85 an hour at
+  list price in us-central1, plus Autopilot's premium for the node (P06 measured its hours, not Billing's dollars). The wake's
+  `node` stage is then the time to schedule a pod on a node that is there.
+
+## Pod snapshots (v0.4, P06 D2, D8, D9, K6, K34–K39)
+
+A model with snapshots on (`render.SnapshotsOn`: `spec.snapshots`, or the platform's `podSnapshots` when it is unset,
+and a plan on one GPU) runs its pods under GKE Sandbox. GKE saves the first pod that starts cold and restores the
+model's later pods from that save (`platform.md` "Pod snapshots"). The operator keeps the policy that asks GKE for
+this, says where the pods are, and gives up a snapshot that can't serve. It never reads the snapshot bucket (D-022).
+The snapshots are off unless asked for (K34): their first start is slower than runc's.
+
+- **The checks.** Step 4, once the platform is read (`snapshotInvalid`), fails the attempt as `Invalid`:
+  - `MsgNoSnapshotBucket`: the spec sets `spec.snapshots: true` and the platform has no `snapshotBucket` (a v0.3
+    ConfigMap);
+  - `MsgNoPodSnapshots`: the model asks for snapshots (`v1alpha1.SnapshotsAsked`) and the cluster doesn't serve
+    `PodSnapshotPolicies` (discovery, once per process). The check comes before the plan, so with the field unset
+    and the platform's default on it fails a model on more than one GPU too, which the default wouldn't apply to.
+    podserve's Terraform turns the feature on with the bucket, so only a cluster changed by hand gets there.
+
+  Step 5 refuses, after `NotDeployable`, a spec that sets `spec.snapshots: true` on a plan of more than one GPU
+  (`modelservice.SnapshotsRefusal`, code `SNAPSHOTS_NEED_ONE_GPU`); `deploy` refuses the same before it creates
+  anything (exit 3). With the field unset, the platform's default just doesn't apply to such a model.
+- **The policy** (step 7, `snapshotPolicy`) is `render.SnapshotPolicy`: a `PodSnapshotPolicy` named after the
+  model and owned by it, applied before the Deployment in the same apply so no pod is created before it:
+  - the storage config `podserve` (`init`'s);
+  - the model label as its selector;
+  - trigger `workload`, `postCheckpoint: resume`: the launcher asks for the save, and the saved pod serves on;
+  - grouped by the pod label `podserve.dev/snapshot-group`, `NAME.KEY` (`platform.SnapshotGroup` of the model and
+    its cache key), one snapshot per group. A new key is a new group, so a pod never restores another
+    configuration's save.
+
+  With snapshots off, or given up, there is no policy: one that an earlier spec or a give-up left is deleted
+  (`kube.DeleteOwned` with `render.SnapshotPolicyRef`), once per attempt, as step 7's autoscaling deletes are.
+- **What a pass reads** (step 8): the model's `PodSnapshot`s (`kube.ListPodSnapshots`, by `spec.policyName`) go
+  into `Serving.PodSnapshots`, with `Serving.Snapshots` set, before `kube.Diagnose`. A list that fails logs
+  `LogSnapshotStepFailed` at `WARN`; the pass goes on without them, and gives nothing up. Without the list a
+  refused restore's `StartError` can't be told from a start failure, so on that pass a failure whose last
+  termination is `StartError` doesn't fail the model: the next pass that reads the list decides (K42). Diagnose
+  then finds:
+  - **Frozen pods:** the vllm container has started, the pod isn't Ready and has no `PodRestored=True`, and its
+    own `PodSnapshot` (annotation `podsnapshot.gke.io/origin-pod`) is still saving (`kube.SnapshotSaving`: no
+    `Checkpoint` condition, or reason `AwaitingCheckpoint`). Such a pod is at stage `snapshot`, which comes after
+    `loading`. They're listed in `Diagnosis.Frozen`. Started and not Ready alone isn't enough: a drained pod and an
+    unhealthy one look the same (K38).
+  - **Refused restores:** the vllm container isn't running, and either the pod has GKE's `GKEPodSnapshotting`
+    warning (type `Warning`), which says it falls back to a cold start (T1's fixtures), or its last run ended
+    `StartError` **and its group has a ready `PodSnapshot`** (`kube.SnapshotReady`, the label
+    `podserve.dev/snapshot-group` the same on the pod and the object): there was something to restore. GKE's
+    `Normal` events with that reason report a save or a restore that worked. They're listed in `Diagnosis.Refused`,
+    with the time of the first `Failed` event at or after the pod's first `Pulled` (so an image pull's failures
+    don't count; any `Failed` event without a `Pulled`), the warning's and a message cut at 200 characters. The
+    waiting reason is `GKEPodSnapshotting` with that message (`cli.md`, "Which reason counts").
+    For such a pod, a `CrashLoopBackOff` or D15's earlier catch whose last termination is `StartError` is no
+    failure (K6): the give-up deals with it. A `StartError` with nothing to restore (a first start, or after a
+    give-up, which deletes the group's `PodSnapshot`s) is a failure as in v0.3: under gVisor a real start failure
+    ends `StartError` too, and it fails fast with its log tail (the T20 review's M2). A pod that comes up after
+    such starts (T1's restore race) runs, so it isn't refused.
+  - **The engine,** once Ready: `restored` when every Ready pod of the floor (every Ready pod of the newest template
+    without a floor) has `PodRestored=True`, otherwise `cold`. The pass that writes `Ready` records it as
+    `lastStart.engine` (`recordEngine`; `cold` with snapshots off).
+- **The give-up** (`snapshots`, on every pass of step 8 while the model's snapshots are on and were read; and
+  `snapshotStartEnds`, right before a start's `missedDeadline` or `failAndStop`). A snapshot that can't serve is
+  given up for the attempt and the cache key:
+
+  | What | When | The item's message |
+  |---|---|---|
+  | A refused restore | `RestoreRefusedLimit` (2 min) after the earlier of its first `Failed` event and GKE's warning | `GaveUpRefused`: the pod and the refusal's message |
+  | A frozen pod | `SnapshotLimit` (10 min) after this process first saw it frozen | `GaveUpStuck` |
+  | A failed save (`kube.SnapshotFailed`, the key's group) whose origin pod is live | at once | `GaveUpFailed`: its message |
+  | A start that ends, missed deadline or failure, with a pod frozen | at once | `GaveUpStartEnded` |
+
+  A give-up, in this order, each step tried again by the next pass when it fails (`LogSnapshotStepFailed`):
+  1. records the ModelCache snapshot item `failed`, with its message cut at 200 characters, and logs
+     `LogSnapshotGaveUp` at `WARN` with the model, the key and the message, once;
+  2. deletes the policy;
+  3. deletes the `PodSnapshot`s of the key's group (by the label `podserve.dev/snapshot-group`);
+  4. for a refused restore or a stuck save, deletes the pod: its ReplicaSet makes a new one, which starts cold
+     with no policy to save it. A failed save deletes no pod: GKE resumed it, and it serves.
+
+  While given up, a pod of the model still there `ForceDeleteAfter` (90 s) after its `deletionTimestamp` (the
+  delete's time plus the pod's own grace period) is deleted again with no grace period, once per pass at most. It
+  reads only the pod, so it survives an operator restart (T1's deadlocked restore needed `--force`).
+
+  **A failed `PodSnapshot` of the key's group whose origin pod is gone** gives nothing up: GKE marks a pod's object failed when the pod
+  goes before its trigger too (a spot reclaim or a scale-down during `loading`, T1), and "failed objects stay for
+  ever". The pass deletes it (`LogSnapshotStepFailed` when that fails) and leaves the item as the rest says.
+
+  **A live pod**, here and in the item below, is one of the model's pods that is listed, has no `deletionTimestamp`
+  and hasn't finished (phase `Failed` or `Succeeded`). A spot reclaim or an eviction leaves the pod listed, in phase
+  `Failed` with no `deletionTimestamp`, until it is garbage-collected: it is gone, not live (K42).
+
+  **Given up** means this process gave it up for the attempt and key, or the key's ModelCache entry has its
+  snapshot `failed` with `updatedAt` at or after `attempt.startedAt` (after an operator restart). A new attempt (a
+  restart, a new spec) or a new key tries again. The pods stay under GKE Sandbox while given up: the render doesn't
+  depend on it, so a give-up never rolls the Deployment.
+- **The ModelCache's snapshot item** (on every pass of step 8 while the model's snapshots are on, were read and the
+  cluster serves ModelCaches; written only when its state changes from what this process last wrote for the key,
+  and once after a restart), for the key's group, the first that applies:
+  1. `failed`, given up (above), with its message;
+  2. `present`: a `PodSnapshot` of the group is ready (`kube.SnapshotReady`);
+  3. `pending`: one is saving and its origin pod is live and not Ready;
+  4. `absent`.
+
+  It has no `bytes`: a `PodSnapshot` has no size. With snapshots off, the item isn't written.
+- **The undrain** (step 8) sends a frozen pod its `POST /undrain` like any started pod that isn't Ready. The
+  launcher can't answer while it is frozen, so the call takes `LauncherDeadline` (2 s) and its error is ignored.
+- **Ownership** (K39): the policy is the model's child, deleted with it. `PodSnapshot`s are GKE's, with no owner
+  reference: the operator only reads them and deletes them at a give-up. A deleted model's snapshots stay, with
+  their files, as its ModelCache and its weights do (D7). `cli.md`'s clean-up removes them, and `terraform destroy`
+  empties the bucket. Deleting a `PodSnapshot` doesn't always delete its files (T1: 82 GB stayed).
+
+## ModelCache (v0.4, P06 D7, D13)
+
+The operator records what is cached for each model revision in its ModelCache (`modelservice.md` "ModelCache"),
+named `platform.ModelCacheName(ORG/MODEL, SHA)` for the model's source and `status.resolvedRevision`. It never
+reads GCS (D-022): every state comes from what the fetch, the launchers and (T20) GKE report.
+- **Created** with `spec.repo` and `spec.revision` by the first pass that records anything for the revision,
+  when there is none, with no owner reference: it stays after the revision's last model goes (D7). Clean-up is
+  by hand (`cli.md`).
+- **Only when the cluster serves ModelCaches** (discovery, once per process; v0.3's CRDs don't have it). When
+  it doesn't, nothing is recorded, and `LogNoModelCache` is logged once at `WARN`.
+- **Never a reason to wait:** a ModelCache that can't be read or written logs `LogModelCacheFailed` at `WARN`
+  with the model, the cache's name and the error, and the pass goes on. A write is a full update of the status
+  through `/status`, made only when the status changes; a conflict is read again in the same pass, once.
+
+**At the fetch** (step 6, `recordFetch`), from `status.fetch` as the pass has just set it:
+
+| `status.fetch` | `weights` |
+|---|---|
+| `outcome: running` | `state: pending` |
+| `outcome: failed`, with its `code` | `state: failed`, `code` the fetch's |
+| `outcome: copied` | `state: present`, `bytes` the Job's done event's `bytes`; `status.fetch.bytes` the same |
+| `outcome: cached` or `reused` | `state: present`; `bytes` stays as it was |
+
+`code` is kept only with `failed`.
+
+`updatedAt` is `now` when the state changes. A state that is already as recorded changes nothing, so a fetch
+that runs for minutes writes once at its start and once at its end. `bytes` comes from
+`kube.FetchJobState.Bytes` (the `done` event's, `platform.md` "The fetch Job interface"); without it, none is
+written.
+
+**While a start is under way** (step 8, `recordCaches`: `lastStart` has no `readyAt`, which includes the pass
+that writes `Ready`):
+- **`status.cacheKey`** is `render.CacheKey` of the model's render input: the key its pods carry as the label
+  `podserve.dev/cache-key`, with the compile cache on or off (the snapshots use it too, T20). Every pass of
+  step 8 writes it, started or not.
+- **The entry** for that key is touched (`ModelCacheStatus.Entry(key, now)`: moved to the front, `lastUsedAt`
+  now, `gpuType` the profile's GPU type) by the start's first pass of step 8, and by each pass whose reports
+  change one of its items.
+- **The weights of a revision fetched before v0.4:** its attempt's step 6 doesn't run again, so its ModelCache,
+  made by step 8, would have none. Step 8 runs only once the weights are in the bucket (`servingSince`), so a
+  write of step 8 that finds no `weights` records them `present`, with no bytes (the T3 review; AC7).
+- **The reports** of the model's running pods that have started (`kube.PodStarted`) are read
+  (`Launchers.Reports`). A report whose `cacheKey` is the model's key sets the entry's `compileCache` (with
+  the compile cache off, a launcher reports the key `""`, which matches none):
+
+| The report's `compileCache.state` | The entry's `compileCache` |
+|---|---|
+| `hit`, `stored`, `exists` | `present`, with `bytes` from the report when above 0, otherwise the item's bytes as they were |
+| `miss` | `pending`: vLLM is compiling, and the launcher stores it next |
+| `not-stored` | `absent` |
+| `rejected` | `rejected`, with the report's `error` as its `message` |
+| `off`, `pending`, `error` | no change: it says nothing of what is stored |
+
+  - With several pods, the strongest report wins: `rejected`, then `present`, then `pending`, then `absent`.
+  - A `rejected` item stays as it is: the archive stays in the bucket under its key until removed by hand
+    (`cli.md`).
+  - A pod that can't be read, or whose report has another key (an older template), changes nothing.
+  - `updatedAt` is `now` when the item's state changes.
+- **Snapshots:** the snapshot item is kept on every pass of step 8 while the model's snapshots are on ("Pod
+  snapshots"), not only while a start is under way.
+
+A Ready model's routine passes read no report and touch no entry, so a ModelCache costs nothing while models
+serve.
 
 ## The autoscaler's cause (D16)
 
@@ -447,7 +816,9 @@ Logging error is logged by the operator, and the reason stays without a cause.
 - marks every probe with the header `X-Podserve-Probe: true` (`platform.ProbeHeader`, v0.3), so that the
   responder doesn't take it for a client's request;
 - `Reached` is true only for HTTP 200 **without** the responder's header `X-Podserve-Responder`;
-- `Responder` (v0.3) is true for any answer **with** it. A timeout is neither.
+- `Responder` (v0.3) is true for any answer **with** it, whatever its value. A timeout is neither;
+- `Pool` (v0.4) is true when its value is `pool` (`platform.ResponderPool`): the operator answered through the
+  model's pool, not the catch-all.
 
 Otherwise `RouteNotReady`'s message is, by case:
 - the responder answered: `the gateway sent the request to podserve's responder (<STATUS>): no route to the model yet`;
@@ -460,6 +831,15 @@ An HTTP server on `:8081`, behind the Service `podserve-responder` and the Gatew
 route. It knows the models from the operator's ModelService informer. Every answer carries
 `X-Podserve-Responder: true`; JSON answers have `Content-Type: application/json`.
 
+**v0.4: the same responder on `:8000`** (P06 D16), the port every model's pool sends to, for the pools the
+operator's pod stands in ("The label pool"). It is built with `ForPool()`: the same answers, word for word, with
+`X-Podserve-Responder: pool` (`platform.ResponderPool`) instead of `true` (`platform.ResponderCatchAll`). Each
+request on it naming a deployed model, the operator's own probes included, calls the option `OnPool` with the
+ModelService's name (`Reconciler.PoolAnswered`): that is how the sleep knows the pool has answered through this
+pod. `OnRequest` and `OnAnswer` are called as on 8081. The endpoint picker asks each pod of its pool for
+`GET /metrics` on 8000; the operator answers it as any unknown request (404), and the picker then sends the
+model's requests to the model's own pods whenever one is up. Both servers have a 10 s `ReadHeaderTimeout`.
+
 | Request | Status | Body |
 |---|---|---|
 | `GET /` | 200 | `ok` (`text/plain`; GKE's default health check, T9) |
@@ -467,7 +847,7 @@ route. It knows the models from the operator's ModelService informer. Every answ
 | a request naming a deployed model that has stopped (phase `Failed`) | 503, no `Retry-After` | `{"error":{"message":"The model '<M>' has stopped; deploy it again to serve it.","type":"ServiceUnavailableError","param":"model","code":"model_stopped"}}`: never `status.message` |
 | a request naming a model that is `Idle`, or that is being woken (v0.3) | 503, with `Retry-After: 30` | `{"error":{"message":"The model '<M>' was asleep and is starting, which takes minutes; retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_waking"}}` |
 | a request naming a model that is going idle (v0.3) | 503, with `Retry-After: 30` | `{"error":{"message":"The model '<M>' was going to sleep and stays up for this request; retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` |
-| a request naming any other deployed model | 503, with `Retry-After: 30` | `{"error":{"message":"The model '<M>' is deployed but not routed yet (phase <PHASE>); retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` |
+| a request naming any other deployed model | 503, with `Retry-After: 30` | `{"error":{"message":"The model '<M>' isn't ready to answer yet (phase <PHASE>); retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` (v0.4, `MsgModelNotReady`; until v0.3 "is deployed but not routed yet": through the pool a loading model is routed, the route review's R14) |
 | a request naming a model that isn't deployed | 404 | `{"error":{"message":"The model '<M>' does not exist. Deployed models: <A>, <B>.","type":"NotFoundError","param":"model","code":"model_not_found"}}` (with no models: `… does not exist. No models are deployed.`) |
 | a request with no model | 400 | `{"error":{"message":"The request names no model.","type":"BadRequestError","param":"model","code":"model_required"}}` |
 | any other request (no body, not the two GETs) | 404 | `{"error":{"message":"Unknown request: <METHOD> <PATH>.","type":"NotFoundError","param":null,"code":"not_found"}}` |
@@ -486,34 +866,50 @@ route. It knows the models from the operator's ModelService informer. Every answ
   naming a deployed model calls `OnAnswer` with the name and the code. A request with the header
   `X-Podserve-Probe`, whatever its value, is answered like any other and calls neither.
 
-### Which 503 a client gets, by stage (P04 D3)
+### Which 503 a client gets, by stage (P04 D3; v0.4, P06 D16)
 
-A request naming a deployed model reaches the responder only while the load balancer has no route
-for that model. The operator creates the route in step 7, when the fetch ends, and deletes it when
-the model stops.
+A request naming a deployed model reaches the responder through the catch-all while the load balancer has no
+route for the model, and through the model's pool (v0.4) while the operator's pod carries the model's label
+and the load balancer has found it healthy there. The operator creates the route in step 7, when the fetch
+ends, and deletes it when the model stops; v0.4's sleep and wake leave it alone.
 
 | The model's stage | Who answers | The answer |
 |---|---|---|
-| none yet, or `fetch` | the responder | 503 `model_not_ready`: JSON, with `Retry-After: 30` |
-| `node`, `image`, `loading` | the load balancer, since the route points at a pool with no ready pod | 503 in plain text (`unconditional drop overload` or `no healthy upstream`), no `Retry-After` |
-| `route` | whichever the load balancer has reached: the responder before it has the route, its own plain-text 503 until the pool passes its health check, then the model | as above, then the model's |
-| `ready` | the model | its own |
-| `stopped`, or any other stage with phase `Failed` | the responder, once the model's route is deleted | 503 `model_stopped`: JSON, no `Retry-After` |
-| `idle` (v0.3) | the responder; the request wakes the model | 503 `model_waking`: JSON, with `Retry-After: 30` |
-| a wake's `node`, `image`, `loading` (v0.3) | first the responder, until the load balancer has the route again; then the load balancer, until a pod is ready | 503 `model_waking` as above, then the plain-text 503 |
-| `ready`, going idle (v0.3) | the model, until the load balancer has dropped the route; then the responder, which keeps the model up | the model's own, then 503 `model_not_ready` with `Retry-After: 30` |
+| none yet, or `fetch`, at a first deploy | the responder through the catch-all: no route yet | 503 `model_not_ready`: JSON, with `Retry-After: 30` |
+| a deploy's or a restart's `node`, `image`, `loading`, `snapshot` (v0.4) | the catch-all until the new route is on the load balancer; then the operator through the pool, once the load balancer finds it healthy there (up to about 3 minutes for a new pool, with the load balancer's plain-text 503 in between) | 503 `model_not_ready` |
+| `idle`, and a wake's `node`, `image`, `loading`, `snapshot` (v0.4) | the operator through the pool; a request to an `Idle` model wakes it | 503 `model_waking`: JSON, with `Retry-After: 30` |
+| `route`, any start | the operator, then the model, as the load balancer learns the pod: 3 to 12 s in a zone the pool has used, 93 to 151 s in a new one (T1) | the responder's, then the model's |
+| `ready` | the model alone: the label is off | its own |
+| `ready`, going idle | the model; the operator only while the endpoint picker is down (labelled beside a serving model, it got none of 370 requests: the route review's R10); after the drain (the sleep's step 4), the operator | the model's own, or 503 `model_not_ready` "going to sleep", which cancels the sleep |
+| a `recover` with no Ready pod (a spot node reclaimed) | the operator once healthy in the pool; the load balancer's plain-text 503 before | 503 `model_not_ready` |
+| `stopped`, or any other stage with phase `Failed` | the operator through the pool until its label's removal and the pool's delete reach the load balancer; the plain-text 503 then; then the responder through the catch-all once the route's delete has | 503 `model_stopped`: JSON, no `Retry-After`; or the plain-text 503 |
+| any, while the operator's pod is replaced | nobody, for every model whose pool it stands in: the new pod's start plus 18 s or more (T1) | the plain-text 503, and no wake |
 
 - **GKE takes minutes to apply a route, or its removal.** Just after the fetch ends, the responder
-  still answers. Just after a stop, the load balancer may still answer with its plain-text 503. It
-  also does for as long as the scale-down or the route's delete keeps failing (`stopError`).
+  still answers through the catch-all. Just after a stop, the load balancer may still answer with its
+  plain-text 503 (`unconditional drop overload` or `no healthy upstream`, no `Retry-After`). It also does
+  for as long as the scale-down or the route's delete keeps failing (`stopError`).
 - **Just as a model's pod becomes ready,** for a few seconds, the endpoint picker may answer instead (seen in P05 T19):
   503, with no `Retry-After`, and
   `{"error":{"message":"failed to find endpoint candidates for serving the request","type":"server_error","code":503}}`.
   Its `code` is the number 503, where podserve's codes are strings.
 - **The answers alternate while the change spreads.** Measured on v0.2.1 (T9): after a stop, the first
   `model_stopped` came after about 3 minutes, and the last plain-text 503 up to a minute later.
-- **v0.2.1 documents the plain-text 503** of a model that is starting, and doesn't change it: routing
-  a model only once it is Ready would cost every cold start the minutes a new route takes.
+- **Just after a stop from `ready`,** the operator isn't in the pool (the label is off while a model serves), so the
+  first answers are the endpoint picker's JSON 503 above, then the load balancer's plain-text 503 until the route's
+  delete reaches it. Measured on v0.4 (P06 T17, Qwen3-14B stopped by an invalid spec): the picker's 503 at 3 s,
+  the plain-text 503 from 14 to 175 s, `model_stopped` from 186 s.
+- **Measured for the label pool** (P06 T1): a full sleep and wake with no plain-text 503; with the picker up,
+  the operator got no request while the model had metrics, saturated included; with the picker down, 30 of
+  121.
+- **A wake's `route` stage** (v0.4, the v0.3.0 validation's X4). A sleeping model keeps its route and its pool, with
+  the operator's pod standing in it, so a wake doesn't wait for the load balancer to learn a new backend, as v0.3's
+  did (it recreated the route: 6:33 in the validation, 4:33 in P05's T1). The stage is the time the load balancer
+  takes to send requests to the new pod once it is Ready: 28 to 47 s in P06 T17's eight wakes on L4. A pod that is
+  the first in a zone its pool hasn't used takes longer, since the load balancer learns a new zone's network
+  endpoints slowly: 93 to 151 s in T1, and 134 s in T17 for a start after a spec change. Until then the operator answers `model_waking`. A first deploy has no pool yet, so its
+  `route` stage includes the new route: 34 and 39 s in T17's two, and 3:11 and 4:25 for two models deployed at the
+  same time.
 
 ## The forwarder (D12)
 
@@ -546,6 +942,9 @@ podserve_wakes_total{model="qwen3-8b"} 1
 # HELP podserve_sleeps_total Times the model went to sleep, since the operator started.
 # TYPE podserve_sleeps_total counter
 podserve_sleeps_total{model="qwen3-8b"} 1
+# HELP podserve_pool_silent_total Times a sleep was cancelled because the operator's answers through the model's pool didn't come, since the operator started.
+# TYPE podserve_pool_silent_total counter
+podserve_pool_silent_total{model="qwen3-8b"} 0
 # HELP podserve_responder_answers_total Requests for the model that podserve's responder answered, since the operator started.
 # TYPE podserve_responder_answers_total counter
 podserve_responder_answers_total{model="qwen3-8b",code="model_not_ready"} 0
@@ -557,8 +956,10 @@ podserve_responder_answers_total{model="qwen3-8b",code="model_waking"} 15
   point, so one that appeared at 1 would lose its first count (T1). A model is known from its first `Seen` to its
   `Gone`; a count for a model that isn't known is dropped.
 - **The stages** are those of the latest start that have their `seconds`. One the start went through twice is added
-  up. They are in the order `fetch`, `node`, `image`, `loading`, `route`.
-- **Order:** the four metrics as above, models by name, codes by name. With no models, only the `HELP` and `TYPE`
+  up. They are in the order `fetch`, `node`, `image`, `loading`, `route`. A snapshot start's `snapshot` stage (v0.4)
+  isn't on the page (parked); `status.lastStart` has it.
+- **`podserve_pool_silent_total`** (v0.4, P06 D16) counts the sleeps step 5 cancelled ("Sleep").
+- **Order:** the five metrics as above, models by name, codes by name. With no models, only the `HELP` and `TYPE`
   lines.
 - **Label values** are escaped as the format asks: `\\`, `\"` and `\n`.
 - **The operator's restart** sets the counters back to 0, which Prometheus expects, and the stages come back from the
@@ -574,8 +975,10 @@ cluster is allowed by it (T10, T14). It creates no RBAC objects (D11).
 |---|---|---|
 | `podserve.dev` | `modelservices` | get, list, watch |
 | `podserve.dev` | `modelservices/status` | get, update, patch |
+| `podserve.dev` | `modelcaches` (v0.4) | get, list, watch, create |
+| `podserve.dev` | `modelcaches/status` (v0.4) | get, update, patch |
 | `""` | `configmaps` | get, list, watch |
-| `""` | `pods` | get, list, watch |
+| `""` | `pods` | get, list, watch, patch (v0.4), delete (v0.4) |
 | `""` | `pods/log` | get |
 | `""` | `events` | get, list, watch |
 | `""` | `services` | get, list, watch, create, patch, delete |
@@ -590,13 +993,28 @@ cluster is allowed by it (T10, T14). It creates no RBAC objects (D11).
 | `gateway.networking.k8s.io` | `httproutes` | get, list, watch, create, patch, delete |
 | `gateway.networking.k8s.io` | `gateways` | get, list, watch |
 | `networking.gke.io` | `healthcheckpolicies`, `gcpbackendpolicies` | get, list, watch, create, patch, delete |
+| `autoscaling.x-k8s.io` (v0.4) | `capacitybuffers` | get, create, patch, delete |
+| `podsnapshot.gke.io` (v0.4) | `podsnapshots` | get, list, delete |
+| `podsnapshot.gke.io` (v0.4) | `podsnapshotpolicies` | get, create, patch, delete |
 
 Server-side apply is a `patch`. Creating an object through it also needs `create`. `delete` on the
-gateway kinds, Deployments and Services is for a stop (step 3) and, for HTTPRoutes, a sleep; on the
-two autoscaling kinds it is for a model that no longer scales out (step 7). Each deletes only what the
-ModelService controls; RBAC can't express that, so the code checks it.
+gateway kinds, Deployments and Services is for a stop (step 3) (until v0.3, for HTTPRoutes, a sleep too); on
+the two autoscaling kinds it is for a model that no longer scales out (step 7); on CapacityBuffers, for a model
+that isn't `Idle` (v0.4). Each deletes only what the ModelService controls; RBAC can't express that, so the
+code checks it.
+- **`delete` on pods** (v0.4) is for a snapshot's give-up: the pod whose restore GKE refused, or whose save
+  is stuck ("Pod snapshots"). The code deletes only the model's own pods.
+- **The `podsnapshot.gke.io` rules** (v0.4) are for the model's policy, a child, and for reading GKE's
+  `PodSnapshot`s and deleting them at a give-up. `PodSnapshot`s are GKE's: the operator never creates or patches
+  one (K39). The cluster-scoped `PodSnapshotStorageConfig` is `init`'s, with the installer's rights.
+- **`patch` on pods** (v0.4) is for the label pool: one key on the operator's own pod. RBAC can't name a
+  Deployment's pod, so the grant covers every pod in `podserve`; the code patches only its own (`POD_NAME`),
+  one key at a time. An admission policy limiting it is parked (`PARKING.md`).
+- **ModelCaches** are created and their status written, never deleted (D7). Discovery, which tells whether the
+  cluster serves them and CapacityBuffers, needs no Role: every signed-in identity may ask.
 
-Reading the pods' vLLM metrics needs no permission: it is plain HTTP to the pods' IPs.
+Reading the pods' vLLM metrics, and their launchers' reports and drains (v0.4), needs no permission: it is
+plain HTTP to the pods' IPs.
 
 ## Google APIs (D9)
 

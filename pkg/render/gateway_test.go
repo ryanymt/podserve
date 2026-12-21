@@ -106,7 +106,7 @@ func TestModelGatewayNeedsTheServedName(t *testing.T) {
 }
 
 func TestInstallMatchesTheGolden(t *testing.T) {
-	objs, err := render.Install(testOperatorImage, operator.Rules)
+	objs, err := render.Install(testOperatorImage, operator.Rules, "us-central1-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestInstallMatchesTheGolden(t *testing.T) {
 }
 
 func TestInstallNeedsAnOperatorImage(t *testing.T) {
-	if _, err := render.Install("", operator.Rules); err == nil {
+	if _, err := render.Install("", operator.Rules, ""); err == nil {
 		t.Error("no operator image: want an error")
 	}
 }

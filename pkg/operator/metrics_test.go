@@ -48,6 +48,8 @@ const emptyPage = `# HELP podserve_start_stage_seconds Seconds each finished sta
 # TYPE podserve_wakes_total counter
 # HELP podserve_sleeps_total Times the model went to sleep, since the operator started.
 # TYPE podserve_sleeps_total counter
+# HELP podserve_pool_silent_total Times a sleep was cancelled because the operator's answers through the model's pool didn't come, since the operator started.
+# TYPE podserve_pool_silent_total counter
 # HELP podserve_responder_answers_total Requests for the model that podserve's responder answered, since the operator started.
 # TYPE podserve_responder_answers_total counter
 `
@@ -62,6 +64,8 @@ func TestTheMetricsPage(t *testing.T) {
 	m.Seen("a-new-one", nil)
 	m.Woke("qwen3-8b")
 	m.Slept("qwen3-8b")
+	m.PoolSilent("qwen3-8b")
+	m.PoolSilent("never-seen")
 	m.Woke("qwen3-8b")
 	for i := 0; i < 15; i++ {
 		m.Answered("qwen3-8b", operator.CodeWaking)
@@ -83,6 +87,10 @@ podserve_wakes_total{model="qwen3-8b"} 2
 # TYPE podserve_sleeps_total counter
 podserve_sleeps_total{model="a-new-one"} 0
 podserve_sleeps_total{model="qwen3-8b"} 1
+# HELP podserve_pool_silent_total Times a sleep was cancelled because the operator's answers through the model's pool didn't come, since the operator started.
+# TYPE podserve_pool_silent_total counter
+podserve_pool_silent_total{model="a-new-one"} 0
+podserve_pool_silent_total{model="qwen3-8b"} 1
 # HELP podserve_responder_answers_total Requests for the model that podserve's responder answered, since the operator started.
 # TYPE podserve_responder_answers_total counter
 podserve_responder_answers_total{model="a-new-one",code="model_not_ready"} 0

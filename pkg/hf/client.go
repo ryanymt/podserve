@@ -180,14 +180,20 @@ func (c *Client) get(ctx context.Context, path string) (int, []byte, error) {
 	return resp.StatusCode, body, nil
 }
 
-// LargestFetchFile is the size of the largest file the fetch job will copy from m (the files
-// platform.FetchFileAllowed accepts). The fetch Job's volume is sized from it.
-func LargestFetchFile(m profile.Model) int64 {
-	var largest int64
+// FetchScratchBytes is what the fetch Job's scratch volume must hold of m's files (the files
+// platform.FetchFileAllowed accepts); the volume is sized from it. From v0.4 the fetch keeps one file
+// downloading while the previous one uploads (P06 D12), so it is the sum of the two largest files.
+func FetchScratchBytes(m profile.Model) int64 {
+	var largest, second int64
 	for _, f := range m.Files {
-		if platform.FetchFileAllowed(f.Name) && f.Size > largest {
-			largest = f.Size
+		if !platform.FetchFileAllowed(f.Name) {
+			continue
+		}
+		if f.Size > largest {
+			largest, second = f.Size, largest
+		} else if f.Size > second {
+			second = f.Size
 		}
 	}
-	return largest
+	return largest + second
 }

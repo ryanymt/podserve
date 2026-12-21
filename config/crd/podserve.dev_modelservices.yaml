@@ -127,6 +127,13 @@ spec:
                     maximum: 8
                     minimum: 0
                     type: integer
+                  warmNode:
+                    description: |-
+                      WarmNode keeps a GPU node ready for the model while it is Idle (v0.4, P06 D6): an active
+                      CapacityBuffer shaped from the model's Deployment, so a wake needn't wait for a node. The node is
+                      billed while the model sleeps. Only with MinReplicas 0, and refused on a cluster that doesn't
+                      serve the CapacityBuffer kind (docs/design/operator.md).
+                    type: boolean
                 required:
                 - maxReplicas
                 type: object
@@ -138,7 +145,7 @@ spec:
                     description: |-
                       ExtraArgs are passed to `vllm serve` after podserve's own arguments. Arguments podserve sets
                       itself (model, served name, tensor parallelism, context length, memory, dtype, load format,
-                      port) are rejected; see docs/design/modelservice.md.
+                      port, CUDA graph sizes) are rejected; see docs/design/modelservice.md.
                     items:
                       type: string
                     maxItems: 32
@@ -196,6 +203,15 @@ spec:
                 maxLength: 128
                 pattern: ^[A-Za-z0-9][A-Za-z0-9._/-]*$
                 type: string
+              snapshots:
+                description: |-
+                  Snapshots starts the model's pods from a GKE Pod snapshot of its own first start (v0.4, P06 D8):
+                  true or false, or unset for the platform's default (podSnapshots in the platform ConfigMap, from
+                  Terraform's pod_snapshots, off unless set; K34). Only a model on one GPU can have them: Validate
+                  refuses true with an accelerator count above 1, the operator refuses it when the plan gives
+                  tensor parallelism above 1, and the platform's default doesn't apply there. A pod with snapshots
+                  runs under GKE Sandbox (gVisor) and is Guaranteed (docs/design/platform.md "Pod snapshots").
+                type: boolean
             required:
             - model
             type: object
@@ -239,6 +255,13 @@ spec:
                 - generation
                 - startedAt
                 type: object
+              cacheKey:
+                description: |-
+                  CacheKey is the key of the model's engine configuration (v0.4, P06 D13, K9): its compile cache is
+                  stored under it, its pods carry it as the podserve.dev/cache-key label, and its revision's
+                  ModelCache keeps one entry per key. The operator writes it on each pass that renders the model.
+                maxLength: 63
+                type: string
               endpoint:
                 description: Endpoint is the cluster-internal OpenAI base URL, e.g.
                   http://NAME.podserve.svc:8000/v1.
@@ -290,6 +313,12 @@ spec:
               fetch:
                 description: Fetch is how the attempt's weights got into GCS.
                 properties:
+                  bytes:
+                    description: |-
+                      Bytes is what the fetch copied into GCS, from its done event (v0.4, P06 AC6). Only a copied
+                      fetch has it: a reused or cached one copied nothing.
+                    format: int64
+                    type: integer
                   code:
                     description: Code is the fetch Job's error code when Outcome is
                       failed, e.g. GATED_NO_TOKEN.
@@ -311,6 +340,15 @@ spec:
                   LastStart is the model's latest start and how long each of its stages took (v0.3, P05 D9). A
                   model that v0.2's operator started has none.
                 properties:
+                  engine:
+                    description: |-
+                      Engine is how the start's pods began (v0.4, P06 D9): restored, when every Ready pod of the
+                      model's floor had GKE's PodRestored condition at the pass that ended the start, or cold. Set when
+                      the start ends Ready: absent while it runs, for a start that failed, and before v0.4.
+                    enum:
+                    - cold
+                    - restored
+                    type: string
                   kind:
                     description: Kind is deploy, restart, wake or recover.
                     enum:
@@ -338,12 +376,14 @@ spec:
                           format: int64
                           type: integer
                         stage:
-                          description: Stage is fetch, node, image, loading or route.
+                          description: Stage is fetch, node, image, loading, snapshot
+                            (v0.4) or route.
                           enum:
                           - fetch
                           - node
                           - image
                           - loading
+                          - snapshot
                           - route
                           - ready
                           - idle
@@ -467,12 +507,13 @@ spec:
                 type: string
               stage:
                 description: 'Stage is where the model is: fetch, node, image, loading,
-                  route, ready, idle or stopped.'
+                  snapshot (v0.4), route, ready, idle or stopped.'
                 enum:
                 - fetch
                 - node
                 - image
                 - loading
+                - snapshot
                 - route
                 - ready
                 - idle

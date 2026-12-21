@@ -22,7 +22,7 @@ spec:
       number: 9002
   selector:
     matchLabels:
-      podserve.dev/model: qwen3-8b
+      pool.podserve.dev/qwen3-8b: "true"
   targetPorts:
   - number: 8000
 ---
@@ -163,8 +163,9 @@ spec:
     checkIntervalSec: 2
     config:
       httpHealthCheck:
-        port: 8000
-        requestPath: /health
+        port: 8081
+        portSpecification: USE_FIXED_PORT
+        requestPath: /
       type: HTTP
     timeoutSec: 2
   targetRef:

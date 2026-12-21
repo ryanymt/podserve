@@ -23,11 +23,19 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 # Top-level files copied from a revision: pkg/platform.FetchFileAllowed. Weights are safetensors
 # only (D-015); configs, tokenizers and chat templates come along.
 ALLOWED_SUFFIXES = (".safetensors", ".json", ".txt", ".model", ".jinja", ".tiktoken")
 MARKER = "_PODSERVE_COMPLETE"
+
+# Large files go up in parts (platform.md step 5, v0.4): a file of CHUNKED_UPLOAD_MIN_BYTES or more
+# is uploaded by transfer_manager in CHUNK_BYTES parts on CHUNK_WORKERS threads (T1 measured threads
+# faster than the library's default processes).
+CHUNKED_UPLOAD_MIN_BYTES = 256 << 20
+CHUNK_BYTES = 64 << 20
+CHUNK_WORKERS = 8
 
 
 def _file_allowed(name):
@@ -72,23 +80,68 @@ def _copy(env, hub, store, secrets, out):
         selected = [(name, size) for name, size in files if _file_allowed(name)]
         if not any(name.endswith(".safetensors") for name, _ in selected):
             return 4, {"event": "error", "code": "NO_SAFETENSORS"}
-        # 5. One file at a time: download, upload, check the size, drop the local copy.
+        # 5. Pipelined from v0.4 (P06 D12): one file downloads while the previous one uploads, at
+        # most one of each at a time, so scratch holds at most two files. Downloads, uploads, `file`
+        # events and the marker keep Hub order: a file's upload starts after the previous upload
+        # ended and after its own download ended.
         scratch = env["PODSERVE_SCRATCH"]
         copied, total = [], 0
-        for name, size in selected:
-            began = time.monotonic()
-            local = hub.download(repo, revision, name, scratch, token)
-            uploaded = store.upload(bucket, prefix + "/" + name, local)
-            if uploaded != size:
-                return 5, {"event": "error", "code": "SIZE_MISMATCH", "file": name}
-            try:
-                os.remove(local)
-            except OSError:
-                pass  # the upload is verified; scratch is sized for one file, not a second try
-            copied.append({"name": name, "size": size})
-            total += uploaded
-            _emit(out, {"event": "file", "name": name, "bytes": uploaded,
-                        "seconds": round(time.monotonic() - began, 3)})
+
+        def _download(name):
+            return hub.download(repo, revision, name, scratch, token)
+
+        failure = None  # (exit code, event) the copy stops on: a failed download or upload, or a size mismatch
+        made = []       # the scratch files this copy created, so a stop deletes exactly those
+        pool = ThreadPoolExecutor(max_workers=1)  # the downloads, one at a time, behind the uploads
+        try:
+            future = pool.submit(_download, selected[0][0])  # the first download starts at once
+            began = time.monotonic()  # this file's clock: its download's start to its upload's end
+            nxt = None  # (name, future, began) for the download running while this file uploads
+            for i, (name, size) in enumerate(selected):
+                try:
+                    local = future.result()  # waits for the download; a failed one raises here
+                except Exception as exc:
+                    failure = (1, {"event": "error", "code": "UNEXPECTED", "message": str(exc)})
+                    break
+                made.append(local)
+                nxt = None
+                if i + 1 < len(selected):  # started before the upload, so the two overlap
+                    next_name = selected[i + 1][0]
+                    nxt = (next_name, pool.submit(_download, next_name), time.monotonic())
+                try:
+                    uploaded = store.upload(bucket, prefix + "/" + name, local)
+                except Exception as exc:
+                    failure = (1, {"event": "error", "code": "UNEXPECTED", "message": str(exc)})
+                    break
+                if uploaded != size:
+                    failure = (5, {"event": "error", "code": "SIZE_MISMATCH", "file": name})
+                    break
+                try:
+                    os.remove(local)
+                except OSError:
+                    pass  # the upload is verified; scratch is sized for the two files, not a second try
+                copied.append({"name": name, "size": size})
+                total += uploaded
+                _emit(out, {"event": "file", "name": name, "bytes": uploaded,
+                            "seconds": round(time.monotonic() - began, 3)})
+                if nxt is not None:
+                    future, began = nxt[1], nxt[2]
+            if failure is not None:
+                # The copy stops: wait for the download in flight (its file or its error is dropped,
+                # nothing new is downloaded), then leave this copy's files out of scratch. No marker.
+                if nxt is not None:
+                    try:
+                        made.append(nxt[1].result())
+                    except Exception:
+                        made.append(os.path.join(scratch, nxt[0]))  # a partial file, best effort
+                for path in made:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass  # scratch is left empty; what remains goes with the pod
+                return failure
+        finally:
+            pool.shutdown(wait=True)  # never leave a download thread running
         # 6. The marker goes last: it is what makes the revision servable.
         marker = {"repo": repo, "revision": revision, "files": copied,
                   "podserve": env.get("PODSERVE_VERSION") or "dev"}
@@ -143,7 +196,13 @@ class Store:
 
     def upload(self, bucket, name, local_path):
         blob = self._blob(bucket, name)
-        blob.upload_from_filename(local_path, timeout=3600)
+        if os.path.getsize(local_path) >= CHUNKED_UPLOAD_MIN_BYTES:
+            from google.cloud.storage import transfer_manager
+            transfer_manager.upload_chunks_concurrently(
+                local_path, blob, chunk_size=CHUNK_BYTES,
+                worker_type=transfer_manager.THREAD, max_workers=CHUNK_WORKERS)
+        else:
+            blob.upload_from_filename(local_path, timeout=3600)
         blob.reload()  # the size as GCS stored it, not what we sent
         return blob.size
 

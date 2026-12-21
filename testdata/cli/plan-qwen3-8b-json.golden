@@ -16,7 +16,8 @@ exit: 0
       "gpus": 1,
       "machineType": "g2-standard-8",
       "cpu": "6",
-      "memory": "24Gi"
+      "memory": "24Gi",
+      "snapshotMemory": "28Gi"
     },
     "tensorParallelSize": 1,
     "dtype": "bfloat16",

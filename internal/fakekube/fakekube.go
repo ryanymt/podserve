@@ -78,6 +78,13 @@ var Resources = map[schema.GroupVersionResource]string{
 	// v0.3 (P05 T2): what scales a model out.
 	{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}:       "HorizontalPodAutoscalerList",
 	{Group: "autoscaling.gke.io", Version: "v1beta1", Resource: "autoscalingmetrics"}: "AutoscalingMetricList",
+	// v0.4 (P06 T2): the cache record and the warm node.
+	{Group: "podserve.dev", Version: "v1alpha1", Resource: "modelcaches"}:            "ModelCacheList",
+	{Group: "autoscaling.x-k8s.io", Version: "v1beta1", Resource: "capacitybuffers"}: "CapacityBufferList",
+	// v0.4 (P06 T20): GKE's Pod snapshots. A PodSnapshotStorageConfig is cluster-scoped.
+	{Group: "podsnapshot.gke.io", Version: "v1", Resource: "podsnapshots"}:              "PodSnapshotList",
+	{Group: "podsnapshot.gke.io", Version: "v1", Resource: "podsnapshotpolicies"}:       "PodSnapshotPolicyList",
+	{Group: "podsnapshot.gke.io", Version: "v1", Resource: "podsnapshotstorageconfigs"}: "PodSnapshotStorageConfigList",
 }
 
 var (
@@ -174,12 +181,21 @@ func (c *Cluster) onCreate(a k8stesting.Action) (bool, runtime.Object, error) {
 	}
 	c.stamp(u)
 	defaultReplicas(act.GetResource(), u)
+	if act.GetSubresource() == "" && statusSubresource(act.GetResource()) {
+		delete(u.Object, "status") // the API server drops a status sent with a create; only /status writes it
+	}
 	if err := c.Tracker().Create(act.GetResource(), u, ns); err != nil {
 		return true, nil, err
 	}
 	c.after(act.GetResource(), u)
 	out, _ := c.get(act.GetResource(), ns, u.GetName())
 	return true, out, nil
+}
+
+// statusSubresource says whether a resource is one of podserve's CRDs, whose status is a subresource (T3's review,
+// M2): a create keeps no status, as on a real API server.
+func statusSubresource(gvr schema.GroupVersionResource) bool {
+	return gvr.Group == "podserve.dev" && (gvr.Resource == "modelservices" || gvr.Resource == "modelcaches")
 }
 
 func (c *Cluster) onPatch(a k8stesting.Action) (bool, runtime.Object, error) {
@@ -460,6 +476,9 @@ const (
 	StagePulling     Stage = "pulling"     // scheduled, container waiting (ContainerCreating)
 	StageLoading     Stage = "loading"     // container running, not Ready
 	StageReady       Stage = "ready"       // Ready
+	// StageStarted is a pod whose container has started (its startup probe passed) and that isn't Ready:
+	// its launcher's GET / fails, as after the sleep's drain (v0.4, P06 T3).
+	StageStarted Stage = "started"
 )
 
 // SetServingPods makes the Deployment's pods be at stage: one per replica, named
@@ -510,6 +529,9 @@ func (c *Cluster) SetServingPodStages(ns, deployment string, stages ...Stage) er
 			"metadata": map[string]any{"name": name, "namespace": ns},
 			"status":   podStatus(stage),
 		}}
+		if phase, _, _ := unstructured.NestedString(pod.Object, "status", "phase"); phase == "Running" {
+			pod.Object["status"].(map[string]any)["podIP"] = fmt.Sprintf("10.0.%d.%d", len(rs.GetName())%250, i+1)
+		}
 		l := map[string]any{}
 		for k, v := range labels {
 			l[k] = v
@@ -557,12 +579,17 @@ func podStatus(stage Stage) map[string]any {
 	case StageLoading:
 		return map[string]any{"phase": "Running", "conditions": []any{
 			map[string]any{"type": "PodScheduled", "status": "True"}, map[string]any{"type": "Ready", "status": "False"}},
-			"containerStatuses": []any{map[string]any{"name": "vllm", "ready": false,
+			"containerStatuses": []any{map[string]any{"name": "vllm", "ready": false, "started": false,
+				"state": map[string]any{"running": map[string]any{}}}}}
+	case StageStarted:
+		return map[string]any{"phase": "Running", "conditions": []any{
+			map[string]any{"type": "PodScheduled", "status": "True"}, map[string]any{"type": "Ready", "status": "False"}},
+			"containerStatuses": []any{map[string]any{"name": "vllm", "ready": false, "started": true,
 				"state": map[string]any{"running": map[string]any{}}}}}
 	default:
 		return map[string]any{"phase": "Running", "conditions": []any{
 			map[string]any{"type": "PodScheduled", "status": "True"}, map[string]any{"type": "Ready", "status": "True"}},
-			"containerStatuses": []any{map[string]any{"name": "vllm", "ready": true,
+			"containerStatuses": []any{map[string]any{"name": "vllm", "ready": true, "started": true,
 				"state": map[string]any{"running": map[string]any{}}}}}
 	}
 }
