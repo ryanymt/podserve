@@ -1,0 +1,5 @@
+args: ["plan", "hf://openai/whisper-large-v3-turbo"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve openai/whisper-large-v3-turbo: its Hub pipeline tag is automatic-speech-recognition; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task) (UNSUPPORTED_KIND)

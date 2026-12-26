@@ -13,6 +13,7 @@ import (
 func planCmd(d deps) *cobra.Command {
 	var (
 		revision    string
+		task        string
 		gpu         string
 		gpus        int
 		maxModelLen int
@@ -30,6 +31,11 @@ func planCmd(d deps) *cobra.Command {
 			if err := checkOutput(output); err != nil {
 				return err
 			}
+			switch task {
+			case profile.TaskAuto, profile.TaskGenerate, profile.TaskEmbed, profile.TaskRerank:
+			default:
+				return failf(exitUsage, "unknown task %s; want auto, generate, embed or rerank", task)
+			}
 			src, err := parseModelSource(args[0])
 			if err != nil {
 				return err
@@ -41,6 +47,7 @@ func planCmd(d deps) *cobra.Command {
 				src.rev = revision
 			}
 			m, res, ref, err := planRevision(cmd.Context(), d, src, profile.Request{
+				Task:             task,
 				GPUType:          gpu,
 				GPUCount:         gpus,
 				MaxModelLen:      maxModelLen,
@@ -85,6 +92,7 @@ func planCmd(d deps) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&revision, "revision", "main", "model revision (branch, tag or commit SHA)")
+	cmd.Flags().StringVar(&task, "task", "auto", "what the model is for: auto, generate, embed or rerank")
 	cmd.Flags().StringVar(&gpu, "gpu", "auto", "GPU type from the catalogue, or auto")
 	cmd.Flags().IntVar(&gpus, "gpus", 0, "number of GPUs per replica (0 = choose)")
 	cmd.Flags().IntVar(&maxModelLen, "max-model-len", 0, "context length cap in tokens (0 = choose)")

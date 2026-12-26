@@ -1,0 +1,50 @@
+args: ["plan", "hf://intfloat/e5-small-v2", "-o", "json"]
+exit: 0
+--- stdout
+{
+  "model": {
+    "repo": "intfloat/e5-small-v2",
+    "revision": "ffb93f3bd4047442299a41ebb6fa998a38507c52",
+    "pipelineTag": "sentence-similarity",
+    "license": "mit",
+    "gated": false
+  },
+  "profile": {
+    "gpuType": "nvidia-l4",
+    "gpuCount": 1,
+    "shape": {
+      "gpus": 1,
+      "machineType": "g2-standard-8",
+      "cpu": "6",
+      "memory": "24Gi",
+      "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "dtype": "float16",
+    "maxModelLen": 512,
+    "gpuMemoryPercent": 90,
+    "deployable": true,
+    "weightsBytes": 66733152,
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "tokenCapacity": 0,
+    "seqsAtMaxLen": 0,
+    "warnings": [],
+    "kind": "embed",
+    "modelMaxLen": 512,
+    "noKVCache": true
+  },
+  "quota": {
+    "verdict": "enough",
+    "project": "my-project",
+    "region": "us-central1",
+    "capacity": "spot",
+    "metric": "PREEMPTIBLE_NVIDIA_L4_GPUS",
+    "need": 1,
+    "limit": 16,
+    "usage": 0,
+    "free": 16,
+    "why": ""
+  }
+}
+--- stderr

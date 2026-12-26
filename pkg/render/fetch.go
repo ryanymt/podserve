@@ -1,6 +1,9 @@
 package render
 
 import (
+	"encoding/json"
+	"fmt"
+
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -30,6 +33,22 @@ func fetchScratchSize(bytes int64) *resource.Quantity {
 // FetchJob is the per-revision fetch Job: no owner reference, a TTL, the podserve-fetch service
 // account, and a generic ephemeral volume sized from in.FetchScratchBytes.
 func FetchJob(in Input) (*batchv1.Job, error) {
+	env := []corev1.EnvVar{
+		{Name: "PODSERVE_REPO", Value: in.Repo},
+		{Name: "PODSERVE_REVISION", Value: in.Revision},
+		{Name: "PODSERVE_DEST", Value: "gs://" + in.Platform.Bucket + "/" + platform.ModelPrefix(in.Repo, in.Revision)},
+		{Name: "PODSERVE_HF_TOKEN_SECRET", Value: in.Platform.HFTokenSecret},
+		{Name: "PODSERVE_SCRATCH", Value: "/scratch"},
+		{Name: "PODSERVE_VERSION", Value: in.Version},
+		{Name: "HF_HUB_DISABLE_PROGRESS_BARS", Value: "1"},
+	}
+	if len(in.FetchExtraFiles) > 0 { // v0.5: only a model with a Pooling module has any
+		names, err := json.Marshal(in.FetchExtraFiles)
+		if err != nil {
+			return nil, fmt.Errorf("render: fetch Job: %w", err)
+		}
+		env = append(env, corev1.EnvVar{Name: "PODSERVE_EXTRA_FILES", Value: string(names)})
+	}
 	hash := platform.FetchHash(in.Repo, in.Revision)
 	labels := map[string]string{
 		platform.ManagedByLabel: platform.ManagedByValue,
@@ -65,15 +84,7 @@ func FetchJob(in Input) (*batchv1.Job, error) {
 						Name:    "fetch",
 						Image:   in.Platform.FetchImage,
 						Command: []string{"python", "-I", "/app/fetch.py"},
-						Env: []corev1.EnvVar{
-							{Name: "PODSERVE_REPO", Value: in.Repo},
-							{Name: "PODSERVE_REVISION", Value: in.Revision},
-							{Name: "PODSERVE_DEST", Value: "gs://" + in.Platform.Bucket + "/" + platform.ModelPrefix(in.Repo, in.Revision)},
-							{Name: "PODSERVE_HF_TOKEN_SECRET", Value: in.Platform.HFTokenSecret},
-							{Name: "PODSERVE_SCRATCH", Value: "/scratch"},
-							{Name: "PODSERVE_VERSION", Value: in.Version},
-							{Name: "HF_HUB_DISABLE_PROGRESS_BARS", Value: "1"},
-						},
+						Env:     env,
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{
 								corev1.ResourceCPU:    resource.MustParse("2"),

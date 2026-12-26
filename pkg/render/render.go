@@ -17,6 +17,7 @@ import (
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/platform"
+	"github.com/ryanymt/podserve/pkg/profile"
 )
 
 // Names podserve owns that platform leaves to the renderer: the serving component value, the
@@ -239,6 +240,12 @@ func vllmContainer(in Input) corev1.Container {
 	env := []corev1.EnvVar{
 		{Name: "HF_HUB_OFFLINE", Value: "1"},
 		{Name: "VLLM_CACHE_ROOT", Value: platform.CacheRoot},
+		{Name: platform.KeepAliveEnv, Value: platform.KeepAliveSecs},
+	}
+	// A vision model follows no image URL's redirects (v0.5): the pod's environment, so the engine
+	// starts with it too.
+	if in.Profile.Kind == profile.KindVision {
+		env = append(env, corev1.EnvVar{Name: platform.MediaRedirectsEnv, Value: "0"})
 	}
 	// A restored pod has a new IP, so vLLM's workers talk over loopback (v0.4, D8).
 	if SnapshotsOn(in) {
@@ -247,7 +254,8 @@ func vllmContainer(in Input) corev1.Container {
 
 	// The launcher's flags, then "--" and the engine's command line (docs/design/platform.md
 	// "The launcher"): the env hash always, the cache's bucket and key with the lever on, the
-	// read-ahead's folders with its lever on, and the restart and save with snapshots on.
+	// read-ahead's folders with its lever on, the restart and save with snapshots on, and the
+	// kind for embed and rerank (v0.5).
 	args := []string{"--env-hash=" + EnvHash(env)}
 	if in.Platform.Levers.CompileCache {
 		args = append(args, "--cache-bucket="+in.Platform.CacheBucket, "--cache-key="+CacheKey(in))
@@ -257,6 +265,10 @@ func vllmContainer(in Input) corev1.Container {
 	}
 	if SnapshotsOn(in) {
 		args = append(args, "--snapshot")
+	}
+	switch in.Profile.Kind {
+	case profile.KindEmbed, profile.KindRerank:
+		args = append(args, "--kind="+string(in.Profile.Kind))
 	}
 	args = append(args, "--")
 	args = append(args, engineArgs(in)...)
@@ -297,8 +309,8 @@ func vllmContainer(in Input) corev1.Container {
 
 // containerResources is the serving container's requests and limits. With Pod snapshots on the pod
 // is Guaranteed (v0.4, K36): limits equal requests for cpu and memory, so GKE can save the pod,
-// and the memory is the GPU shape's snapshotMemory where the shape has one (28Gi on one L4) — the
-// save held 22.9 GiB, more than the shape's own memory leaves. Otherwise, as v0.3: requests only,
+// and the memory is the GPU shape's snapshotMemory where the shape has one (catalog/gpus.yaml; the
+// shape's own 24Gi on one L4 from v0.5, P07 K9). Otherwise, as v0.3: requests only,
 // and the GPUs as the only limit (an extended resource's request is its limit).
 func containerResources(in Input) corev1.ResourceRequirements {
 	memory := in.Profile.Shape.Memory
@@ -322,8 +334,9 @@ func containerResources(in Input) corev1.ResourceRequirements {
 
 // engineArgs is the engine's command line, what follows the launcher's "--" (docs/design/platform.md
 // "The model's pod (v0.4, P06)"): `vllm serve` and the model's URI, then podserve's own arguments in
-// a fixed order — the loader's config, the graph sizes, the served name through the port, and
-// --shutdown-timeout — and spec.engine.extraArgs last, as given.
+// a fixed order — the loader's config, the graph sizes, the served name through the port (the kind's
+// arguments sit between the dtype and the port, v0.5), and --shutdown-timeout — and
+// spec.engine.extraArgs last, as given.
 func engineArgs(in Input) []string {
 	args := []string{
 		"vllm", "serve",
@@ -345,14 +358,42 @@ func engineArgs(in Input) []string {
 		"--max-model-len="+strconv.Itoa(in.Profile.MaxModelLen),
 		fmt.Sprintf("--gpu-memory-utilization=0.%02d", in.Profile.GPUMemoryPercent),
 		"--dtype="+in.Profile.Dtype,
-		"--port="+strconv.Itoa(platform.ServingPort),
 	)
+	args = append(args, kindArgs(in.Profile)...)
+	args = append(args, "--port="+strconv.Itoa(platform.ServingPort))
 	// The last of podserve's own arguments (D3): with autoscaling, a stopping pod finishes its
 	// running requests for this long before it goes.
 	if drain, _ := drainSeconds(in.Service); drain > 0 {
 		args = append(args, fmt.Sprintf("--shutdown-timeout=%d", drain))
 	}
 	return append(args, in.Service.Spec.Engine.ExtraArgs...)
+}
+
+// kindArgs are the arguments a model's kind needs (docs/design/platform.md "The arguments of each
+// kind", v0.5, P07 D2, D3, D7), between --dtype and --port. A text model — an empty Kind is one —
+// adds the tool-calling pair when the plan chose a parser, and nothing otherwise, so it keeps v0.4's
+// arguments; a vision model refuses every image URL by link first; an embedding model and a reranker
+// run the pooling runner, and an embedding model that needs it converts (they are in the cache key,
+// as every argument is).
+func kindArgs(r profile.Result) []string {
+	var args []string
+	switch r.Kind {
+	case profile.KindVision:
+		args = append(args, "--allowed-media-domains="+platform.MediaDomains)
+		fallthrough
+	case "", profile.KindText:
+		if r.ToolParser != "" {
+			args = append(args, "--enable-auto-tool-choice", "--tool-call-parser="+r.ToolParser)
+		}
+	case profile.KindEmbed:
+		args = append(args, "--runner=pooling")
+		if r.Convert != "" {
+			args = append(args, "--convert="+r.Convert)
+		}
+	case profile.KindRerank:
+		args = append(args, "--runner=pooling")
+	}
+	return args
 }
 
 // loaderConfig is --model-loader-extra-config's JSON, sorted keys and no spaces (Go's json.Marshal

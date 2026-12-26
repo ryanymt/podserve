@@ -8,16 +8,18 @@ Point podserve at a model on the Hugging Face Hub and it computes the hardware s
 $ podserve plan hf://Qwen/Qwen3-8B
 Model:        Qwen/Qwen3-8B @ b968826d9c46 (text-generation, apache-2.0)
 Architecture: Qwen3ForCausalLM (supported by vLLM v0.32.0)
+Kind:         text, served at /v1/chat/completions
+Tool calls:   hermes
 Weights:      15.3 GiB, served as bfloat16
 GPU:          1x nvidia-l4 on g2-standard-8 (6 CPU, 24Gi)
 Parallelism:  tensor-parallel 1
-Context:      17408 tokens (model maximum 40960)
-KV cache:     2.5 GiB, 18114 tokens, 1 sequence(s) at full context
+Context:      18432 tokens (model maximum 40960)
+KV cache:     2.6 GiB, 19252 tokens, 1 sequence(s) at full context
 Deployable:   yes
 Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-gcp-project: limit 16, in use 0, free 16, need 1
 
 $ podserve deploy hf://Qwen/Qwen3-8B
-Planned: 1x nvidia-l4, tensor-parallel 1, context 17408 (Qwen/Qwen3-8B @ b968826d9c46)
+Planned: 1x nvidia-l4, tensor-parallel 1, context 18432 (Qwen/Qwen3-8B @ b968826d9c46)
 [0:02] record    applied podserve/qwen3-8b
 [0:04] fetch     caching Qwen/Qwen3-8B@b968826d9c46 into gs://podserve-models-…/models/hf/Qwen/Qwen3-8B/b968826d9c46…
 [5:21] fetch     done
@@ -32,27 +34,28 @@ Endpoint (in the VPC): http://10.10.0.5/v1 (model "Qwen/Qwen3-8B")
 Try it: podserve port-forward   then   curl localhost:8000/v1/models
 ```
 
-## What's new in v0.4.0
+## What's new in v0.5.0
 
-**v0.4.0** makes a model start faster, measured stage by stage against v0.3.0 (full details and the upgrade from `v0.3.0` in [CHANGELOG.md](CHANGELOG.md)):
+**v0.5.0** serves more kinds of model with the same command (full details and the upgrade from `v0.4.0` in [CHANGELOG.md](CHANGELOG.md)):
 
-- **Faster loading, on by default:** vLLM's compile cache is kept per model revision in a new bucket, the weights are read from GCS with 16 threads, CUDA graphs are captured for 14 batch sizes instead of 51, and the image's small files are read ahead. Measured for Qwen3-8B on one on-demand L4: a wake on a new node answers in about 6 minutes (v0.3.0: about 7), a wake whose node is still there in about 2 (v0.3.0: 9:45), and a first deploy is Ready in about 10 (v0.3.0: 12).
-- **The route stays through a sleep:** a sleeping model keeps its gateway route, so a wake no longer waits for the load balancer to learn a new backend.
-- **Pod snapshots (opt-in, `--snapshots`):** under GKE Sandbox, a model's first start saves a snapshot, and later starts restore it: about 30 seconds from the node to the pod's Ready, against about 2:40 cold. A restore needs the same pod on the same machine type.
-- **Warm node (opt-in, `--warm-node`):** keeps a sleeping model's GPU node, billed, so its wake skips the new node: 2:32 in our run.
-- **`podserve caches`:** what is kept for each model revision (weights, compile caches, snapshots), each with a state; a faster first fetch (2:15 to 2:32 for Qwen3-8B, against 4:39).
-- **Upgrading restarts every running model once.**
+- **Vision, embeddings and rerankers:** `podserve deploy` works out what a model is and serves it at `/v1/chat/completions`, `/v1/embeddings` or `/v1/rerank`, with the same scaling, sleep and wake as a text model. Images go inside the request; one given by its address is refused, so a model's pod can't be made to fetch addresses inside your network.
+- **Quantised checkpoints:** AWQ, GPTQ, FP8 and compressed-tensors, sized by `podserve plan`. Qwen3-14B needs two L4s; its AWQ version fits one.
+- **Tool calling, with nothing to set:** the parser comes from the model's architecture and its own chat template (Qwen, Llama 3.1 and later 3.x, gpt-oss).
+- **A support matrix:** [`docs/support-matrix.md`](docs/support-matrix.md) separates the ten models we ran on real L4s from what we only expect to work.
+- **Your own Hugging Face token secret** (`hf_token_secret_name`), which outlives `terraform destroy`.
+- **Fixed: two causes of 503s under load.** A very large batch no longer takes a model out of service, and vLLM no longer closes connections the load balancer still uses.
+- **Upgrading restarts every running model once,** and stops one that v0.5.0 refuses: check yours first with `podserve plan`.
 
-## What is included in v0.4.0
+## What is included in v0.5.0
 
 v0.1 delivered the single-model, one-command end-to-end foundation on GKE Autopilot; v0.1.1 hardened
 it; v0.1.2 added the GPU quota check and cost labels; v0.2.0 added an in-cluster operator and one
 gateway endpoint for every model; v0.2.1 hardened stopped-model cleanup, operator logging, and build
-packaging; v0.3.0 added autoscaling, scale to zero, and recorded cold starts; v0.4.0 made starts faster (see [CHANGELOG.md](CHANGELOG.md)):
+packaging; v0.3.0 added autoscaling, scale to zero, and recorded cold starts; v0.4.0 made starts faster; v0.5.0 added vision, embedding, reranker and quantised models, and tool calling (see [CHANGELOG.md](CHANGELOG.md)):
 
 - **Terraform platform ([`deploy/terraform`](deploy/terraform)):** provisions a VPC and private subnet with Cloud NAT, a proxy-only subnet for the internal load balancer, a private regional GKE Autopilot cluster (1.37+), Cloud Storage buckets for the weights, vLLM's compile cache and Pod snapshots, an Artifact Registry Docker Hub mirror + custom image repository, a Secret Manager slot for optional Hugging Face tokens, Workload Identity Federation bindings (no service-account keys), and three Cloud Monitoring dashboards (model service, capacity, and cold start).
 - **Cost attribution:** every resource Terraform creates that takes labels carries `managed-by=podserve` and `podserve-install=<name>`, and GKE cost allocation is on, so podserve's spend can be read on its own in a shared project.
-- **Zero-GPU planner (`podserve plan`):** fetches `config.json` from Hugging Face, validates vLLM `v0.32.0` architecture support, and calculates GPU count, tensor parallelism, maximum context length, and KV cache capacity against [`catalog/gpus.yaml`](catalog/gpus.yaml)—or explains clearly why a model cannot be served.
+- **Zero-GPU planner (`podserve plan`):** reads the model's configuration from Hugging Face, works out its kind, quantisation and tool-call parser, validates vLLM `v0.32.0` architecture support, and calculates GPU count, tensor parallelism, maximum context length, and KV cache capacity against [`catalog/gpus.yaml`](catalog/gpus.yaml)—or explains clearly why a model cannot be served.
 - **GPU quota check:** `podserve plan` shows the regional quota the planned GPUs count against (spot or on-demand, limit, in use, free). A spot GPU counts against the preemptible quota, or the standard one in a project with no preemptible quota (v0.2). `podserve deploy` refuses before creating anything when there is no quota (`NO_GPU_QUOTA`, exit 3) and warns when the room is short.
 - **Operator (v0.2, `podserve-operator`):** reconciles each `ModelService` custom resource (`podserve.dev/v1alpha1`): runs an isolated CPU fetch Job (`images/fetch/`) to cache `.safetensors` weights into GCS pinned by commit SHA, launches a spot or on-demand NVIDIA L4 vLLM Deployment streaming directly from GCS (`runai_streamer`, `HF_HUB_OFFLINE=1`), routes it through the gateway, and writes the phase, stage and reason to the status. `kubectl apply` of a `ModelService` alone takes a model to Ready.
 - **One endpoint, many models (v0.2):** GKE Inference Gateway on a regional internal Application Load Balancer. A body-based router sends each request to the model its `model` field names (streaming included), each model gets an InferencePool and an llm-d endpoint picker, `/v1/models` lists every model, and a model that isn't deployed gets an OpenAI-style `404` (`model_not_found`).
@@ -60,14 +63,17 @@ packaging; v0.3.0 added autoscaling, scale to zero, and recorded cold starts; v0
 - **Fail fast, say why:** when a model can't start (a crash loop, an image that can't be pulled), the operator stops it, keeps Kubernetes' reason and the last lines of vLLM's log, and scales it to zero so the GPU node is released; `deploy` prints them and exits 7. While a model waits for a node, its status shows Autopilot's reasons and names a quota or a stockout when a scale-up fails. `podserve status NAME` shows a model's phase, stage and reason at any time.
 - **Autoscaling and scale to zero (v0.3):** per model, from the flags or `spec.autoscaling`; a model without them keeps a fixed number of pods ([`docs/quickstart.md`](docs/quickstart.md#optional-scale-with-the-load-and-to-zero)).
 - **Fast loading (v0.4):** a compile cache per model revision, faster weight reads, the route kept through a sleep, `podserve caches`, and opt-in Pod snapshots and warm node ([`docs/quickstart.md`](docs/quickstart.md#optional-start-from-a-snapshot)).
+- **Model kinds (v0.5):** text, vision, embedding and reranker models, quantised checkpoints and tool calling ([`docs/support-matrix.md`](docs/support-matrix.md), [`docs/quickstart.md`](docs/quickstart.md#other-kinds-of-model)).
 - **Capacity and cold-start dashboards (v0.3, [`dashboards/`](dashboards)):** pods asked for and ready, pending pods, node startup time, spot interruptions, wakes and sleeps; and each stage of a model's latest start.
 - **Observability ([`dashboards/model-service.json`](dashboards/model-service.json)):** Managed Prometheus `PodMonitoring` and a pre-built Cloud Monitoring dashboard filtered by `model_name` (TTFT, inter-token latency, end-to-end latency, request/token throughput, running vs. waiting queue, KV cache usage, prefix-cache hits, and preemptions).
 
-### Not yet in v0.4
+### Not yet in v0.5
 
 - **Endpoint exposure & auth:** the endpoint is internal to your VPC (reached from a laptop with `podserve port-forward`); API keys, rate limits and external ingress arrive in later releases.
 - **Instant wakes:** a wake still waits for a GPU node, 2 to 4 minutes, and longer when the zone has no L4.
-- **Models & accelerators:** `text-generation` models with `.safetensors` weights deployed on `nvidia-l4` GPUs (`podserve plan` also models A100 and H100).
+- **LoRA adapters, speech, video and image generation:** `podserve plan` refuses them and says so. LoRA is next (v0.6).
+- **Uncut answers while models change:** adding or deleting a model can cut answers that other models are still sending, two to five minutes later. A client should check that an answer is complete, and retry ([`docs/quickstart.md`](docs/quickstart.md)).
+- **Accelerators:** `.safetensors` weights deployed on `nvidia-l4` GPUs (`podserve plan` also models A100 and H100).
 
 See [Vision and roadmap](#vision-and-roadmap) for what comes next.
 
@@ -150,6 +156,8 @@ printf %s "$HF_TOKEN" | gcloud secrets versions add podserve-hf-token --project 
 
 `terraform apply` creates the `podserve-hf-token` Secret Manager secret empty so no token ever enters Terraform state. Only the Workload Identity principals of the fetch Job (`podserve-fetch`) and the operator (`podserve-operator`) are granted `roles/secretmanager.secretAccessor`; serving vLLM pods have no access to the secret.
 
+To keep the token when you destroy the platform, put it in a secret of your own and set `hf_token_secret_name` before the first `terraform apply` ([docs/quickstart.md#gated-models](docs/quickstart.md#gated-models)).
+
 ## How it works
 
 ```mermaid
@@ -224,15 +232,17 @@ Load test (`deploy/examples/loadtest-job.yaml`, Qwen3-8B on 1x L4, 200 prompts o
 - **Inter-token latency:** p50 `66 ms`
 - **Throughput:** `105` output tok/s
 
-v0.1.1's live run measured Qwen3-8B again: first deploy `16:16`, a cached redeploy `3:40`, and the same load test at `105` output tok/s with a median TTFT of `988 ms`. v0.1.2's: first deploy `19:48` (`7:50` of it waiting for a spot node through a stockout), and the load test at `105.6` output tok/s with a median TTFT of `955 ms`. v0.2.0's, with the operator and the gateway: first deploy `12:26` (`2:08` of it waiting for a spot node through a stockout, `15 s` for the route), the load test at `104.9` and `105.7` output tok/s in two runs with a median TTFT of `999` and `1,052 ms`, and a 1,500-token stream through the gateway in `90.8 s`, past the load balancer's 30 s default. v0.2.1's live run measured Qwen3-8B at `12:22` fresh on spot (`15 s` for the route) and `6:55` for a cached on-demand redeploy. v0.3.0's live run scaled Qwen3-8B from 1 to 3 pods under 64 concurrent clients (two extra pods serving `5 min 37 s` after queueing began) and woke an idle model on an on-demand L4 in about 7 minutes (for example, `7:07`: `node 1:59`, `image 0:05`, `loading 4:46`, `route 0:17`). v0.4.0's live run measured Qwen3-8B on one on-demand L4 with default fast loading: first deploy `9:47` and `10:03`, cold-node wake `5:43` and `6:43`, kept-node wake `2:10`, scale-up pod creation to Ready `3:36` and `4:47`, warm-node wake `2:32`, and opt-in Pod snapshot restore `27` to `29 s` from node to Ready.
+v0.1.1's live run measured Qwen3-8B again: first deploy `16:16`, a cached redeploy `3:40`, and the same load test at `105` output tok/s with a median TTFT of `988 ms`. v0.1.2's: first deploy `19:48` (`7:50` of it waiting for a spot node through a stockout), and the load test at `105.6` output tok/s with a median TTFT of `955 ms`. v0.2.0's, with the operator and the gateway: first deploy `12:26` (`2:08` of it waiting for a spot node through a stockout, `15 s` for the route), the load test at `104.9` and `105.7` output tok/s in two runs with a median TTFT of `999` and `1,052 ms`, and a 1,500-token stream through the gateway in `90.8 s`, past the load balancer's 30 s default. v0.2.1's live run measured Qwen3-8B at `12:22` fresh on spot (`15 s` for the route) and `6:55` for a cached on-demand redeploy. v0.3.0's live run scaled Qwen3-8B from 1 to 3 pods under 64 concurrent clients (two extra pods serving `5 min 37 s` after queueing began) and woke an idle model on an on-demand L4 in about 7 minutes (for example, `7:07`: `node 1:59`, `image 0:05`, `loading 4:46`, `route 0:17`). v0.4.0's live run measured Qwen3-8B on one on-demand L4 with default fast loading: first deploy `9:47` and `10:03`, cold-node wake `5:43` and `6:43`, kept-node wake `2:10`, scale-up pod creation to Ready `3:36` and `4:47`, warm-node wake `2:32`, and opt-in Pod snapshot restore `27` to `29 s` from node to Ready. v0.5.0's live run served ten models, each for the first time and on on-demand L4s: first deploys took `7:01` to `11:07` (Qwen3-8B `16:04`, 10 minutes of it waiting for a spot node), wakes from zero took `4:01` for embeddings and `3:30` for the reranker, and Pod snapshots now fit on a `g2-standard-8` (`loading` `99` and `26 s` restored).
 
 ## Supported models and GPUs
 
-In v0.4, `podserve deploy` accepts a Hugging Face model when:
-- Its Hub pipeline tag is `text-generation`.
-- Its architecture is natively supported by vLLM `v0.32.0` ([`catalog/vllm-v0.32.0-architectures.txt`](catalog/vllm-v0.32.0-architectures.txt)).
+In v0.5, `podserve deploy` accepts a Hugging Face model when:
+- It is a text, vision, embedding or reranker model whose architecture podserve lists and vLLM `v0.32.0` supports.
+- Its weights are unquantised, or in a format podserve can size: AWQ, GPTQ, FP8, compressed-tensors, or gpt-oss's MXFP4.
 - It ships `.safetensors` weights (pickle `.bin` checkpoints are refused).
 - It fits on 1, 2, 4, or 8 `nvidia-l4` GPUs (`podserve plan` also evaluates `nvidia-tesla-a100`, `nvidia-a100-80gb`, and `nvidia-h100-80gb`).
+
+[`docs/support-matrix.md`](docs/support-matrix.md) has every architecture, format and tool-call parser, and the ten models we ran.
 
 Gated models (such as Llama or Gemma) require a Hugging Face token stored both locally (`HF_TOKEN` for `podserve plan` and `deploy`) and in Secret Manager (`podserve-hf-token` for the operator and fetch Job) — see [Hugging Face token in Secret Manager](#hugging-face-token-in-secret-manager) and [docs/quickstart.md#gated-models](docs/quickstart.md#gated-models).
 
@@ -247,11 +257,12 @@ The long-term goal is a complete, self-hosted GCP model-serving platform from si
 | v0.1.2 | GPU quota check in `plan` and `deploy`, cost-attribution labels, fixes from public validation |
 | v0.2 | Kubernetes operator reconciling `ModelService`, GKE Inference Gateway: many models behind one endpoint inside the VPC (`v0.2.1`: stopped-model cleanup, JSON logs, build trim) |
 | v0.3 | Autoscaling & scale-to-zero: scale on load, scale to zero when idle and wake on request, cold-start and capacity dashboards |
-| **v0.4** | Fast loading: compile cache and faster weight reads, `ModelCache`, pipelined copy, the route kept through a sleep; opt-in Pod snapshots and warm node |
-| v0.5 | Multimodal vision, embeddings, rerankers, quantized weights, tool calling, LoRA adapters, and compatibility support matrix |
-| v0.6 | Multi-tenancy & GPU quotas, API keys & rate limits, model governance, Model Armor integration |
-| v0.7 | Web console: model catalogue, deploy wizard, and interactive playground |
-| v0.8 | Canary rollouts, automated benchmarking, latency SLOs, alerts, and cost dashboard |
+| v0.4 | Fast loading: compile cache and faster weight reads, `ModelCache`, pipelined copy, the route kept through a sleep; opt-in Pod snapshots and warm node |
+| **v0.5** | Vision, embeddings, rerankers, quantised weights, tool calling, and a support matrix |
+| v0.6 | LoRA adapters: many adapters on one base model, each with its own name on the endpoint |
+| v0.7 | Multi-tenancy & GPU quotas, API keys & rate limits, model governance, Model Armor integration |
+| v0.8 | Web console: model catalogue, deploy wizard, and interactive playground |
+| v0.9 | Canary rollouts, automated benchmarking, latency SLOs, alerts, and cost dashboard |
 | v1.0 | General availability: upgrade path, end-to-end CI, signed releases, security hardening |
 | v1.1 | Cloud TPU serving, unified GPU and TPU fleet behind one endpoint |
 | v1.2 | Multi-cluster & multi-region routing, multi-host models, disaggregated prefill/decode |
@@ -262,15 +273,15 @@ The long-term goal is a complete, self-hosted GCP model-serving platform from si
 |---|---|
 | [`cmd/podserve`](cmd/podserve), [`pkg/`](pkg), [`internal/`](internal) | Go CLI, `ModelService` API types/validation, HF Hub client, GPU memory profiler, quota check, K8s renderer & client, offline test fakes |
 | [`cmd/podserve-operator`](cmd/podserve-operator), [`pkg/operator`](pkg/operator) | Go operator: the `ModelService` and `ModelCache` reconcile, the gateway's responder and forwarder |
-| [`catalog/`](catalog) | GPU specs (`gpus.yaml`) and supported vLLM architectures |
+| [`catalog/`](catalog) | GPU specs (`gpus.yaml`), model kinds (`kinds.yaml`), supported vLLM architectures, and live-proven models (`proven-live.yaml`) |
 | [`config/crd/`](config/crd) | Generated `ModelService` and `ModelCache` CustomResourceDefinitions |
 | [`deploy/terraform`](deploy/terraform) | GCP platform Terraform modules and offline `terraform test` suite |
 | [`deploy/examples`](deploy/examples) | Example vLLM `vllm bench serve` Kubernetes Job |
 | [`images/fetch`](images/fetch) | Python fetch Job image (`fetch.py`) and unit tests |
 | [`images/operator`](images/operator) | The operator's container image, built by `podserve init` with Cloud Build |
 | [`dashboards/`](dashboards) | Cloud Monitoring dashboard JSONs (model service, capacity, cold start) |
-| [`docs/`](docs) | [Quickstart guide](docs/quickstart.md) and component design contracts ([`docs/design/`](docs/design)) |
-| [`hack/`](hack) | Contributor utilities (CRD field extractor, quickstart runner, cleanup checker, vLLM metadata extractors) |
+| [`docs/`](docs) | [Quickstart guide](docs/quickstart.md), [support matrix](docs/support-matrix.md), and component design contracts ([`docs/design/`](docs/design)) |
+| [`hack/`](hack) | Contributor utilities (CRD field extractor, support-matrix generator, quickstart runner, cleanup checker, vLLM metadata extractors) |
 | [`tests/`](tests), [`testdata/`](testdata) | Offline test & lint suites, recorded HF fixtures, and golden files |
 
 ## Development and testing

@@ -1,12 +1,13 @@
 """podserve's launcher (v0.4, P06 D10, D15, D16): the wrapper that runs vLLM in every model pod.
 
 It runs as `python3 -c SOURCE [--env-hash=H] [--cache-bucket=B --cache-key=K] [--read-ahead=L]
-[--snapshot] -- ENGINE...`, embedded by pkg/render/launcher/launcher.go, on the standard library
-alone. Under `-c` there is no __file__ and sys.argv[0] is `-c`: the flags start at sys.argv[1].
+[--snapshot] [--kind=K] -- ENGINE...`, embedded by pkg/render/launcher/launcher.go, on the standard
+library alone. Under `-c` there is no __file__ and sys.argv[0] is `-c`: the flags start at sys.argv[1].
 Before the engine starts, its port (8081) answers; the compile cache is fetched from the bucket and
 unpacked into VLLM_CACHE_ROOT (or missed, or given up) and the image's small files are read ahead,
 each within its own limit. Then the engine starts, vLLM's /health is waited for, the cache is
-stored once after a miss, the one real completion is asked, and the start is done. With --snapshot
+stored once after a miss, the one real request of the model's kind is asked (`--kind=embed` or
+`--kind=rerank`, v0.5; without it a completion), and the start is done. With --snapshot
 (v0.4, K37) a start that wasn't a cache hit is run twice — the engine is stopped and started once
 more, so the Pod snapshot holds what a hit's start holds — and once the startup probe has seen
 /started the launcher writes to GKE's checkpoint path: the pod is saved there, or is a pod restored
@@ -48,6 +49,7 @@ READ_AHEAD_THREADS = 64
 SMALL_FILE = 1 << 20  # the read-ahead reads every regular file under one mebibyte
 CHECKPOINT_PATH = os.environ.get("PODSERVE_CHECKPOINT_PATH") or "/proc/gvisor/checkpoint"
 SNAPSHOT_WAIT = float(os.environ.get("PODSERVE_SNAPSHOT_WAIT") or 60)
+BUSY_GRACE = float(os.environ.get("PODSERVE_BUSY_GRACE") or 60)  # how long an engine too busy to answer /health still counts as up
 
 LOCK = threading.RLock()
 REPORT = {}           # the operator's report, one dict under LOCK
@@ -55,9 +57,11 @@ ENGINE = None         # the engine's Popen, or None while no engine is running
 ENGINE_ARGV = []
 ENGINE_PORT = 8000    # vLLM's --port, read from the engine's own args
 SERVED = ""           # vLLM's --served-model-name, read from the engine's own args
+KIND = ""             # --kind, the model's kind: "embed" or "rerank" picks the readiness request
 ROOT = ""             # VLLM_CACHE_ROOT
 BUCKET = KEY = ""     # the compile cache's bucket and key; "" with the cache off
 HEALTH_OK = False     # vLLM's /health has passed at least once
+LAST_HEALTH = 0.0     # when the ready engine last answered (time.monotonic)
 SNAPSHOT = False      # --snapshot: the pod saves itself there, or is a pod restored from the save
 RESTARTED = True      # the snapshot's restart (step 6) is done, or no restart is owed
 STARTED_OK = False    # a GET /started has been answered 200 (the kubelet's startup probe)
@@ -90,7 +94,7 @@ def parse_flags(argv):
                 usage("--snapshot given twice")
             flags["snapshot"] = True
             continue
-        for name in ("env-hash", "cache-bucket", "cache-key", "read-ahead"):
+        for name in ("env-hash", "cache-bucket", "cache-key", "read-ahead", "kind"):
             prefix = "--%s=" % name
             if arg.startswith(prefix):
                 if name in flags:
@@ -107,6 +111,8 @@ def parse_flags(argv):
         usage("--cache-bucket and --cache-key go together")
     if "cache-bucket" in flags and not os.environ.get("VLLM_CACHE_ROOT"):
         usage("the compile cache needs VLLM_CACHE_ROOT")
+    if "kind" in flags and flags["kind"] not in ("embed", "rerank"):
+        usage("unknown --kind '%s'" % flags["kind"])
     return flags, engine
 
 
@@ -394,11 +400,17 @@ def wait_healthy(engine):
     return False
 
 
-def one_completion(engine):
-    """The one real completion, retried every 0.2 s while the engine runs."""
-    body = json.dumps({"model": SERVED, "prompt": "ping", "max_tokens": 1}).encode()
+def one_request(engine):
+    """The one real request of the model's kind (v0.5, P07 D9), retried every 0.2 s while the engine
+    runs; the kind's path and body are pkg/platform.ReadyRequest's. Ready is its 200."""
+    path, body = {
+        "": ("/v1/completions", {"model": SERVED, "prompt": "ping", "max_tokens": 1}),
+        "embed": ("/v1/embeddings", {"model": SERVED, "input": "ping"}),
+        "rerank": ("/v1/rerank", {"model": SERVED, "query": "ping", "documents": ["ping"]}),
+    }[KIND]
+    data = json.dumps(body).encode()
     while engine.poll() is None:
-        request = urllib.request.Request("http://127.0.0.1:%d/v1/completions" % ENGINE_PORT, data=body,
+        request = urllib.request.Request("http://127.0.0.1:%d%s" % (ENGINE_PORT, path), data=data,
                                          method="POST", headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(request, timeout=30) as r:
@@ -426,6 +438,31 @@ def on_signal(num, _frame):
     except (OSError, ValueError):
         pass  # it died between the check and the send
     log("launcher", state="terminating", signal=num)
+
+
+def timed_out(error):
+    """Whether a request failed because no answer came in time, not because it was refused or cut."""
+    return isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+
+
+def engine_up():
+    """Asks vLLM's /health once, for `GET /`. Taking in a request of megabytes holds vLLM's API server
+    for seconds (19 s measured, on 5 MB of embedding inputs) and /health with it: an answer that
+    doesn't come within a second is an engine at work, up for as long as BUSY_GRACE after its last
+    200. A refused connection or another status is an engine that is down, at once."""
+    global LAST_HEALTH
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/health" % ENGINE_PORT, timeout=1) as r:
+            r.read()
+            if r.status != 200:
+                return False
+    except Exception as e:
+        with LOCK:
+            alive = ENGINE is not None and ENGINE.poll() is None
+            return alive and timed_out(e) and time.monotonic() - LAST_HEALTH < BUSY_GRACE
+    with LOCK:
+        LAST_HEALTH = time.monotonic()
+    return True
 
 
 def started_ok():
@@ -533,13 +570,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.text(503, "draining")
             if not engine["ready"]:
                 return self.text(503, "starting")
-            try:
-                with urllib.request.urlopen("http://127.0.0.1:%d/health" % ENGINE_PORT, timeout=1) as r:
-                    healthy = r.status == 200
-                    r.read()
-            except Exception:
-                healthy = False
-            return self.text(200, "ok") if healthy else self.text(503, "unhealthy")
+            return self.text(200, "ok") if engine_up() else self.text(503, "unhealthy")
         if path == "/started":
             ok = started_ok()
             if ok:
@@ -592,7 +623,7 @@ def wait_for_step(thread, deadline, give_up):
 
 
 def main():
-    global REPORT, ENGINE_ARGV, ENGINE_PORT, SERVED, ROOT, BUCKET, KEY, HEALTH_OK
+    global REPORT, ENGINE_ARGV, ENGINE_PORT, SERVED, KIND, ROOT, BUCKET, KEY, HEALTH_OK, LAST_HEALTH
     global SNAPSHOT, RESTARTED, STARTED_OK
     flags, ENGINE_ARGV = parse_flags(sys.argv[1:])
     for arg in ENGINE_ARGV:
@@ -602,6 +633,7 @@ def main():
             SERVED = arg.split("=", 1)[1]
     ROOT = os.environ.get("VLLM_CACHE_ROOT", "")
     BUCKET, KEY = flags.get("cache-bucket", ""), flags.get("cache-key", "")
+    KIND = flags.get("kind", "")
     SNAPSHOT = "snapshot" in flags
     STARTED_OK = False
     REPORT = {
@@ -669,13 +701,14 @@ def main():
                 engine.wait()
                 restarted = True
                 continue
-            # The save (step 8) waits for the startup probe's 200; then the one real completion
+            # The save (step 8) waits for the startup probe's 200; then the one real request
             # (step 9) turns the pod Ready.
             if SNAPSHOT:
                 snapshot_save()
-            if not one_completion(engine):
+            if not one_request(engine):
                 break
             with LOCK:
+                LAST_HEALTH = time.monotonic()  # it has just answered a real request
                 REPORT["engine"]["ready"] = True
             log("launcher", state="ready", starts=REPORT["engine"]["starts"])
             engine.wait()

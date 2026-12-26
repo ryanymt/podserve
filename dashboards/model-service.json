@@ -254,7 +254,7 @@
                 "plotType": "LINE",
                 "targetAxis": "Y1",
                 "timeSeriesQuery": {
-                  "prometheusQuery": "avg(vllm:kv_cache_usage_perc{${model_name}})"
+                  "prometheusQuery": "avg(vllm:kv_cache_usage_perc{${model_name}} unless on (cluster, location, namespace, pod) vllm:cache_config_info{kv_cache_size_tokens=\"None\"})"
                 }
               }
             ],

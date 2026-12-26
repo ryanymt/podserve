@@ -210,8 +210,8 @@ func TestPlanQuotaJSON(t *testing.T) {
 
 func TestPlanRefusalRunsNoGcloud(t *testing.T) {
 	for _, args := range [][]string{
-		{"plan", "hf://Qwen/Qwen2.5-VL-7B-Instruct"},
-		{"plan", "hf://Qwen/Qwen3-Embedding-0.6B", "-o", "json"},
+		{"plan", "hf://openai/whisper-large-v3-turbo"},
+		{"plan", "hf://llamafactory/tiny-random-Llama-3-lora", "-o", "json"},
 	} {
 		e := newEnv(t, false)
 		if code := e.run(args...); code != 3 {
@@ -225,7 +225,7 @@ func TestPlanRefusalRunsNoGcloud(t *testing.T) {
 
 // ---- deploy ---------------------------------------------------------------------------------------
 
-const p03qPlanned = "Planned: 1x nvidia-l4, tensor-parallel 1, context 17408 (Qwen/Qwen3-8B @ b968826d9c46)\n"
+const p03qPlanned = "Planned: 1x nvidia-l4, tensor-parallel 1, context 18432 (Qwen/Qwen3-8B @ b968826d9c46)\n"
 
 func TestDeployDryRunSkipsThePreflight(t *testing.T) {
 	e := newEnv(t, false)

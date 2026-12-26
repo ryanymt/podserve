@@ -176,9 +176,10 @@ func (m *Metrics) Answered(model, code string) {
 	}
 }
 
-// startStages is the order the page shows the stages in (operator.md "The metrics page").
+// startStages is the order the page shows the stages in (operator.md "The metrics page"): the order a
+// start goes through them, the snapshot's save between loading and route.
 var startStages = []v1alpha1.Stage{
-	v1alpha1.StageFetch, v1alpha1.StageNode, v1alpha1.StageImage, v1alpha1.StageLoading, v1alpha1.StageRoute,
+	v1alpha1.StageFetch, v1alpha1.StageNode, v1alpha1.StageImage, v1alpha1.StageLoading, v1alpha1.StageSnapshot, v1alpha1.StageRoute,
 }
 
 // metricsContentType is the page's Content-Type, the Prometheus text format's.

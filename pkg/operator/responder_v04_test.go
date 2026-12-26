@@ -153,7 +153,7 @@ func TestTheProbeKnowsThePool(t *testing.T) {
 		{"", operator.ProbeResult{Status: 503, Message: fmt.Sprintf(operator.MsgOtherStatus, 503)}},
 	} {
 		value = c.value
-		if got := p.Probe(context.Background(), address, "Qwen/Qwen3-8B"); got != c.want {
+		if got := p.Probe(context.Background(), address, "text", "Qwen/Qwen3-8B"); got != c.want {
 			t.Errorf("%q: got %+v, want %+v", c.value, got, c.want)
 		}
 	}
@@ -175,7 +175,7 @@ func TestAProbeThatTimesOut(t *testing.T) {
 	transport := strings.TrimSuffix(operator.MsgTransport, "%s")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if got := p.Probe(ctx, strings.TrimPrefix(srv.URL, "http://"), "Qwen/Qwen3-8B"); !got.Timeout || got.Reached || got.Responder ||
+	if got := p.Probe(ctx, strings.TrimPrefix(srv.URL, "http://"), "text", "Qwen/Qwen3-8B"); !got.Timeout || got.Reached || got.Responder ||
 		got.Status != 0 || !strings.HasPrefix(got.Message, transport) {
 		t.Errorf("a backend that keeps the probe: %+v", got)
 	}
@@ -183,7 +183,7 @@ func TestAProbeThatTimesOut(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	address := strings.TrimPrefix(closed.URL, "http://")
 	closed.Close()
-	if got := p.Probe(context.Background(), address, "Qwen/Qwen3-8B"); got.Timeout || got.Reached || !strings.HasPrefix(got.Message, transport) {
+	if got := p.Probe(context.Background(), address, "text", "Qwen/Qwen3-8B"); got.Timeout || got.Reached || !strings.HasPrefix(got.Message, transport) {
 		t.Errorf("a refused connection: %+v", got)
 	}
 }

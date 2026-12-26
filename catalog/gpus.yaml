@@ -12,10 +12,10 @@
 #               must fit that machine's allocatable resources. Memory covers vLLM's CPU-side use,
 #               the /dev/shm volume and the Run:ai streamer's buffer.
 #               snapshotMemory (v0.4, P06 K36) is the memory of a pod with Pod snapshots on, where a
-#               shape can have them: a save or a restore holds the GPU's memory in the pod's (22.9 and
-#               23.0 GiB for Qwen3-8B on an L4, T1 part B). 28Gi was meant to fit a g2-standard-8 sandbox
-#               node (30.15 GiB allocatable, 1.48 GiB of it requested by GKE's own pods), but with
-#               gVisor's overhead Autopilot gave every such pod a g2-standard-12 or -16 (P06 T17).
+#               shape can have them: a save or a restore holds the GPU's memory in the pod's. 24Gi on a
+#               g2-standard-8 (P07 T1, K9): Qwen3-8B saved twice and restored four times there with no
+#               OOM kill, at 23,590 MiB at most, 986 MiB under the limit. v0.4's 28Gi, with gVisor's
+#               overhead, gave every such pod a scarcer g2-standard-12 or -16 (P06 T17); 25Gi already does.
 # - quota:      the regional Compute Engine quota metrics a node of this type counts against, on
 #               demand and on spot (P03 D2). `podserve plan` and `deploy` read them from
 #               `gcloud compute regions describe`; testdata/quota/NOTES.md records how they were
@@ -26,7 +26,7 @@ gpus:
     usableMiB: 23034
     quota: {onDemand: NVIDIA_L4_GPUS, spot: PREEMPTIBLE_NVIDIA_L4_GPUS}
     shapes:
-      - {gpus: 1, machineType: g2-standard-8, cpu: "6", memory: 24Gi, snapshotMemory: 28Gi}
+      - {gpus: 1, machineType: g2-standard-8, cpu: "6", memory: 24Gi, snapshotMemory: 24Gi}
       - {gpus: 2, machineType: g2-standard-24, cpu: "20", memory: 80Gi}
       - {gpus: 4, machineType: g2-standard-48, cpu: "44", memory: 176Gi}
       - {gpus: 8, machineType: g2-standard-96, cpu: "90", memory: 352Gi}

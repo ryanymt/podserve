@@ -1,0 +1,5 @@
+args: ["plan", "hf://Qwen/Qwen3-8B", "--task", "classify"]
+exit: 2
+--- stdout
+--- stderr
+podserve: unknown task classify; want auto, generate, embed or rerank

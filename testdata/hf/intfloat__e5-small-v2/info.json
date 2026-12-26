@@ -1,0 +1,91 @@
+{
+ "cardData": {
+  "license": "mit"
+ },
+ "gated": false,
+ "id": "intfloat/e5-small-v2",
+ "pipeline_tag": "sentence-similarity",
+ "sha": "ffb93f3bd4047442299a41ebb6fa998a38507c52",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1477
+  },
+  {
+   "rfilename": "1_Pooling/config.json",
+   "size": 200
+  },
+  {
+   "rfilename": "README.md",
+   "size": 67791
+  },
+  {
+   "rfilename": "config.json",
+   "size": 615
+  },
+  {
+   "rfilename": "model.onnx",
+   "size": 133093468
+  },
+  {
+   "rfilename": "model.safetensors",
+   "size": 133466304
+  },
+  {
+   "rfilename": "modules.json",
+   "size": 387
+  },
+  {
+   "rfilename": "onnx/model_O4.onnx",
+   "size": 66578744
+  },
+  {
+   "rfilename": "onnx/model_qint8_avx512_vnni.onnx",
+   "size": 34118638
+  },
+  {
+   "rfilename": "openvino/openvino_model.bin",
+   "size": 132852896
+  },
+  {
+   "rfilename": "openvino/openvino_model.xml",
+   "size": 362547
+  },
+  {
+   "rfilename": "openvino/openvino_model_qint8_quantized.bin",
+   "size": 33818064
+  },
+  {
+   "rfilename": "openvino/openvino_model_qint8_quantized.xml",
+   "size": 663532
+  },
+  {
+   "rfilename": "pytorch_model.bin",
+   "size": 133508397
+  },
+  {
+   "rfilename": "sentence_bert_config.json",
+   "size": 57
+  },
+  {
+   "rfilename": "special_tokens_map.json",
+   "size": 125
+  },
+  {
+   "rfilename": "tf_model.h5",
+   "size": 133724136
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 711396
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 314
+  },
+  {
+   "rfilename": "vocab.txt",
+   "size": 231508
+  }
+ ]
+}

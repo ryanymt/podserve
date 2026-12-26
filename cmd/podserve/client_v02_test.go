@@ -29,7 +29,7 @@ import (
 
 const (
 	sha8        = "b968826d9c46dd6066d109eabc6255188de91218"
-	plannedLine = "Planned: 1x nvidia-l4, tensor-parallel 1, context 17408 (Qwen/Qwen3-8B @ b968826d9c46)\n"
+	plannedLine = "Planned: 1x nvidia-l4, tensor-parallel 1, context 18432 (Qwen/Qwen3-8B @ b968826d9c46)\n"
 	recordLine  = "[0:00] record    applied podserve/qwen3-8b\n"
 	fetchLine   = "[0:00] fetch     caching Qwen/Qwen3-8B@b968826d9c46 into gs://my-project-podserve-models/models/hf/Qwen/Qwen3-8B/" + sha8 + "...\n"
 )
@@ -71,7 +71,7 @@ func operatorScript(t *testing.T, e *env, name string, steps ...step) {
 }
 
 var profile8 = &v1alpha1.ProfileStatus{GPUType: "nvidia-l4", GPUCount: 1, MachineType: "g2-standard-8",
-	TensorParallelSize: 1, Dtype: "bfloat16", MaxModelLen: 17408, GPUMemoryPercent: 90}
+	TensorParallelSize: 1, Dtype: "bfloat16", MaxModelLen: 18432, GPUMemoryPercent: 90}
 
 func begin(phase v1alpha1.Phase, stage v1alpha1.Stage) step {
 	return func(ms *v1alpha1.ModelService, attempt func() *v1alpha1.Attempt) {
@@ -183,8 +183,8 @@ func TestDeployV02FollowsTheStatus(t *testing.T) {
 	if code := e.run("list"); code != 0 {
 		t.Fatalf("list exit %d", code)
 	}
-	wantList := "NAME      MODEL               REVISION      GPU           REPLICAS  PHASE  ENDPOINT\n" +
-		"qwen3-8b  hf://Qwen/Qwen3-8B  b968826d9c46  1x nvidia-l4  0/0       Ready  http://10.10.0.5/v1\n"
+	wantList := "NAME      MODEL               KIND  REVISION      GPU           REPLICAS  PHASE  ENDPOINT\n" +
+		"qwen3-8b  hf://Qwen/Qwen3-8B  text  b968826d9c46  1x nvidia-l4  0/0       Ready  http://10.10.0.5/v1\n"
 	if e.stdout.String() != wantList {
 		t.Errorf("list\n got:\n%q\nwant:\n%q", e.stdout.String(), wantList)
 	}
@@ -363,20 +363,20 @@ func TestStatusV02ReadsTheStatus(t *testing.T) {
 	}{
 		{"waiting", v1alpha1.ModelServiceStatus{Phase: v1alpha1.PhaseDeploying, Stage: v1alpha1.StageNode, ResolvedRevision: sha8, Profile: profile8,
 			Reason: "FailedScaleUp", ReasonMessage: "GCE out of resources (autoscaler: no capacity for a scale-up in us-central1-b)"},
-			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nGPU:       1x nvidia-l4, spot\nPhase:     Deploying\nStage:     node\nReason:    FailedScaleUp: GCE out of resources (autoscaler: no capacity for a scale-up in us-central1-b)\nEndpoint:  -\nReplicas:  0 ready of 0\nStart:     -\n",
-			`{"name":"m","source":"hf://Qwen/Qwen3-8B","revision":"b968826d9c46","gpuType":"nvidia-l4","gpuCount":1,"spot":true,"phase":"Deploying","stage":"node","reason":"FailedScaleUp","message":"GCE out of resources (autoscaler: no capacity for a scale-up in us-central1-b)","endpoint":"","replicas":0,"readyReplicas":0,"lastStart":null,"cache":null}`},
+			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nKind:      text\nGPU:       1x nvidia-l4, spot\nKV cache:  none\nPhase:     Deploying\nStage:     node\nReason:    FailedScaleUp: GCE out of resources (autoscaler: no capacity for a scale-up in us-central1-b)\nEndpoint:  -\nReplicas:  0 ready of 0\nStart:     -\n",
+			`{"name":"m","source":"hf://Qwen/Qwen3-8B","kind":"text","quantization":"","toolCallParser":"","revision":"b968826d9c46","gpuType":"nvidia-l4","gpuCount":1,"spot":true,"kvCache":null,"estimatedKVCacheBytes":0,"phase":"Deploying","stage":"node","reason":"FailedScaleUp","message":"GCE out of resources (autoscaler: no capacity for a scale-up in us-central1-b)","endpoint":"","replicas":0,"readyReplicas":0,"lastStart":null,"cache":null}`},
 		{"routing", v1alpha1.ModelServiceStatus{Phase: v1alpha1.PhaseDeploying, Stage: v1alpha1.StageRoute, ResolvedRevision: sha8, Profile: profile8,
 			Reason: "RouteNotReady", ReasonMessage: "the gateway answered 500"},
-			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nGPU:       1x nvidia-l4, spot\nPhase:     Deploying\nStage:     route\nReason:    RouteNotReady: the gateway answered 500\nEndpoint:  -\nReplicas:  0 ready of 0\nStart:     -\n", ""},
+			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nKind:      text\nGPU:       1x nvidia-l4, spot\nKV cache:  none\nPhase:     Deploying\nStage:     route\nReason:    RouteNotReady: the gateway answered 500\nEndpoint:  -\nReplicas:  0 ready of 0\nStart:     -\n", ""},
 		{"stopped", v1alpha1.ModelServiceStatus{Phase: v1alpha1.PhaseFailed, Stage: v1alpha1.StageStopped, ResolvedRevision: sha8, Profile: profile8,
 			Message: "CrashLoopBackOff: back-off"},
-			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nGPU:       1x nvidia-l4, spot\nPhase:     Failed\nStage:     stopped (replicas 0)\nReason:    CrashLoopBackOff: back-off\nEndpoint:  -\nReplicas:  0 ready of 0\nStart:     -\n",
-			`{"name":"m","source":"hf://Qwen/Qwen3-8B","revision":"b968826d9c46","gpuType":"nvidia-l4","gpuCount":1,"spot":true,"phase":"Failed","stage":"stopped","reason":"","message":"CrashLoopBackOff: back-off","endpoint":"","replicas":0,"readyReplicas":0,"lastStart":null,"cache":null}`},
+			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nKind:      text\nGPU:       1x nvidia-l4, spot\nKV cache:  none\nPhase:     Failed\nStage:     stopped (replicas 0)\nReason:    CrashLoopBackOff: back-off\nEndpoint:  -\nReplicas:  0 ready of 0\nStart:     -\n",
+			`{"name":"m","source":"hf://Qwen/Qwen3-8B","kind":"text","quantization":"","toolCallParser":"","revision":"b968826d9c46","gpuType":"nvidia-l4","gpuCount":1,"spot":true,"kvCache":null,"estimatedKVCacheBytes":0,"phase":"Failed","stage":"stopped","reason":"","message":"CrashLoopBackOff: back-off","endpoint":"","replicas":0,"readyReplicas":0,"lastStart":null,"cache":null}`},
 		{"ready", v1alpha1.ModelServiceStatus{Phase: v1alpha1.PhaseReady, Stage: v1alpha1.StageReady, ResolvedRevision: sha8, Profile: profile8,
 			Endpoint: "http://10.10.0.5/v1"},
-			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nGPU:       1x nvidia-l4, spot\nPhase:     Ready\nStage:     ready\nReason:    -\nEndpoint:  http://10.10.0.5/v1\nReplicas:  0 ready of 0\nStart:     -\n", ""},
+			"Name:      m\nModel:     hf://Qwen/Qwen3-8B @ b968826d9c46\nKind:      text\nGPU:       1x nvidia-l4, spot\nKV cache:  none\nPhase:     Ready\nStage:     ready\nReason:    -\nEndpoint:  http://10.10.0.5/v1\nReplicas:  0 ready of 0\nStart:     -\n", ""},
 		{"no status yet", v1alpha1.ModelServiceStatus{},
-			"Name:      m\nModel:     hf://Qwen/Qwen3-8B\nGPU:       -\nPhase:     -\nStage:     -\nReason:    -\nEndpoint:  -\nReplicas:  -\nStart:     -\n", ""},
+			"Name:      m\nModel:     hf://Qwen/Qwen3-8B\nKind:      -\nGPU:       -\nKV cache:  -\nPhase:     -\nStage:     -\nReason:    -\nEndpoint:  -\nReplicas:  -\nStart:     -\n", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t, false)

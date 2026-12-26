@@ -9,14 +9,6 @@ package profile
 const (
 	// DefaultGPUMemoryPercent is vLLM's --gpu-memory-utilization (as a percent) when the spec omits it.
 	DefaultGPUMemoryPercent = 90
-	// ReserveMiB is subtracted from each GPU's budget for activations, CUDA graphs and the CUDA
-	// context, on top of the weights. T0 measured about 2.3 GiB for Qwen3-8B on one L4 (vLLM 0.32,
-	// CUDA-graph memory profiling on); 2.5 GiB keeps the estimate slightly conservative.
-	ReserveMiB = 2560
-	// ReserveTPMiB is added to ReserveMiB per GPU when tensor-parallel size > 1. T0 measured the
-	// per-GPU reserve *falling* under TP=2 (about 1.3 GiB on 2x L4: activations split too), so no
-	// extra is needed; the constant stays so a later calibration can raise it.
-	ReserveTPMiB = 0
 	// MinContextTokens is the smallest context a profile may offer; below it, try more GPUs.
 	MinContextTokens = 4096
 	// ContextStepTokens: an automatic max context is rounded down to a multiple of this.
@@ -60,8 +52,62 @@ type Shape struct {
 	SnapshotMemory string `json:"snapshotMemory,omitempty"`
 }
 
-// Architectures is the set of text-generation architectures the pinned vLLM supports.
-type Architectures map[string]bool
+// Architectures says what podserve can serve each architecture as (v0.5, P07 D2): vLLM's
+// text-generation table and catalog/kinds.yaml, by LoadArchitectures. An architecture it lacks has the
+// zero Roles and is refused.
+type Architectures map[string]Roles
+
+// Roles are the kinds one architecture can be (docs/design/profile.md "What an architecture can be").
+// Only Text has more than one use: a ...ForCausalLM can also be an embedding model or, unserved, a reranker.
+type Roles struct {
+	Text    bool // vLLM's text-generation table
+	Vision  bool // image and text in, text out
+	Embed   bool // an embedding model
+	Rerank  bool // sequence classification: a reranker when it has one label
+	Encoder bool // with Embed or Rerank: no KV cache
+}
+
+// Kind is what a model is to podserve (v0.5, P07 D2). It picks the memory reserve, vLLM's arguments, the
+// readiness request and the metrics the model scales on. "" in a Result or a status means KindText: v0.4's
+// had none.
+type Kind string
+
+const (
+	KindText   Kind = "text"   // text in, text out
+	KindVision Kind = "vision" // images and text in, text out
+	KindEmbed  Kind = "embed"  // /v1/embeddings
+	KindRerank Kind = "rerank" // /v1/rerank
+)
+
+// Request.Task's values, spec.model.task's (v0.5). They beat the Hub's tag, never the architecture. A
+// vision model is TaskGenerate.
+const (
+	TaskAuto     = "auto"
+	TaskGenerate = "generate"
+	TaskEmbed    = "embed"
+	TaskRerank   = "rerank"
+)
+
+// Tool-call parsers podserve picks by itself (v0.5, P07 D3), vLLM's names; the table that maps a model
+// to one is in docs/design/profile.md "Tool calling".
+const (
+	ParserHermes     = "hermes"
+	ParserQwen3XML   = "qwen3_xml"
+	ParserLlama3JSON = "llama3_json"
+	ParserOpenAI     = "openai"
+)
+
+// The memory kept free on each GPU, beside the weights and the KV cache, by kind (v0.5, P07 D8, K6;
+// docs/design/profile.md "The reserve"). P07 measured them, in T1 and T16.
+// Reserve picks one.
+const (
+	ReserveTextMiB     = 2400 // text on one, four or eight GPUs
+	ReserveTextWideMiB = 2816 // text on one GPU with a hidden size above WideHiddenSize
+	ReserveTextTwoMiB  = 1536 // text on two GPUs
+	ReserveVisionMiB   = 3200 // vision, any GPU count
+	ReservePoolingMiB  = 2560 // embed and rerank, any GPU count
+	WideHiddenSize     = 4096
+)
 
 // File is one file in a model revision.
 type File struct {
@@ -83,6 +129,29 @@ type Model struct {
 	IndexWeightFiles []string `json:"indexWeightFiles"`
 	// Config is nil when config.json could not be read (a gated model without a token).
 	Config *Config `json:"config"`
+
+	// v0.5 (P07 T2), each from a file the revision lists; a file it doesn't list, or whose request
+	// answers 404, leaves the field's zero value (pkg/hf/types.go).
+
+	// ChatTemplate is the chat template's text: chat_template.jinja, else tokenizer_config.json's
+	// chat_template; "" for none.
+	ChatTemplate string `json:"chatTemplate,omitempty"`
+	// TokenizerMaxLength is tokenizer_config.json's model_max_length when it is from 1 to 2^31-1; else 0
+	// (some repositories write 1e30 for "no limit").
+	TokenizerMaxLength int `json:"tokenizerMaxLength,omitempty"`
+	// Modules are modules.json's, in order: the model's Sentence Transformers parts. nil without the file.
+	Modules []Module `json:"modules,omitempty"`
+	// PoolingModes are the modes the first Pooling module's config.json turns on, sorted, each without its
+	// pooling_mode_ prefix ("mean_tokens", "lasttoken"); nil when that file isn't there.
+	PoolingModes []string `json:"poolingModes,omitempty"`
+	// MaxSeqLength is sentence_bert_config.json's max_seq_length; 0 when there is none.
+	MaxSeqLength int `json:"maxSeqLength,omitempty"`
+}
+
+// Module is one entry of modules.json.
+type Module struct {
+	Type string `json:"type"` // "sentence_transformers.models.Pooling"
+	Path string `json:"path"` // the module's folder, "" for the repository's top
 }
 
 // Config is the subset of config.json the formula uses. pkg/hf reads each field from the top
@@ -99,6 +168,28 @@ type Config struct {
 	KVLoraRank            int      `json:"kvLoraRank"`    // MLA (DeepSeek-style); 0 otherwise
 	QKRopeHeadDim         int      `json:"qkRopeHeadDim"` // MLA; 0 otherwise
 	QuantMethod           string   `json:"quantMethod"`   // quantization_config.quant_method; "" if none
+
+	// v0.5 (P07 T2).
+
+	// NumLabels is num_labels, else the number of entries of id2label; 0 when the config has neither
+	// (Hugging Face's own default is then two).
+	NumLabels int `json:"numLabels,omitempty"`
+	// Quant is the rest of quantization_config, as the formats podserve accepts need it.
+	Quant Quant `json:"quant"`
+}
+
+// Quant is what quantization_config says beside its method (docs/design/profile.md "Quantised
+// checkpoints"). For compressed-tensors, Bits and Type are config_groups' weights'.
+type Quant struct {
+	Bits   int    `json:"bits,omitempty"`   // bits, or the groups' weights.num_bits; 0 when not stated
+	Type   string `json:"type,omitempty"`   // the groups' weights.type: "int" or "float"
+	Format string `json:"format,omitempty"` // format, e.g. "pack-quantized"
+	// ActivationBits is the smallest input_activations.num_bits of the groups; 0 when none quantises them.
+	ActivationBits int `json:"activationBits,omitempty"`
+	// Mixed is true when the groups' weights differ in bits or type.
+	Mixed bool `json:"mixed,omitempty"`
+	// Sparse is true when sparsity_config names a format other than "dense".
+	Sparse bool `json:"sparse,omitempty"`
 }
 
 // Request is what the spec constrains. Zero values mean "choose".
@@ -108,6 +199,20 @@ type Request struct {
 	MaxModelLen      int    `json:"maxModelLen"`      // 0 = choose
 	GPUMemoryPercent int    `json:"gpuMemoryPercent"` // 0 = DefaultGPUMemoryPercent
 	HasToken         bool   `json:"hasToken"`         // an HF token is available for gated models
+	Task             string `json:"task"`             // v0.5: TaskAuto or "" = by the model; else TaskGenerate, TaskEmbed or TaskRerank
+	// NoToolParser (v0.5, P07 D3) leaves Result.ToolParser empty: spec.engine.extraArgs sets tool calling
+	// itself (v1alpha1.SetsToolCalling).
+	NoToolParser bool `json:"noToolParser"`
+}
+
+// Detection is what Detect finds a model to be (v0.5, P07 T5; docs/design/profile.md "Detecting the kind").
+type Detection struct {
+	Kind         Kind
+	Convert      string   // "embed" when vLLM must turn a text-generation architecture into an embedding model
+	Quantization string   // the checkpoint's format as plan prints it, e.g. "awq 4-bit"; "" for none
+	ToolParser   string   // vLLM's --tool-call-parser; "" for no tool calling. Request.NoToolParser clears it
+	NoKVCache    bool     // an encoder
+	Warnings     []string // in order
 }
 
 // Result is a chosen profile.
@@ -129,6 +234,18 @@ type Result struct {
 	SeqsAtMaxLen    int64 `json:"seqsAtMaxLen"`
 	// Warnings are shown by `podserve plan`, e.g. a missing pipeline_tag.
 	Warnings []string `json:"warnings"`
+
+	// v0.5 (P07): Detection's fields. Each is left out of the JSON when empty; a Result without a kind is
+	// a text model's.
+	Kind         Kind   `json:"kind,omitempty"`
+	Convert      string `json:"convert,omitempty"`
+	Quantization string `json:"quantization,omitempty"`
+	ToolParser   string `json:"toolParser,omitempty"`
+	// NoKVCache is true for an encoder; the KV estimates above are then 0.
+	NoKVCache bool `json:"noKVCache,omitempty"`
+	// ModelMaxLen is the longest context the model takes: max_position_embeddings, and for an embedding
+	// model or a reranker the length docs/design/profile.md "The longest input" gives.
+	ModelMaxLen int `json:"modelMaxLen,omitempty"`
 }
 
 // Code is a refusal reason. The CLI's message for each is in docs/design/cli.md.
@@ -136,12 +253,20 @@ type Code string
 
 const (
 	UnsupportedArchitecture Code = "UNSUPPORTED_ARCHITECTURE"
-	NotTextGeneration       Code = "NOT_TEXT_GENERATION"
 	NoSafetensors           Code = "NO_SAFETENSORS"
 	GatedNoToken            Code = "GATED_NO_TOKEN"
 	DoesNotFit              Code = "DOES_NOT_FIT"
 	InvalidConfig           Code = "INVALID_CONFIG"
 	UnknownGPUType          Code = "UNKNOWN_GPU_TYPE"
+
+	// v0.5 (P07 D2, D12).
+	LoRAAdapter             Code = "LORA_ADAPTER"
+	UnsupportedKind         Code = "UNSUPPORTED_KIND"
+	TaskMismatch            Code = "TASK_MISMATCH"
+	NotAReranker            Code = "NOT_A_RERANKER"
+	UnsupportedReranker     Code = "UNSUPPORTED_RERANKER"
+	UnsupportedPooling      Code = "UNSUPPORTED_POOLING"
+	UnsupportedQuantization Code = "UNSUPPORTED_QUANTIZATION"
 )
 
 // Refusal is the error Plan returns when it won't produce a profile.

@@ -25,6 +25,7 @@ spec:
   model:
     source: hf://Qwen/Qwen3-8B
     revision: main             # resolved to a commit SHA at deploy time
+    task: auto                 # what the model is for (v0.5); set it only when the Hub's tag is wrong
   # everything below is optional
   servedModelName: Qwen/Qwen3-8B
   accelerator: {type: auto, count: 0, spot: true}
@@ -46,6 +47,7 @@ A model that scales with its traffic, and sleeps when it has none (v0.3), has th
 |---|---|---|---|
 | `spec.model.source` | string | (required) | `hf://ORG/MODEL`; max 200 chars |
 | `spec.model.revision` | string | `main` | branch, tag or commit SHA; max 128 chars |
+| `spec.model.task` | string | `auto` | v0.5: `auto`, `generate`, `embed` or `rerank`; a task the architecture can't do is refused |
 | `spec.servedModelName` | string | the repo id `ORG/MODEL` | max 128 chars; `[A-Za-z0-9][A-Za-z0-9._/-]*` |
 | `spec.accelerator.type` | string | `auto` | `auto`, `nvidia-l4`, `nvidia-tesla-a100`, `nvidia-a100-80gb`, `nvidia-h100-80gb` |
 | `spec.accelerator.count` | int32 | `0` (choose) | one of 0, 1, 2, 4, 8 |
@@ -58,11 +60,33 @@ A model that scales with its traffic, and sleeps when it has none (v0.3), has th
 | `spec.autoscaling.maxReplicas` | int32 | (required) | 1 – 8, at least `minReplicas` |
 | `spec.autoscaling.idleAfter` | string | 15m with a minimum of 0, else none | a Go duration, 5m – 24h; only with a minimum of 0 |
 | `spec.autoscaling.warmNode` | bool | off | v0.4: keep a GPU node ready while the model is `Idle`; only with a minimum of 0 |
-| `spec.snapshots` | bool | the platform's default (off) | v0.4: start the pods from a Pod snapshot of the model's first start; one GPU only |
+| `spec.snapshots` | bool | the platform's default (off) | v0.4: start the pods from a Pod snapshot of the model's first start; one GPU and text generation only |
 <!-- specfields:end -->
 
 `spec.autoscaling` itself is optional. "Autoscaling" below says what it does, and "Pod snapshots"
 `spec.snapshots`.
+
+## What a model is served as (v0.5, P07 D2)
+
+podserve finds a model's **kind** from its files (`profile.md`, "Detecting the kind") and writes it to
+`status.profile.kind`:
+
+| Kind | What it serves | `spec.model.task` that asks for it |
+|---|---|---|
+| `text` | `/v1/chat/completions`, `/v1/completions` | `generate` |
+| `vision` | the same, with images inside the request | `generate` |
+| `embed` | `/v1/embeddings` | `embed` |
+| `rerank` | `/v1/rerank`, `/v1/score` | `rerank` |
+
+- **`auto`,** the default, is right for most models. Set the task when the Hub's pipeline tag is missing or wrong. It
+  beats the tag, never the architecture: a BERT encoder can't generate, whatever the spec says (`TASK_MISMATCH`).
+- **Changing the task** changes the model's arguments, so it restarts its pods.
+- **Images** go inside the request, as `data:` URLs. vLLM fetches no image from a link: any host would be reachable from
+  the pod, the metadata server included (P07 D7).
+- **Tool calling** is on by itself where podserve knows the model's format (`profile.md`, "Tool calls");
+  `status.profile.toolCallParser` names the parser. Setting either of vLLM's two arguments in `spec.engine.extraArgs`
+  replaces podserve's choice.
+- **Snapshots** are for `text` only.
 
 ## Autoscaling (v0.3, P05 D4, D15, D16)
 
@@ -95,7 +119,8 @@ Without `spec.autoscaling`, nothing changes from v0.2: the model keeps `spec.rep
 
 The CRD schema enforces the types, enums, ranges, patterns and defaults above, and the API server
 applies it. The CLI's `Validate` repeats those checks, so `podserve deploy -f` fails before reaching
-the cluster, and adds these:
+the cluster, and adds these. Rules 3, 6 and 7 are in the schema too from v0.5, as CEL rules ("The API server's
+rules" below).
 1. **`metadata.name`:** required. It must be a DNS-1035 label of at most 40 characters, because the
    name is reused for the Deployment and Service.
    Names that podserve uses itself are reserved (v0.3):
@@ -112,6 +137,8 @@ the cluster, and adds these:
    - `--cudagraph-capture-sizes` (v0.4: the CUDA graph sizes are a platform lever, `platform.md`)
    - `--port`, `--host`, `--download-dir`
    - `--config`, which loads arguments from a file
+   - `--runner`, `--convert` (v0.5: they follow the model's kind)
+   - `--allowed-media-domains`, `--allowed-local-media-path` (v0.5: which images a vision model may read)
 
    Each item that starts with `-` is reduced to its **token**: trimmed, then cut at the first `=`,
    `.` or whitespace. In a token starting with `--`, `_` counts as `-` (vLLM's parser converts it).
@@ -132,8 +159,10 @@ the cluster, and adds these:
    with a minimum of 0. `spec.replicas` keeps its own
    check, though it is ignored.
 7. **`spec.snapshots`** (v0.4, P06 K35): `true` is allowed only with `spec.accelerator.count` 0 (choose)
-   or 1, since GKE can't snapshot a model on more than one GPU. A model the plan puts on more than one
-   GPU is refused by the operator instead (`operator.md`, step 5).
+   or 1, since GKE can't snapshot a model on more than one GPU, and not with `spec.model.task` `embed` or
+   `rerank` (v0.5). A model the plan puts on more than one GPU, or finds to be another kind than `text`, is refused
+   by the operator instead (`operator.md`, step 5; `modelservice.SnapshotsRefusal`).
+8. **`spec.model.task`** (v0.5): one of its four values.
 
 Each problem is a `FieldError{Path, Message}`. `Path` uses the CRD's JSON path, e.g.
 `spec.engine.extraArgs[2]`. The CLI prints one line per problem: `invalid spec: PATH: MESSAGE`.
@@ -150,6 +179,7 @@ Problems are reported in the order of the table below, with every problem listed
 | `spec.model.source` | more than 200 chars | `must be at most 200 characters` |
 | `spec.model.source` | doesn't match the pattern | `must be hf://ORG/MODEL` |
 | `spec.model.revision` | bad pattern or more than 128 chars | `must be a branch, tag or commit SHA (letters, digits, '.', '_', '-', '/'), at most 128 characters` |
+| `spec.model.task` | not in the enum | `must be one of auto, generate, embed, rerank` |
 | `spec.servedModelName` | bad pattern or more than 128 chars | `must match [A-Za-z0-9][A-Za-z0-9._/-]*, at most 128 characters` |
 | `spec.accelerator.type` | not in the enum | `must be one of auto, nvidia-l4, nvidia-tesla-a100, nvidia-a100-80gb, nvidia-h100-80gb` |
 | `spec.accelerator.count` | not 0, 1, 2, 4 or 8 | `must be one of 0, 1, 2, 4, 8` |
@@ -169,12 +199,33 @@ Problems are reported in the order of the table below, with every problem listed
 | `spec.autoscaling.idleAfter` | set with a minimum of 0, and not a Go duration from 5m to 24h | `must be a duration from 5m to 24h, such as 15m` |
 | `spec.autoscaling.warmNode` | `true`, and `minReplicas` isn't 0 | `needs spec.autoscaling.minReplicas 0 (only a model that sleeps has a warm node)` |
 | `spec.snapshots` | `true`, and `spec.accelerator.count` above 1 | `needs one GPU: GKE can't snapshot a model on more than one (spec.accelerator.count is <N>)` |
+| `spec.snapshots` | `true`, and `spec.model.task` is `embed` or `rerank` | `is for a text-generation model (spec.model.task is <TASK>)` |
 
 At most one problem per field is reported: the first row that applies.
+
+**The API server's rules (v0.5, P07 T2).** The combinations are in the CRD as `x-kubernetes-validations`, so
+`kubectl apply` or `patch` gets them refused at once, where v0.4 accepted the object and then stopped the model as
+`Invalid`:
+
+| On | Rule | Message |
+|---|---|---|
+| `spec.accelerator` | a `count` above 0 needs a `type` | `count needs type set (not auto)` |
+| `spec.autoscaling` | `maxReplicas` ≥ `minReplicas` | `maxReplicas must be at least minReplicas` |
+| `spec.autoscaling` | `idleAfter` only with `minReplicas` 0 | `idleAfter needs minReplicas 0 (only a model that can sleep has an idle period)` |
+| `spec.autoscaling` | `idleAfter` from 5m to 24h | `idleAfter must be a duration from 5m to 24h, such as 15m` |
+| `spec.autoscaling` | `warmNode` only with `minReplicas` 0 | `warmNode needs minReplicas 0 (only a model that sleeps has a warm node)` |
+| `spec` | `snapshots: true` on one GPU | `spec.snapshots needs one GPU: GKE can't snapshot a model on more than one` |
+| `spec` | `snapshots: true` not with the task `embed` or `rerank` | `spec.snapshots is for a text-generation model: spec.model.task must not be embed or rerank` |
+
+- `Validate` still runs in the CLI and the operator: names, reserved arguments and the smallest context are only there.
+- An object stored before v0.5 that breaks a rule was `Failed` already. Kubernetes lets a write through that leaves the
+  broken part as it was, so the operator can still write its status.
+- They were checked with the API server's own library.
 
 `Default` fills these fields when they're empty:
 - `metadata.namespace`: `podserve`
 - `spec.model.revision`: `main`
+- `spec.model.task`: `auto`
 - `spec.servedModelName`: the repo id from `spec.model.source` (left empty if the source doesn't parse)
 - `spec.accelerator.type`: `auto`
 - `spec.accelerator.spot`: `true`
@@ -189,8 +240,9 @@ At most one problem per field is reported: the first row that applies.
 
 ## Annotations (v0.2, D14)
 
-The CLI sets these with a JSON merge patch on `metadata.annotations` (never server-side apply,
-which would drop one the next apply leaves out). `kubectl` users may set them too.
+`podserve deploy` sends these with the spec, in one server-side apply (v0.5, P07 T10; until v0.4 a JSON merge patch
+came after it). Server-side apply drops an annotation it owned and no longer gets, so `deploy` always sends back the
+`restarted-at` the record has (`cli.md`, "Applying"). `kubectl` users may set them too.
 
 | Annotation | Value | Meaning |
 |---|---|---|
@@ -228,6 +280,10 @@ from v0.2** (D13; D-005 superseded). The CLI writes the spec and the annotations
 | `lastStart` | v0.3: the latest start and its stages (below) |
 | `resolvedRevision` | the commit SHA |
 | `profile` | the chosen profile (GPU type and count, machine, TP, dtype, max context, estimates) |
+| `profile.kind` | v0.5: `text`, `vision`, `embed` or `rerank`; absent in a status v0.4 wrote, which means `text` |
+| `profile.quantization` | v0.5: the checkpoint's format, as `plan` prints it, e.g. `awq 4-bit`; absent for none |
+| `profile.toolCallParser` | v0.5: the vLLM parser podserve turned on; absent when it turned none on |
+| `kvCache` | v0.5 (P07 D8): the engine's real KV cache, read once per attempt from vLLM's own metrics (`operator.md`); absent until then. `none: true` for a model without one; else `tokens`, and `bytes`, which is `tokens` × `profile.kvBytesPerToken` |
 | `cacheKey` | v0.4: the cache key of the model's engine configuration (`platform.md`, "The cache key"), written when the operator renders its pods, which carry it as the label `podserve.dev/cache-key`. It picks the model's entry in its `ModelCache` (below) |
 | `endpoint` | `http://<GATEWAY_ADDRESS>/v1` once `Ready` (v0.1: `http://NAME.podserve.svc:8000/v1`). Kept while `Idle`, since a request there wakes the model; cleared when the model is stopped (v0.3) |
 | `message` | a one-line summary: `failure.message` when `Failed` |
@@ -268,8 +324,8 @@ the time go":
 Pod snapshot of its own first start: a pod that starts cold saves one before it is Ready, and later pods of
 the same engine configuration (cache key) restore from it, a scale-up's and a wake's included.
 - **On** when `spec.snapshots` is `true`, or unset with the platform's default on (`platform.md`, "The
-  levers": off unless Terraform's `pod_snapshots` is `true`), and the plan puts the model on one GPU. A
-  model planned on more GPUs never gets the platform's default, and one that sets `true` is refused
+  levers": off unless Terraform's `pod_snapshots` is `true`), the plan puts the model on one GPU, and its kind is
+  `text` (v0.5). Any other model never gets the platform's default, and one that sets `true` is refused
   (`Refused`, `operator.md` step 5).
 - **What changes:** the pod runs under GKE Sandbox (gVisor), is Guaranteed with the shape's
   `snapshotMemory`, and the operator applies a `PodSnapshotPolicy` for it (`platform.md`, "Pod
@@ -357,7 +413,7 @@ cache and its Pod snapshot. The operator writes it; `podserve status` and `podse
 | Field | Meaning |
 |---|---|
 | `weights.state` | `pending` while a fetch runs; `present` once a fetch `copied` the weights, `reused` them or found them `cached`, or, for a revision fetched before v0.4, once a start of its model is under way; `failed` when the last fetch failed |
-| `weights.bytes` | what a `copied` fetch wrote, as `status.fetch.bytes`; absent for the other outcomes |
+| `weights.bytes` | what the last `copied` fetch wrote, as `status.fetch.bytes`. Later fetches of the revision keep it, whatever their outcome (v0.5); absent until a fetch has said it |
 | `weights.code` | the fetch's error code when `failed`, e.g. `GATED_NO_TOKEN` |
 | `weights.updatedAt` | when the state last changed |
 | `entries[]` | one per engine configuration, by cache key, the most recently used first, at most 8 (`v1alpha1.MaxCacheEntries`) |

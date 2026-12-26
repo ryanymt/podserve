@@ -6,6 +6,7 @@ package hf
 
 import (
 	"encoding/json"
+	"sort"
 
 	"github.com/ryanymt/podserve/pkg/profile"
 )
@@ -58,8 +59,53 @@ func ParseConfig(data []byte) (*profile.Config, error) {
 			}
 		}
 	}
-	if q, ok := lookup("quantization_config").(map[string]any); ok {
+	if q, ok := lookup("quantization_config", "compression_config").(map[string]any); ok {
 		c.QuantMethod, _ = q["quant_method"].(string)
+		c.Quant = parseQuant(q)
+	}
+	if c.NumLabels = num("num_labels"); c.NumLabels == 0 {
+		if labels, ok := lookup("id2label").(map[string]any); ok {
+			c.NumLabels = len(labels)
+		}
 	}
 	return c, nil
+}
+
+// parseQuant reads quantization_config beside its method (docs/design/profile.md "Quantised
+// checkpoints"): Bits and Format, Sparse when sparsity_config names a format other than "" or
+// "dense", and from config_groups (compressed-tensors), in the order of the groups' names, Bits and
+// Type from the first group's weights.num_bits and weights.type, Mixed when another group's differ,
+// ActivationBits the smallest input_activations.num_bits above 0.
+func parseQuant(q map[string]any) profile.Quant {
+	var out profile.Quant
+	if n, ok := q["bits"].(float64); ok {
+		out.Bits = int(n)
+	}
+	out.Format, _ = q["format"].(string)
+	if s, ok := q["sparsity_config"].(map[string]any); ok {
+		format, _ := s["format"].(string)
+		out.Sparse = format != "" && format != "dense"
+	}
+	groups, _ := q["config_groups"].(map[string]any)
+	names := make([]string, 0, len(groups))
+	for n := range groups {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for i, n := range names {
+		g, _ := groups[n].(map[string]any)
+		w, _ := g["weights"].(map[string]any)
+		bits, _ := w["num_bits"].(float64)
+		typ, _ := w["type"].(string)
+		if i == 0 {
+			out.Bits, out.Type = int(bits), typ
+		} else if int(bits) != out.Bits || typ != out.Type {
+			out.Mixed = true
+		}
+		a, _ := g["input_activations"].(map[string]any)
+		if bits, _ := a["num_bits"].(float64); bits > 0 && (out.ActivationBits == 0 || int(bits) < out.ActivationBits) {
+			out.ActivationBits = int(bits)
+		}
+	}
+	return out
 }

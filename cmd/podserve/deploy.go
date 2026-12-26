@@ -48,7 +48,7 @@ const stallMargin = 2 * time.Minute
 
 // specFlags are deploy's flags that map to spec fields; they cannot be combined with -f.
 var specFlags = []string{
-	"revision", "gpu", "gpus", "max-model-len", "gpu-memory-percent",
+	"revision", "task", "gpu", "gpus", "max-model-len", "gpu-memory-percent",
 	"name", "served-model-name", "spot", "replicas",
 	"min-replicas", "max-replicas", "idle-after", "warm-node",
 	"snapshots",
@@ -61,6 +61,7 @@ var scalingFlags = []string{"min-replicas", "max-replicas", "idle-after", "warm-
 type deployOpts struct {
 	// plan's flags (without -o)
 	revision    string
+	task        string
 	gpu         string
 	gpus        int
 	maxModelLen int
@@ -83,6 +84,7 @@ type deployOpts struct {
 func deployCmd(d deps) *cobra.Command {
 	opts := &deployOpts{
 		revision:    "main",
+		task:        "auto",
 		gpu:         "auto",
 		gpuMemPct:   profile.DefaultGPUMemoryPercent,
 		spot:        true,
@@ -101,6 +103,7 @@ func deployCmd(d deps) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.revision, "revision", opts.revision, "model revision (branch, tag or commit SHA)")
+	cmd.Flags().StringVar(&opts.task, "task", opts.task, "what the model is for: auto, generate, embed or rerank")
 	cmd.Flags().StringVar(&opts.gpu, "gpu", opts.gpu, "GPU type from the catalogue, or auto")
 	cmd.Flags().IntVar(&opts.gpus, "gpus", opts.gpus, "number of GPUs per replica (0 = choose)")
 	cmd.Flags().IntVar(&opts.maxModelLen, "max-model-len", opts.maxModelLen, "context length cap in tokens (0 = choose)")
@@ -174,6 +177,7 @@ func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.Mode
 		if o.served != "" {
 			ms.Spec.ServedModelName = o.served
 		}
+		ms.Spec.Model.Task = v1alpha1.ModelTask(o.task)
 		ms.Spec.Accelerator.Type = o.gpu
 		ms.Spec.Accelerator.Count = int32(o.gpus)
 		ms.Spec.Accelerator.Spot = &o.spot
@@ -263,13 +267,7 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		return failf(exitNotFound, "%s", err)
 	}
 
-	m, res, ref, err := planRevision(ctx, d, src, profile.Request{
-		GPUType:          ms.Spec.Accelerator.Type,
-		GPUCount:         int(ms.Spec.Accelerator.Count),
-		MaxModelLen:      int(ms.Spec.Engine.MaxModelLen),
-		GPUMemoryPercent: int(ms.Spec.Engine.GPUMemoryPercent),
-		HasToken:         d.Getenv("HF_TOKEN") != "",
-	})
+	m, res, ref, err := planRevision(ctx, d, src, modelservice.RequestFor(ms, d.Getenv("HF_TOKEN") != ""))
 	if err != nil {
 		return err
 	}
@@ -321,6 +319,7 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		Profile:           res,
 		Platform:          plat,
 		FetchScratchBytes: hf.FetchScratchBytes(m),
+		FetchExtraFiles:   hf.FetchExtraFiles(m),
 		Version:           d.Version,
 		Launcher:          d.Launcher,
 	}
@@ -369,21 +368,42 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		return printYAMLDocs(d.Stdout, objs)
 	}
 
-	// The operator does the work from here (D13): deploy writes the spec, sets the annotations
-	// with one merge patch, and identifies its attempt by the record's generation and the
-	// restarted-at value it ended up with (D14) — so a status of an older attempt is never read
-	// as this one's. A model whose record exists with phase Failed restarts: its restarted-at is
-	// set even though the spec is unchanged. Since v0.3 (D17) so do a sleeping model and one that
-	// is going to sleep: deploy means "make it serve".
-	existing, _ := kc.Get(ctx, ms.Name)
-	if _, err := kc.ApplyRecord(ctx, ms); err != nil {
+	// The operator does the work from here (D13). From v0.5 (P07 T10) the spec and the annotations
+	// go in one server-side apply, so no pass of the operator sees half a deploy — a pass between
+	// the two writes would take the spec's apply for its attempt and start twice. The record is
+	// read first, for the restarted-at the record has: server-side apply removes an annotation it
+	// owned and the apply leaves out, and a removed restarted-at is a new attempt. A read that
+	// fails ends the deploy before anything is written. A model whose record exists with phase
+	// Failed restarts: its restarted-at is set even though the spec is unchanged. Since v0.3 (D17)
+	// so do a sleeping model and one that is going to sleep: deploy means "make it serve" (docs/
+	// design/cli.md, "Applying"). Deploy identifies its attempt by the record's generation and the
+	// restarted-at value it ended up with (D14) — so a status of an older attempt is never read as
+	// this one's.
+	existing, err := kc.Get(ctx, ms.Name)
+	if err != nil && !errors.Is(err, kube.ErrNotFound) {
 		return failf(exitUnexpected, "%s", err)
 	}
-	annotations := map[string]string{v1alpha1.AnnotationStartTimeout: o.timeout.String()}
-	if existing != nil && restartsModel(existing.Status) {
-		annotations[v1alpha1.AnnotationRestartedAt] = d.Now().UTC().Format(time.RFC3339)
+	applied := ms.DeepCopy() // the caller's object keeps the spec as it built it
+	ann := map[string]string{}
+	for k, v := range applied.Annotations {
+		ann[k] = v // a file's own annotations go with it
 	}
-	if err := kc.PatchAnnotations(ctx, ms.Name, annotations); err != nil {
+	ann[v1alpha1.AnnotationStartTimeout] = o.timeout.String()
+	before := ""
+	if existing != nil {
+		before = existing.Annotations[v1alpha1.AnnotationRestartedAt]
+	}
+	switch {
+	case existing != nil && restartsModel(existing.Status):
+		ann[v1alpha1.AnnotationRestartedAt] = d.Now().UTC().Format(time.RFC3339)
+	case before != "":
+		ann[v1alpha1.AnnotationRestartedAt] = before // the record's own, sent back unchanged
+	}
+	if ann[v1alpha1.AnnotationRestartedAt] == "" {
+		delete(ann, v1alpha1.AnnotationRestartedAt) // the record and the file have none: none is sent
+	}
+	applied.Annotations = ann
+	if _, err := kc.ApplyRecord(ctx, applied); err != nil {
 		return failf(exitUnexpected, "%s", err)
 	}
 	rec, err := kc.Get(ctx, ms.Name)

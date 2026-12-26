@@ -1,0 +1,123 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+ "pipeline_tag": "text-generation",
+ "sha": "b2cff646eb4bb1d68355c01b18ae02e7cf42d120",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "LICENSE",
+   "size": 11343
+  },
+  {
+   "rfilename": "README.md",
+   "size": 5425
+  },
+  {
+   "rfilename": "chat_template.jinja",
+   "size": 6211
+  },
+  {
+   "rfilename": "config.json",
+   "size": 963
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 180
+  },
+  {
+   "rfilename": "merges.txt",
+   "size": 1671839
+  },
+  {
+   "rfilename": "model-00001-of-00016.safetensors",
+   "size": 3998893112
+  },
+  {
+   "rfilename": "model-00002-of-00016.safetensors",
+   "size": 3999974192
+  },
+  {
+   "rfilename": "model-00003-of-00016.safetensors",
+   "size": 3997360832
+  },
+  {
+   "rfilename": "model-00004-of-00016.safetensors",
+   "size": 3999975056
+  },
+  {
+   "rfilename": "model-00005-of-00016.safetensors",
+   "size": 3999975400
+  },
+  {
+   "rfilename": "model-00006-of-00016.safetensors",
+   "size": 3999975400
+  },
+  {
+   "rfilename": "model-00007-of-00016.safetensors",
+   "size": 3999975472
+  },
+  {
+   "rfilename": "model-00008-of-00016.safetensors",
+   "size": 3997362064
+  },
+  {
+   "rfilename": "model-00009-of-00016.safetensors",
+   "size": 3999975408
+  },
+  {
+   "rfilename": "model-00010-of-00016.safetensors",
+   "size": 3999975400
+  },
+  {
+   "rfilename": "model-00011-of-00016.safetensors",
+   "size": 3999975408
+  },
+  {
+   "rfilename": "model-00012-of-00016.safetensors",
+   "size": 3987924896
+  },
+  {
+   "rfilename": "model-00013-of-00016.safetensors",
+   "size": 3999975088
+  },
+  {
+   "rfilename": "model-00014-of-00016.safetensors",
+   "size": 3999975400
+  },
+  {
+   "rfilename": "model-00015-of-00016.safetensors",
+   "size": 3999975400
+  },
+  {
+   "rfilename": "model-00016-of-00016.safetensors",
+   "size": 1085307128
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 1699758
+  },
+  {
+   "rfilename": "qwen3coder_tool_parser.py",
+   "size": 31613
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 7032399
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 13055
+  },
+  {
+   "rfilename": "vocab.json",
+   "size": 2776833
+  }
+ ]
+}

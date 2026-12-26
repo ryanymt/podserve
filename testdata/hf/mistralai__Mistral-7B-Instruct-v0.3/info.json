@@ -1,0 +1,71 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "mistralai/Mistral-7B-Instruct-v0.3",
+ "pipeline_tag": null,
+ "sha": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "README.md",
+   "size": 7893
+  },
+  {
+   "rfilename": "config.json",
+   "size": 601
+  },
+  {
+   "rfilename": "consolidated.safetensors",
+   "size": 14496078512
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 116
+  },
+  {
+   "rfilename": "model-00001-of-00003.safetensors",
+   "size": 4949453792
+  },
+  {
+   "rfilename": "model-00002-of-00003.safetensors",
+   "size": 4999819336
+  },
+  {
+   "rfilename": "model-00003-of-00003.safetensors",
+   "size": 4546807800
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 23950
+  },
+  {
+   "rfilename": "params.json",
+   "size": 202
+  },
+  {
+   "rfilename": "special_tokens_map.json",
+   "size": 414
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 1961548
+  },
+  {
+   "rfilename": "tokenizer.model",
+   "size": 587404
+  },
+  {
+   "rfilename": "tokenizer.model.v3",
+   "size": 587404
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 140874
+  }
+ ]
+}

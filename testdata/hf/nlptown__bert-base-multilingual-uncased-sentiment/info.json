@@ -1,0 +1,51 @@
+{
+ "cardData": {
+  "license": "mit"
+ },
+ "gated": false,
+ "id": "nlptown/bert-base-multilingual-uncased-sentiment",
+ "pipeline_tag": "text-classification",
+ "sha": "8f6f4e3a8f70be4b65d3a4a8762b6d781cda240d",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 445
+  },
+  {
+   "rfilename": "README.md",
+   "size": 2040
+  },
+  {
+   "rfilename": "config.json",
+   "size": 953
+  },
+  {
+   "rfilename": "flax_model.msgpack",
+   "size": 669448262
+  },
+  {
+   "rfilename": "model.safetensors",
+   "size": 669464588
+  },
+  {
+   "rfilename": "pytorch_model.bin",
+   "size": 669491321
+  },
+  {
+   "rfilename": "special_tokens_map.json",
+   "size": 112
+  },
+  {
+   "rfilename": "tf_model.h5",
+   "size": 669729124
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 39
+  },
+  {
+   "rfilename": "vocab.txt",
+   "size": 871891
+  }
+ ]
+}

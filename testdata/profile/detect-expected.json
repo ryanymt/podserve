@@ -1,0 +1,1251 @@
+{
+ "cases": [
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-auto"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-14b-auto"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "qwen3-32b-auto"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "qwen3-30b-a3b-moe"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "deepseek-v2-lite-mla"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "llama-160m-fp32"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "fp8",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-fp8-prequantised"
+  },
+  {
+   "name": "llama-3.1-gated-no-token",
+   "refusal": {
+    "code": "GATED_NO_TOKEN",
+    "message": "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence"
+   }
+  },
+  {
+   "name": "llama-3.1-gated-token-no-config",
+   "refusal": {
+    "code": "INVALID_CONFIG",
+    "message": "config.json is unreadable or incomplete: config.json could not be read"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "opt-125m-bin-only"
+  },
+  {
+   "name": "rwkv-unsupported",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture RwkvForCausalLM is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "name": "olmo2-transformers-backend",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture Olmo2ForCausalLM is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "vision",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "qwen2.5-vl-vision"
+  },
+  {
+   "detection": {
+    "convert": "embed",
+    "kind": "embed",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "qwen3-embedding"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": [
+     "model has no pipeline_tag; treating it as text-generation because its architecture is MistralForCausalLM"
+    ]
+   },
+   "name": "ministral-duplicate-weights"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "qwen3-235b-not-deployable"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "fp8",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "deepseek-v3-does-not-fit"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "gpt2-legacy-keys"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-two-gpus"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-context-8k"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-context-too-long"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-on-h100"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-unknown-gpu"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-memory-70"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-14b-one-l4"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "qwen3-32b-on-a100-40"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "vision",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-vl-4b-vision"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "e5-small-encoder"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "rerank",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "bge-reranker"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "rerank",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "ms-marco-reranker"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "awq 4-bit",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-14b-awq"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "gptq 4-bit",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen2.5-7b-gptq"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen2.5-7b"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "compressed-tensors 4-bit int",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "qwen3-8b-w4a16"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "mxfp4",
+    "toolParser": "openai",
+    "warnings": []
+   },
+   "name": "gpt-oss-20b-mxfp4"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "qwen3_xml",
+    "warnings": []
+   },
+   "name": "qwen3-coder-xml-tools"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": [
+     "model has no pipeline_tag; treating it as text-generation because its architecture is MistralForCausalLM"
+    ]
+   },
+   "name": "mistral-7b-tools-left-out"
+  },
+  {
+   "name": "llama-3.1-synthetic-no-token",
+   "refusal": {
+    "code": "GATED_NO_TOKEN",
+    "message": "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "llama3_json",
+    "warnings": []
+   },
+   "name": "llama-3.1-synthetic-token"
+  },
+  {
+   "name": "labse-dense-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has a sentence_transformers.models.Dense module; podserve serves embedding models made of Transformer, Pooling and Normalize modules only"
+   }
+  },
+  {
+   "name": "qwen3-reranker-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_RERANKER",
+    "message": "it is a reranker on the text-generation architecture Qwen3ForCausalLM, which needs settings podserve does not have; podserve serves rerankers on BertForSequenceClassification, ModernBertForSequenceClassification, RobertaForSequenceClassification, XLMRobertaForSequenceClassification"
+   }
+  },
+  {
+   "name": "sentiment-classifier-refused",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "BertForSequenceClassification with 5 labels is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "name": "lora-adapter-refused",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter without its base model; podserve serves whole models only"
+   }
+  },
+  {
+   "name": "whisper-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is automatic-speech-recognition; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "sdxl-refused-no-config",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "it is a diffusion pipeline (model_index.json); podserve serves text, vision, embedding and reranker models only"
+   }
+  },
+  {
+   "name": "llava-video-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is video-text-to-text; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "bitsandbytes-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as bitsandbytes; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "task-auto-is-the-default"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "task-generate-on-text"
+  },
+  {
+   "detection": {
+    "convert": "embed",
+    "kind": "embed",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": [
+     "the repository has no pooling settings; vLLM uses its default for Qwen3ForCausalLM"
+    ]
+   },
+   "name": "task-embed-on-text"
+  },
+  {
+   "name": "task-rerank-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_RERANKER",
+    "message": "it is a reranker on the text-generation architecture Qwen3ForCausalLM, which needs settings podserve does not have; podserve serves rerankers on BertForSequenceClassification, ModernBertForSequenceClassification, RobertaForSequenceClassification, XLMRobertaForSequenceClassification"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "task-generate-on-embedding-tag"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "task-generate-on-ranking-tag"
+  },
+  {
+   "name": "task-embed-on-vision",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is embed, but podserve serves Qwen3VLForConditionalGeneration only as generate"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "vision",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "task-generate-on-vision"
+  },
+  {
+   "name": "task-generate-on-encoder",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is generate, but podserve serves BertModel only as embed"
+   }
+  },
+  {
+   "name": "task-rerank-on-encoder-embedding",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is rerank, but podserve serves BertModel only as embed"
+   }
+  },
+  {
+   "name": "task-embed-on-reranker",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is embed, but podserve serves XLMRobertaForSequenceClassification only as rerank"
+   }
+  },
+  {
+   "name": "task-rerank-on-classifier",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "BertForSequenceClassification with 5 labels is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "name": "task-embed-on-gpt2",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is embed, but podserve serves GPT2LMHeadModel only as generate"
+   }
+  },
+  {
+   "name": "task-does-not-beat-the-architecture",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture WhisperForConditionalGeneration is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "name": "task-does-not-beat-model-index",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "it is a diffusion pipeline (model_index.json); podserve serves text, vision, embedding and reranker models only"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "task-beats-an-unserved-tag"
+  },
+  {
+   "name": "unserved-tag-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is text-to-speech; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "unknown-tag-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is translation; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "vision-tag-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is image-text-to-text; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "detection": {
+    "convert": "embed",
+    "kind": "embed",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": [
+     "the repository has no pooling settings; vLLM uses its default for Qwen3ForCausalLM"
+    ]
+   },
+   "name": "sentence-similarity-on-text"
+  },
+  {
+   "name": "embedding-tag-on-vision",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is sentence-similarity, which podserve does not serve on Qwen3VLForConditionalGeneration"
+   }
+  },
+  {
+   "name": "ranking-tag-on-vision",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is text-ranking, which podserve does not serve on Qwen3VLForConditionalGeneration"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "vision",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "any-to-any-tag-on-vision"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "vision",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "no-tag-on-vision"
+  },
+  {
+   "name": "embedding-tag-on-gpt2",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is feature-extraction, which podserve does not serve on GPT2LMHeadModel"
+   }
+  },
+  {
+   "name": "ranking-tag-on-gpt2",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is text-ranking, which podserve does not serve on GPT2LMHeadModel"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "no-tag-on-encoder"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "odd-tag-on-encoder"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "rerank",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "no-tag-on-reranker"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": [
+     "model has no pipeline_tag; treating it as text-generation because its architecture is Qwen3ForCausalLM",
+     "modules.json has a Pooling module, so this may be an embedding model; it is served as text generation (spec.model.task embed, or --task embed, serves it as an embedding model)"
+    ]
+   },
+   "name": "no-tag-with-pooling-stays-text"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": [
+     "modules.json has a Pooling module, so this may be an embedding model; it is served as text generation (spec.model.task embed, or --task embed, serves it as an embedding model)"
+    ]
+   },
+   "name": "text-tag-with-pooling-stays-text"
+  },
+  {
+   "name": "classifier-with-no-label-count",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "XLMRobertaForSequenceClassification with no stated number of labels (two by default) is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "name": "classifier-with-two-labels",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "XLMRobertaForSequenceClassification with 2 labels is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "adapter-beside-a-whole-model"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": [
+     "the repository has no pooling settings; vLLM uses its default for BertModel"
+    ]
+   },
+   "name": "embedding-without-modules"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "embedding-decoder-architecture"
+  },
+  {
+   "name": "pooling-max-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is max_tokens; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "name": "pooling-mean-sqrt-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is mean_sqrt_len_tokens; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "name": "pooling-two-modes-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is cls_token + mean_tokens; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "name": "pooling-not-stated-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is not stated; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "pooling-short-name"
+  },
+  {
+   "name": "pooling-path-climbs",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"../1_Pooling\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-absolute",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"/etc\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-dots",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"..\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-nested",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"a/b\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-empty",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-config-not-in-repo",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json needs 9_Pooling/config.json, which is not in the repository"
+   }
+  },
+  {
+   "name": "module-of-another-kind",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has a custom_st.CustomPooling module; podserve serves embedding models made of Transformer, Pooling and Normalize modules only"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "newer-module-names"
+  },
+  {
+   "name": "awq-8-bit-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as awq 8-bit; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "awq-no-bits-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as awq; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "gptq 8-bit",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "gptq-8-bit"
+  },
+  {
+   "name": "gptq-3-bit-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as gptq 3-bit; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "compressed-tensors 8-bit int",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "ct-int8"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "compressed-tensors 8-bit float",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "ct-fp8"
+  },
+  {
+   "name": "ct-int4-in-int-quantized-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors int-quantized 4-bit int; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-nvfp4-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors nvfp4-pack-quantized 4-bit float with 4-bit activations; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-4-bit-activations-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors pack-quantized 4-bit int with 4-bit activations; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-mixed-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors pack-quantized 4-bit int in mixed groups; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-sparse-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors int-quantized 8-bit int with sparsity; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-nothing-stated-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "mxfp4-on-qwen-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as mxfp4 on Qwen3ForCausalLM; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "modelopt-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as modelopt; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "torchao-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as torchao; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "fp8",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "quantised-float32-is-not-halved"
+  },
+  {
+   "detection": {
+    "convert": "embed",
+    "kind": "embed",
+    "noKVCache": false,
+    "quantization": "awq 4-bit",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "quantised-embedding"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "tools-no-template"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "tools-template-without-tools"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "tools-set-by-the-user"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "tools-hermes-on-llama"
+  },
+  {
+   "name": "tools-hermes-on-an-unlisted-family",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture Olmo2ForCausalLM is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "tools-llama-without-ipython"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "mxfp4",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "tools-gpt-oss-without-a-template"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "rerank",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "reranker-longer-than-its-tokenizer"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "rerank",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "reranker-shorter"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "rerank",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "reranker-no-tokenizer-length"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "embedding-max-seq-beats-both"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "encoder-two-gpus"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "encoder-too-large"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "embed",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "encoder-bfloat16"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "rerank",
+    "noKVCache": true,
+    "quantization": "",
+    "toolParser": "",
+    "warnings": []
+   },
+   "name": "encoder-float32-is-halved"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "vision",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "missing-field-after-detection"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "awq 4-bit",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "wide-text-one-gpu"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "text-four-gpus"
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "vision",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "hermes",
+    "warnings": []
+   },
+   "name": "vision-two-gpus"
+  }
+ ]
+}

@@ -1,4 +1,5 @@
-"""The launcher's tests (P06 T2, parked for T7: `git mv` it to pkg/render/launcher/test_launcher.py, unchanged).
+"""The launcher's tests (P06 T2; --kind, P07 T2. Parked for P07's T8: `git mv` it to pkg/render/launcher/test_launcher.py,
+in place of the one there, unchanged).
 
 They pin docs/design/platform.md "The launcher": its command line, the compile cache's fetch and store against a fake
 GCS and metadata server, the read-ahead, the engine's restart after a rejected cache, the answers on its port, the
@@ -31,6 +32,14 @@ def tar_of(files):
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
     return b.getvalue()
+
+
+class QuietServer(http.server.ThreadingHTTPServer):
+    """Prints no traceback for a client that hung up: the launcher does, at its limits, and some tests make it (Y4)."""
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 class FakeGCS:
@@ -89,7 +98,7 @@ class FakeGCS:
                 fake.objects[name] = body
                 self.answer(200, json.dumps({"name": name, "size": str(len(body))}).encode())
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server = QuietServer(("127.0.0.1", 0), H)
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -269,6 +278,43 @@ class Launcher(unittest.TestCase):
         self.wait_ready()
         self.assertGreaterEqual(len(self.events("completion")), 4)
         self.assertTrue(self.report()["engine"]["ready"])
+
+    # --- the model's kind (v0.5) ----------------------------------------------------------------------------------
+
+    def test_each_kind_is_asked_its_own_request(self):
+        # The bodies are pkg/platform.ReadyRequest's (pkg/platform/ready_test.go pins them there).
+        for kind, path, body in (
+                ("embed", "/v1/embeddings", {"model": "test/model", "input": "ping"}),
+                ("rerank", "/v1/rerank", {"model": "test/model", "query": "ping", "documents": ["ping"]})):
+            with self.subTest(kind):
+                self.start(flags=["--kind=" + kind], cache=False, env={"FAKE_KIND": kind, "FAKE_COMPLETIONS_FAIL": "2"})
+                self.wait_ready()
+                asked = self.events("completion")
+                self.assertGreaterEqual(len(asked), 3)  # two 503s, then the answer
+                self.assertEqual({e["path"] for e in asked}, {path})
+                self.assertEqual(asked[-1]["request"], body)
+                self.assertEqual(self.events("not-found"), [])
+                self.stop(0)
+                self.out.close()
+                self.err.close()
+                os.remove(self.log)
+        self.start(cache=False)  # for tearDown, and the default again
+        self.wait_ready()
+        self.assertEqual(self.events("completion")[-1]["request"], {"model": "test/model", "prompt": "ping", "max_tokens": 1})
+
+    def test_a_kind_that_doesnt_answer_is_never_ready(self):
+        # An embedding engine answers /v1/embeddings only: asked for a completion, the pod must stay out of the pool.
+        self.start(cache=False, env={"FAKE_KIND": "embed"})
+        self.wait_for("a request", lambda: len(self.events("not-found")) >= 3)
+        self.assertEqual(self.get("/")[0], 503)
+        self.assertFalse(self.report()["engine"]["ready"])
+
+    def test_another_kind_is_a_usage_error(self):
+        for flags in (["--kind=text"], ["--kind="], ["--kind=embed", "--kind=embed"]):
+            p = subprocess.run([sys.executable, "-c", SOURCE, "--env-hash=x"] + flags + ["--", "true"],
+                               capture_output=True, text=True, timeout=10, env=dict(os.environ, PODSERVE_LAUNCHER_PORT=str(self.port)))
+            self.assertEqual(p.returncode, 2, flags)
+            self.assertTrue(p.stderr.startswith("launcher: "), p.stderr)
 
     # --- the compile cache ----------------------------------------------------------------------------------------
 
@@ -461,6 +507,23 @@ class Launcher(unittest.TestCase):
 
     def test_an_unhealthy_engine_fails_the_check(self):
         self.start(cache=False, env={"FAKE_UNHEALTHY_AFTER": "1"})
+        self.wait_ready()
+        self.wait_for("GET / fails", lambda: self.get("/") == (503, b"unhealthy\n"))
+
+    def test_a_busy_engine_stays_up_within_the_grace(self):
+        # A large batch holds vLLM's API server, /health with it: the pod must not leave the pool for it (v0.5, P07 T16).
+        self.start(cache=False, env={"FAKE_BUSY_AFTER": "1", "FAKE_BUSY_FOR": "4"})
+        self.wait_ready()
+        slow, end = 0, time.time() + 6
+        while time.time() < end:
+            t = time.time()
+            self.assertEqual(self.get("/"), (200, b"ok\n"))
+            slow += time.time() - t > 0.9
+            time.sleep(0.1)
+        self.assertGreater(slow, 0)  # it was asked while /health didn't answer
+
+    def test_an_engine_that_never_answers_again_fails_the_check_after_the_grace(self):
+        self.start(cache=False, env={"FAKE_BUSY_AFTER": "0.5", "FAKE_BUSY_FOR": "60", "PODSERVE_BUSY_GRACE": "2"})
         self.wait_ready()
         self.wait_for("GET / fails", lambda: self.get("/") == (503, b"unhealthy\n"))
 

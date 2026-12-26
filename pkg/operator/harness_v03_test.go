@@ -58,6 +58,8 @@ type fakeLoads struct {
 	errs  []error
 	reads int
 	asked int // the pods in the last read
+	// kv is every page's KV cache; nil is the usual one, 43,424 tokens, so a model's is read once (v0.5, P07 T3).
+	kv *kube.KVCache
 }
 
 func (f *fakeLoads) Read(_ context.Context, pods []unstructured.Unstructured) []kube.PodLoad {
@@ -69,6 +71,12 @@ func (f *fakeLoads) Read(_ context.Context, pods []unstructured.Unstructured) []
 			out[i].Err = f.errs[i]
 		} else if i < len(f.loads) {
 			out[i].Load = f.loads[i]
+		}
+		if out[i].Err == nil {
+			out[i].Load.KVCache = kube.KVCache{Known: true, Tokens: 43424}
+			if f.kv != nil {
+				out[i].Load.KVCache = *f.kv
+			}
 		}
 	}
 	return out

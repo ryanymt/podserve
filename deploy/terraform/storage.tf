@@ -1,6 +1,8 @@
 # Weights live in GCS, containers in Artifact Registry. The Docker Hub mirror caches vLLM's public
 # images so no node ever pulls from Docker Hub directly. The HF-token secret is created empty: the
-# user adds the token out of band (D-014), so no token ever lands in state or logs.
+# user adds the token out of band (D-014), so no token ever lands in state or logs — unless
+# hf_token_secret_name names one the user keeps (v0.5, P07 D11), which Terraform only grants access
+# to, and never deletes.
 
 resource "google_storage_bucket" "models" {
   # D-031: vLLM shows its --model path, gs://BUCKET/..., as "root" in /v1/models, so every API client
@@ -95,7 +97,11 @@ resource "google_artifact_registry_repository" "images" {
   depends_on = [google_project_service.services]
 }
 
+# Created only when hf_token_secret_name is unset; the user's own secret is never created nor deleted
+# (v0.5, P07 D11).
 resource "google_secret_manager_secret" "hf_token" {
+  count = var.hf_token_secret_name == "" ? 1 : 0
+
   secret_id = "podserve-hf-token"
 
   replication {
@@ -103,4 +109,17 @@ resource "google_secret_manager_secret" "hf_token" {
   }
 
   depends_on = [google_project_service.services]
+}
+
+# An upgrade from v0.4 keeps the secret: the resource above gains its count, and this takes the
+# existing one to its new address, so nothing is replaced.
+moved {
+  from = google_secret_manager_secret.hf_token
+  to   = google_secret_manager_secret.hf_token[0]
+}
+
+# The secret the fetch Job and the operator read: the one created above, or the user's own, by its
+# full name since it isn't ours to name (v0.5, P07 D11).
+locals {
+  hf_token_secret = var.hf_token_secret_name == "" ? google_secret_manager_secret.hf_token[0].id : "projects/${var.project_id}/secrets/${var.hf_token_secret_name}"
 }

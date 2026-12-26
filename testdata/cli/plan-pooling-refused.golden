@@ -1,0 +1,5 @@
+args: ["plan", "hf://sentence-transformers/LaBSE"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve sentence-transformers/LaBSE: modules.json has a sentence_transformers.models.Dense module; podserve serves embedding models made of Transformer, Pooling and Normalize modules only (UNSUPPORTED_POOLING)

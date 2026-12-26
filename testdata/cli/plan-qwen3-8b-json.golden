@@ -17,19 +17,22 @@ exit: 0
       "machineType": "g2-standard-8",
       "cpu": "6",
       "memory": "24Gi",
-      "snapshotMemory": "28Gi"
+      "snapshotMemory": "24Gi"
     },
     "tensorParallelSize": 1,
     "dtype": "bfloat16",
-    "maxModelLen": 17408,
+    "maxModelLen": 18432,
     "gpuMemoryPercent": 90,
     "deployable": true,
     "weightsBytes": 16381516776,
     "kvBytesPerToken": 147456,
-    "kvCacheBytes": 2671109144,
-    "tokenCapacity": 18114,
+    "kvCacheBytes": 2838881304,
+    "tokenCapacity": 19252,
     "seqsAtMaxLen": 1,
-    "warnings": []
+    "warnings": [],
+    "kind": "text",
+    "modelMaxLen": 40960,
+    "toolParser": "hermes"
   },
   "quota": {
     "verdict": "enough",

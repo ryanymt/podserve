@@ -1,0 +1,5 @@
+args: ["plan", "hf://Qwen/Qwen3-Reranker-0.6B"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve Qwen/Qwen3-Reranker-0.6B: it is a reranker on the text-generation architecture Qwen3ForCausalLM, which needs settings podserve does not have; podserve serves rerankers on BertForSequenceClassification, ModernBertForSequenceClassification, RobertaForSequenceClassification, XLMRobertaForSequenceClassification (UNSUPPORTED_RERANKER)

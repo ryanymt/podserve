@@ -45,6 +45,9 @@ var ownedArgs = map[string]bool{
 	"--load-format": true, "--model-loader-extra-config": true,
 	"--port": true, "--host": true, "--download-dir": true, "--config": true,
 	"--cudagraph-capture-sizes": true, // v0.4: a platform lever (P06 D11)
+	// v0.5: how each kind is served, and which images a vision model may read (P07 D2, D3, D7)
+	"--runner": true, "--convert": true,
+	"--allowed-media-domains": true, "--allowed-local-media-path": true,
 }
 
 // ownedList is ownedArgs sorted. The abbreviation search wants the shortest owned argument a
@@ -85,6 +88,11 @@ func Validate(ms *ModelService) []FieldError {
 	}
 	if rev := ms.Spec.Model.Revision; rev != "" && (len(rev) > 128 || !idRe.MatchString(rev)) {
 		errs = append(errs, FieldError{Path: "spec.model.revision", Message: "must be a branch, tag or commit SHA (letters, digits, '.', '_', '-', '/'), at most 128 characters"})
+	}
+	switch ms.Spec.Model.Task {
+	case "", TaskAuto, TaskGenerate, TaskEmbed, TaskRerank:
+	default:
+		errs = append(errs, FieldError{Path: "spec.model.task", Message: "must be one of auto, generate, embed, rerank"})
 	}
 	if name := ms.Spec.ServedModelName; name != "" && (len(name) > 128 || !idRe.MatchString(name)) {
 		errs = append(errs, FieldError{Path: "spec.servedModelName", Message: "must match [A-Za-z0-9][A-Za-z0-9._/-]*, at most 128 characters"})
@@ -134,10 +142,18 @@ func Validate(ms *ModelService) []FieldError {
 	// asks for them with a larger count is refused here; the platform's default never applies to one
 	// (SnapshotsOn), so only an explicit true is a problem. A model the plan puts on more than one
 	// GPU with the field unset just doesn't get snapshots.
-	if SnapshotsRequested(ms) && ms.Spec.Accelerator.Count > 1 {
+	// Nor does podserve snapshot an embedding model or a reranker (v0.5, P07 D10).
+	switch task := ms.Spec.Model.Task; {
+	case !SnapshotsRequested(ms):
+	case ms.Spec.Accelerator.Count > 1:
 		errs = append(errs, FieldError{
 			Path:    "spec.snapshots",
 			Message: fmt.Sprintf("needs one GPU: GKE can't snapshot a model on more than one (spec.accelerator.count is %d)", ms.Spec.Accelerator.Count),
+		})
+	case task == TaskEmbed || task == TaskRerank:
+		errs = append(errs, FieldError{
+			Path:    "spec.snapshots",
+			Message: fmt.Sprintf("is for a text-generation model (spec.model.task is %s)", task),
 		})
 	}
 	return errs
@@ -217,6 +233,30 @@ func firstToken(arg string) string {
 		token = token[:end]
 	}
 	return token
+}
+
+// toolArgs are the arguments podserve sets for tool calling (docs/design/profile.md "Tool calls"), and the
+// form argparse adds to turn the switch off.
+var toolArgs = []string{"--enable-auto-tool-choice", "--no-enable-auto-tool-choice", "--tool-call-parser"}
+
+// SetsToolCalling says whether the spec's extraArgs set tool calling themselves (v0.5, P07 D6): any item
+// that is, abbreviates or negates --enable-auto-tool-choice or --tool-call-parser, read as rule 4 reads an
+// owned argument. podserve then sets neither (profile.Request.NoToolParser), so the user's choice stands
+// whole.
+func SetsToolCalling(ms *ModelService) bool {
+	for _, arg := range ms.Spec.Engine.ExtraArgs {
+		token := firstToken(arg)
+		if !strings.HasPrefix(token, "--") || token == "--" {
+			continue
+		}
+		norm := strings.ReplaceAll(token, "_", "-")
+		for _, own := range toolArgs {
+			if strings.HasPrefix(own, norm) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ownedMessage is the FieldError message for an extraArg's flag token: "sets <TOKEN>, ..." when

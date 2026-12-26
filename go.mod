@@ -2,6 +2,8 @@ module github.com/ryanymt/podserve
 
 go 1.26
 
+toolchain go1.26.12
+
 require (
 	github.com/spf13/cobra v1.10.2
 	k8s.io/api v0.35.9

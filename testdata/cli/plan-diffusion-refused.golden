@@ -1,0 +1,5 @@
+args: ["plan", "hf://stabilityai/stable-diffusion-xl-base-1.0"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve stabilityai/stable-diffusion-xl-base-1.0: it is a diffusion pipeline (model_index.json); podserve serves text, vision, embedding and reranker models only (UNSUPPORTED_KIND)

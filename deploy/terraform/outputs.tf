@@ -27,8 +27,8 @@ output "images_repo" {
 }
 
 output "hf_token_secret" {
-  description = "The HF-token secret, with no version; the user adds the token (D-014)."
-  value       = google_secret_manager_secret.hf_token.id
+  description = "The HF-token secret, with no version; the user adds the token (D-014), in podserve's own secret or theirs (P07 D11)."
+  value       = local.hf_token_secret
 }
 
 output "build_service_account" {

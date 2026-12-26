@@ -12,6 +12,7 @@ spec:
   model:
     source: hf://Qwen/Qwen3-14B
     revision: main
+    task: auto
   servedModelName: qwen-14b
   accelerator:
     type: nvidia-l4
@@ -104,7 +105,7 @@ spec:
         podserve.dev/model: qwen3-14b
         podserve.dev/revision: 40c069824f4251a91eefaf281ebe4c544efd3e18
         pool.podserve.dev/qwen3-14b: "true"
-        podserve.dev/cache-key: k2c26ddd3ef01cdb44dbb
+        podserve.dev/cache-key: k3684faa77818c7fb64a0
     spec:
       serviceAccountName: podserve-model
       automountServiceAccountToken: false
@@ -128,9 +129,9 @@ spec:
           # The launcher's fixture for render's goldens and the CLI's --dry-run test (P06 T2): it stands in for
           # pkg/render/launcher/launcher.py, so that a change to the launcher changes no golden.
         args:
-        - --env-hash=cde357956cd5
+        - --env-hash=1d44e8365f8c
         - --cache-bucket=podserve-cache-1c7cd944c28c
-        - --cache-key=k2c26ddd3ef01cdb44dbb
+        - --cache-key=k3684faa77818c7fb64a0
         - --read-ahead=RklYVFVSRTogdGhlIHJlYWQtYWhlYWQgbGlzdA==
         - --
         - vllm
@@ -158,11 +159,14 @@ spec:
         - --max-model-len=32768
         - --gpu-memory-utilization=0.85
         - --dtype=bfloat16
+        - --enable-auto-tool-choice
+        - --tool-call-parser=hermes
         - --port=8000
         - --enable-prefix-caching
         env:
         - {name: HF_HUB_OFFLINE, value: "1"}
         - {name: VLLM_CACHE_ROOT, value: /cache/vllm}
+        - {name: VLLM_HTTP_TIMEOUT_KEEP_ALIVE, value: "620"}
         ports:
         - {name: http, containerPort: 8000}
         - {name: launcher, containerPort: 8081}

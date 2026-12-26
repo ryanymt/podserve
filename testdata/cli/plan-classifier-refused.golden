@@ -1,0 +1,5 @@
+args: ["plan", "hf://nlptown/bert-base-multilingual-uncased-sentiment"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve nlptown/bert-base-multilingual-uncased-sentiment: BertForSequenceClassification with 5 labels is a classifier, not a reranker; podserve serves only one with one label (NOT_A_RERANKER)

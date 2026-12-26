@@ -248,7 +248,9 @@ func installRouter() []*unstructured.Unstructured {
 						containerPort(platform.RouterHealthPort, "health"),
 					},
 					"resources": map[string]any{
-						"requests": map[string]any{"cpu": "250m", "memory": "512Mi"},
+						// 1Gi from v0.5 (512Mi before): 16 requests of 20 MB at once, as images make
+						// them, took 627 MiB (P07 T1).
+						"requests": map[string]any{"cpu": "250m", "memory": "1Gi"},
 					},
 					"volumeMounts": []any{configVolumeMount()},
 				}},

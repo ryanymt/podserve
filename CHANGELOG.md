@@ -1,5 +1,110 @@
 # Changelog
 
+## v0.5.0
+
+podserve serves more than text models. The same `podserve deploy` now takes vision models (an image with the question),
+embedding models, rerankers and quantised checkpoints, and turns tool calling on for the chat models that support it.
+`podserve plan` says what a model is before anything is created, or why podserve can't serve it.
+[docs/support-matrix.md](docs/support-matrix.md) lists what we ran on a real GPU and what we only expect to work.
+Upgrading restarts every running model once, and can stop a few (see below).
+
+### Measured
+
+On one install in us-central1, one run each, on on-demand L4s (one L4 unless the table says two). "Checks" are our own
+requests through the gateway: answers streamed and not, tool calls, images, embeddings and rerank.
+
+| Model | What it shows | First deploy to Ready | Checks |
+|---|---|---|---|
+| Qwen/Qwen3-8B | text | 16:04, 10 minutes of it waiting for a spot node | 9 of 9 |
+| Qwen/Qwen3-VL-4B-Instruct | vision | 11:05 | 23 of 23 |
+| Qwen/Qwen3-Embedding-0.6B | embeddings | 9:05 | 6 of 6 |
+| BAAI/bge-reranker-v2-m3 | rerank | 7:25 | 5 of 5 |
+| Qwen/Qwen3-14B-AWQ | AWQ 4-bit, on one L4 instead of two | 7:26 | 9 of 9 |
+| Qwen/Qwen3-8B-FP8 | FP8 | 7:22 | 9 of 9 |
+| RedHatAI/Qwen3-8B-quantized.w4a16 | compressed-tensors 4-bit | 7:46 | 9 of 9 |
+| Qwen/Qwen2.5-7B-Instruct-GPTQ-Int4 | GPTQ 4-bit | 7:01 | 7 of 7 |
+| meta-llama/Llama-3.1-8B-Instruct | a gated model | 9:52 | 6 of 7 |
+| Qwen/Qwen3-14B | two L4s | 11:07 | 9 of 9 |
+
+- **Llama's miss is the model's own.** It calls tools correctly, but given a tool's result it often talks about the function instead of
+  answering: 9 of 25 answers used the result.
+- **Waking from zero,** the first request to the first answer, on a new node: the embedding model 4:01, the reranker 3:30.
+
+### Added
+
+- **Vision models.** Qwen2-VL, Qwen2.5-VL, Qwen3-VL and others (the support matrix has the list) answer
+  `/v1/chat/completions` with images. **The image goes inside the request,** as a `data:` URL. An image given by its address is
+  refused, so nobody can make a model's pod fetch addresses inside your network.
+- **Embedding models and rerankers,** at `/v1/embeddings` and `/v1/rerank`. They become ready, sleep and wake like a text
+  model. podserve reads how the model turns its tokens into one vector (its pooling) from its repository, and refuses a model
+  whose way vLLM doesn't have: vLLM would answer with wrong vectors and no error.
+- **Quantised checkpoints:** AWQ (4-bit), GPTQ (4- and 8-bit), FP8, compressed-tensors (4- and 8-bit), and gpt-oss's MXFP4. `podserve plan` sizes
+  them, so Qwen3-14B, which needs two L4s, fits one in its AWQ version.
+- **Tool calling, with nothing to set.** podserve picks vLLM's parser from the model's architecture and its own chat template:
+  Qwen2, Qwen2.5, Qwen3, Qwen3.5, Qwen3-Coder, Llama 3.1 and later 3.x, and gpt-oss. A model whose template has no tool support doesn't get it. To choose
+  yourself, set vLLM's own arguments in `spec.engine.extraArgs`.
+- **`podserve plan`, `status` and `list` show the kind,** the quantisation and the tool-call parser. A wrong tag on the Hub can be
+  overridden with `--task` (or `spec.model.task`).
+- **The real KV cache.** `podserve status` shows how much memory vLLM really has for its KV cache, beside the estimate.
+- **Your own Hugging Face token secret.** Set the Terraform variable `hf_token_secret_name` to a Secret Manager secret you made, and it
+  outlives `terraform destroy`. Without it, nothing changes.
+
+### Changed
+
+- **Better memory estimates.** What podserve keeps aside for vLLM itself now depends on the kind of model, its width and the number of GPUs.
+  Most text models get a longer
+  automatic context: Qwen3-8B has 18,432 tokens, not 17,408. For the nine models we ran that have a KV cache, the estimate was never above
+  what vLLM really had, and 2 to 14 % below it in a start with no compile cache.
+- **Pod snapshots need a smaller machine.** The pod asks for 24Gi of memory, not 28, so it fits a g2-standard-8, which is cheaper and easier to
+  get than the g2-standard-12. We saved and restored Qwen3-8B twice on it:
+  `loading` took about 8 minutes for the start that saves, then 99 and 26 seconds restored on a new node. Snapshots are for text models on one GPU.
+- **The API server checks a spec's combinations itself.** For example, `minReplicas: 2` beside `idleAfter` is now refused by `kubectl apply`, and not
+  only later by the operator.
+- **podserve owns four more arguments:** `--runner`, `--convert`, `--allowed-media-domains` and `--allowed-local-media-path`. A spec whose
+  `spec.engine.extraArgs` sets one is refused.
+- **podserve refuses some models before it creates anything:** speech, audio and video models, image generation, a LoRA adapter on its own, classifiers,
+  rerankers built on a text-generation model, embedding models with extra layers after the pooling, and quantisation formats it can't size. Each has its own message, and exit code 3.
+- **The gateway's router pods ask for 1Gi of memory,** not 512Mi: large images pass through them.
+
+### Fixed
+
+- **A large batch no longer takes a model out of service.** vLLM answers nothing, its health check included, while it takes in a batch of
+  thousands of texts (4 to 19 seconds for 1 to 5 MB), and podserve took that for a dead engine, so every client got a 503. It now waits up to
+  60 seconds. Small requests still wait behind such a batch, so send smaller ones if that matters.
+- **Stray 503s from idle connections.** vLLM closed an idle connection after 5 seconds, while Google's load balancer reuses one for 600. vLLM now keeps
+  it for 620.
+- **One `podserve deploy` is one start.** The CLI wrote the spec and its annotations separately, so the operator could see two changes and
+  record a deploy as a restart.
+- **A Pod snapshot that couldn't be restored** no longer leaves its pod behind when the operator restarts at the wrong moment.
+- **`podserve caches`** keeps a revision's size when a second model uses the same weights.
+- **The cold-start dashboard** shows the `snapshot` stage.
+
+### Documented
+
+- **Adding or deleting a model can cut answers that other models are still sending,** short ones too. In our run it happened 105 to 275 seconds after the
+  change: the connection ends with a 200 and no last chunk. While no model came or went, none was cut. v0.4.0 has it too: we saw one cut there. A client
+  should check that an answer is complete (`finish_reason`, or `[DONE]` in a stream) and retry if it isn't.
+- **[The support matrix](docs/support-matrix.md)** is generated from the rules of `podserve plan` and the list of models we ran.
+
+### Upgrading from v0.4.0
+
+1. **Check your models first.** Build the v0.5.0 CLI, and run `podserve plan` for each model you run, with the flags its spec has. It
+   needs no cluster. The operator plans every model again after the upgrade, and **stops one it now refuses:**
+   - a quantised checkpoint in a format podserve can't size, which v0.4.0 passed to vLLM as it was;
+   - a quantised text model with a hidden size above 4,096 (a 14B, for example) that filled the last 256 MiB of an L4 by v0.4.0's estimate. It may need two GPUs;
+   - a spec whose `extraArgs` sets one of the four arguments above.
+2. Check out v0.5.0 of this repository, and use only its CLI from then on. A v0.4.0 `podserve deploy` removes `spec.model.task`, and causes one extra restart.
+3. `terraform -chdir=deploy/terraform apply`. **Leave `hf_token_secret_name` unset unless you mean it:** setting it on an existing platform
+   deletes `podserve-hf-token` and the token in it. Copy the token first.
+4. `terraform -chdir=deploy/terraform output -json > platform.json`, then `./podserve init --config platform.json` from the checkout's root.
+
+**Every running model restarts once** with the new operator, since its pod changes: it doesn't answer for the minutes its start takes. That start
+finds no compile cache for nearly every model, so it compiles once more: vLLM's arguments changed (tool calling, a longer context). **No v0.4.0 snapshot
+can be restored:** a model with snapshots starts cold and saves a new one. Give a model its own `maxModelLen` if you want its context to stay as it was.
+
+We haven't run this upgrade from v0.4.0 on a live cluster; we tested v0.5.0 on a fresh install. Moving that install between two builds of v0.5
+restarted its models the same way: Qwen3-8B, on one GPU, didn't answer for 4:03.
+
 ## v0.4.0
 
 A model starts faster. A wake on a new node now answers in about 6 minutes, and a wake whose node is still there in

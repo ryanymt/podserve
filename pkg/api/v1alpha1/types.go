@@ -59,6 +59,14 @@ type ModelServiceList struct {
 }
 
 // ModelServiceSpec is what the user asks for. Everything except model.source has a default.
+//
+// The API server applies the rules below, and those on AutoscalingSpec and AcceleratorSpec, to every
+// write from v0.5 (P07 D10), so `kubectl` gets a bad combination refused at once. Validate has the same
+// rules, and more: the CEL ones are guarded with has(), because an object can reach them without the
+// defaults.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.snapshots) || !self.snapshots || !has(self.accelerator) || !has(self.accelerator.count) || self.accelerator.count <= 1",message="spec.snapshots needs one GPU: GKE can't snapshot a model on more than one"
+// +kubebuilder:validation:XValidation:rule="!has(self.snapshots) || !self.snapshots || !has(self.model.task) || !(self.model.task in ['embed', 'rerank'])",message="spec.snapshots is for a text-generation model: spec.model.task must not be embed or rerank"
 type ModelServiceSpec struct {
 	// Model is the Hugging Face model to serve.
 	Model ModelSource `json:"model"`
@@ -101,6 +109,11 @@ type ModelServiceSpec struct {
 }
 
 // AutoscalingSpec bounds the serving pods of a model that scales with its traffic (P05 D4).
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.minReplicas) || self.maxReplicas >= self.minReplicas",message="maxReplicas must be at least minReplicas"
+// +kubebuilder:validation:XValidation:rule="!has(self.idleAfter) || (has(self.minReplicas) && self.minReplicas == 0)",message="idleAfter needs minReplicas 0 (only a model that can sleep has an idle period)"
+// +kubebuilder:validation:XValidation:rule="!has(self.idleAfter) || (duration(self.idleAfter) >= duration('5m') && duration(self.idleAfter) <= duration('24h'))",message="idleAfter must be a duration from 5m to 24h, such as 15m"
+// +kubebuilder:validation:XValidation:rule="!has(self.warmNode) || !self.warmNode || (has(self.minReplicas) && self.minReplicas == 0)",message="warmNode needs minReplicas 0 (only a model that sleeps has a warm node)"
 type AutoscalingSpec struct {
 	// MinReplicas is the fewest serving pods the model keeps. 0 lets it sleep: with no requests for
 	// IdleAfter it goes to zero pods, and the next request wakes it. A pointer, so that a requested 0
@@ -147,9 +160,29 @@ type ModelSource struct {
 	// +kubebuilder:default=main
 	// +optional
 	Revision string `json:"revision,omitempty"`
+
+	// Task says what the model is for, when the Hub's pipeline tag is wrong or missing (v0.5, P07 D1):
+	// auto (decide from the model), generate, embed or rerank. It never overrides the architecture: a
+	// task the architecture can't do is refused (docs/design/profile.md "Detecting the kind").
+	// +kubebuilder:default=auto
+	// +optional
+	Task ModelTask `json:"task,omitempty"`
 }
 
+// ModelTask is spec.model.task's values, the ones profile.Request.Task takes.
+// +kubebuilder:validation:Enum=auto;generate;embed;rerank
+type ModelTask string
+
+const (
+	TaskAuto     ModelTask = "auto"
+	TaskGenerate ModelTask = "generate"
+	TaskEmbed    ModelTask = "embed"
+	TaskRerank   ModelTask = "rerank"
+)
+
 // AcceleratorSpec constrains which GPUs the model may run on.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.count) || self.count == 0 || (has(self.type) && self.type != 'auto')",message="count needs type set (not auto)"
 type AcceleratorSpec struct {
 	// Type is a GPU type from catalog/gpus.yaml, or "auto" to let podserve choose.
 	// +kubebuilder:validation:Enum=auto;nvidia-l4;nvidia-tesla-a100;nvidia-a100-80gb;nvidia-h100-80gb
@@ -188,7 +221,7 @@ type EngineSpec struct {
 
 	// ExtraArgs are passed to `vllm serve` after podserve's own arguments. Arguments podserve sets
 	// itself (model, served name, tensor parallelism, context length, memory, dtype, load format,
-	// port, CUDA graph sizes) are rejected; see docs/design/modelservice.md.
+	// port, CUDA graph sizes, runner, conversion, media sources) are rejected; see docs/design/modelservice.md.
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	ExtraArgs []string `json:"extraArgs,omitempty"`
@@ -278,6 +311,26 @@ type ModelServiceStatus struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
 	CacheKey string `json:"cacheKey,omitempty"`
+
+	// KVCache is the engine's real KV cache (v0.5, P07 D9), which Profile only estimates: read from
+	// vLLM's own metrics once per attempt. Absent until it has been read, and in a status v0.4 wrote.
+	// +optional
+	KVCache *KVCacheStatus `json:"kvCache,omitempty"`
+}
+
+// KVCacheStatus is the KV cache vLLM made, across all of one pod's GPUs.
+type KVCacheStatus struct {
+	// None is true for a model with no KV cache (a BERT-style encoder); Tokens and Bytes are then absent.
+	// +optional
+	None bool `json:"none,omitempty"`
+
+	// Tokens is how many tokens it holds.
+	// +optional
+	Tokens int64 `json:"tokens,omitempty"`
+
+	// Bytes is its size: Tokens x the profile's kvBytesPerToken.
+	// +optional
+	Bytes int64 `json:"bytes,omitempty"`
 }
 
 // LastStart is one start of the model: a deploy, a restart, a wake-up, or a recovery after its pods
@@ -460,7 +513,7 @@ const (
 	FailureStartFailed FailureKind = "StartFailed" // exit 7: the model can't start (D15)
 )
 
-// Annotations the CLI sets with a JSON merge patch (v0.2, D14).
+// Annotations the CLI sends with the spec, in one server-side apply (v0.5; a JSON merge patch until v0.4, D14).
 const (
 	// AnnotationStartTimeout is a Go duration: how long an attempt may take to become Ready.
 	AnnotationStartTimeout = "podserve.dev/start-timeout"
@@ -485,4 +538,16 @@ type ProfileStatus struct {
 	KVBytesPerToken int64 `json:"kvBytesPerToken"`
 	// TokenCapacity is how many tokens of KV cache fit.
 	TokenCapacity int64 `json:"tokenCapacity"`
+
+	// Kind is what the model is served as (v0.5, P07 D1): text, vision, embed or rerank. Absent in a
+	// status v0.4 wrote, which served text only.
+	// +kubebuilder:validation:Enum=text;vision;embed;rerank
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// Quantization is the checkpoint's format as `plan` prints it, e.g. "awq 4-bit"; absent for none.
+	// +optional
+	Quantization string `json:"quantization,omitempty"`
+	// ToolCallParser is the vLLM tool-call parser podserve turned on; absent when it turned none on.
+	// +optional
+	ToolCallParser string `json:"toolCallParser,omitempty"`
 }

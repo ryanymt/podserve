@@ -281,6 +281,13 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		}
 	}
 
+	// status.profile is what the pods are rendered from (v0.5, P07 T9; step 5): a newer podserve can
+	// plan the same revision differently, and v0.4 wrote no kind. Every pass that has the plan sets it
+	// from it, so the pass's own status write carries it when it differs — no write is added, no
+	// attempt begins, and a pass that fails after planning loses nothing. The pass that plans a first
+	// revision has put it on st already, and returns before here.
+	st.Profile = modelservice.ProfileStatus(p.result)
+
 	// Everything later renders from the attempt's plan.
 	in := render.Input{
 		Service:           def,
@@ -289,6 +296,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		Profile:           p.result,
 		Platform:          plat,
 		FetchScratchBytes: hf.FetchScratchBytes(p.model),
+		FetchExtraFiles:   hf.FetchExtraFiles(p.model),
 		Version:           r.Version,
 		Launcher:          launcher.Files(),
 	}
@@ -467,7 +475,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		}
 		noteStage(st, st.Stage, now)
 		if streaking { // a pod serves while the floor isn't Ready: the label's streak has a probe of its own
-			if _, err := r.labelProbes(ctx, name, def.Spec.ServedModelName, now); err != nil {
+			if _, err := r.labelProbes(ctx, name, string(p.result.Kind), def.Spec.ServedModelName, now); err != nil {
 				return Result{}, err
 			}
 		}
@@ -507,7 +515,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		// The label's streak (v0.4): while the label is on or unknown, a probe of its own, every 5 s.
 		wait := RequeueReady
 		if streaking {
-			running, err := r.labelProbes(ctx, name, def.Spec.ServedModelName, now)
+			running, err := r.labelProbes(ctx, name, string(p.result.Kind), def.Spec.ServedModelName, now)
 			if err != nil {
 				return Result{}, err
 			}
@@ -515,6 +523,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 				wait = RequeueFetch
 			}
 		}
+		r.recordKVCache(ctx, st, serving) // v0.5: each later Ready pass asks again while the status has none
 		if err := r.writeStatus(ctx, ms, *st); err != nil {
 			return Result{}, err
 		}
@@ -533,7 +542,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 		mem.ready, mem.label = streak{}, streak{} // nothing to probe through
 		st.ReasonMessage = MsgNoAddress
 	default:
-		probe := r.probe(ctx, address, name, def.Spec.ServedModelName)
+		probe := r.probe(ctx, address, name, string(p.result.Kind), def.Spec.ServedModelName)
 		if streaking { // this probe counts for the label's streak too (v0.4): a timeout reached the model
 			r.labelCounts(name, probe, now)
 		}
@@ -553,6 +562,7 @@ func (r *Reconciler) pass(ctx context.Context, name string) (Result, error) {
 			}
 			endStart(st, now)                           // the start record ends with the model Ready
 			recordEngine(st, d)                         // v0.4: cold or restored (T11)
+			r.recordKVCache(ctx, st, serving)           // v0.5: the real KV cache, read by the pass that writes Ready
 			mem.ready, mem.idle = streak{}, idleClock{} // the streak and the idle clock are forgotten
 			if err := r.writeStatus(ctx, ms, *st); err != nil {
 				return Result{}, err

@@ -24,21 +24,26 @@ import (
 // statusJSON is `status -o json`'s document: one object, no key omitted (docs/design/cli.md). The
 // last three keys are v0.3's, cache v0.4's.
 type statusJSON struct {
-	Name          string              `json:"name"`
-	Source        string              `json:"source"`
-	Revision      string              `json:"revision"`
-	GPUType       string              `json:"gpuType"`
-	GPUCount      int32               `json:"gpuCount"`
-	Spot          bool                `json:"spot"`
-	Phase         string              `json:"phase"`
-	Stage         string              `json:"stage"`
-	Reason        string              `json:"reason"`
-	Message       string              `json:"message"`
-	Endpoint      string              `json:"endpoint"`
-	Replicas      int32               `json:"replicas"`
-	ReadyReplicas int32               `json:"readyReplicas"`
-	LastStart     *v1alpha1.LastStart `json:"lastStart"`
-	Cache         *cacheJSON          `json:"cache"`
+	Name          string                  `json:"name"`
+	Source        string                  `json:"source"`
+	Kind          string                  `json:"kind"`
+	Quantization  string                  `json:"quantization"`
+	ToolParser    string                  `json:"toolCallParser"`
+	Revision      string                  `json:"revision"`
+	GPUType       string                  `json:"gpuType"`
+	GPUCount      int32                   `json:"gpuCount"`
+	Spot          bool                    `json:"spot"`
+	KVCache       *v1alpha1.KVCacheStatus `json:"kvCache"`
+	EstimatedKV   int64                   `json:"estimatedKVCacheBytes"`
+	Phase         string                  `json:"phase"`
+	Stage         string                  `json:"stage"`
+	Reason        string                  `json:"reason"`
+	Message       string                  `json:"message"`
+	Endpoint      string                  `json:"endpoint"`
+	Replicas      int32                   `json:"replicas"`
+	ReadyReplicas int32                   `json:"readyReplicas"`
+	LastStart     *v1alpha1.LastStart     `json:"lastStart"`
+	Cache         *cacheJSON              `json:"cache"`
 }
 
 // cacheJSON is `status -o json`'s cache object (v0.4, P06 AC7): the ModelCache's name, the key the
@@ -101,6 +106,9 @@ func statusCmd(d deps) *cobra.Command {
 type statusReport struct {
 	name, source, revision string // revision is the resolved revision's first 12 characters
 	hasProfile             bool
+	kind, quant, parser    string                  // the status profile's, v0.5; kind "" with no profile
+	estimate               int64                   // status.profile.kvCacheBytes, v0.5
+	kvCache                *v1alpha1.KVCacheStatus // status.kvCache, the engine's real one (v0.5)
 	gpuType                string
 	gpuCount               int32
 	spot                   bool
@@ -148,7 +156,9 @@ func statusOf(ms *v1alpha1.ModelService) statusReport {
 	}
 	if p := ms.Status.Profile; p != nil {
 		r.hasProfile, r.gpuType, r.gpuCount = true, p.GPUType, p.GPUCount
+		r.kind, r.quant, r.parser, r.estimate = profileKind(p), p.Quantization, p.ToolCallParser, p.KVCacheBytes
 	}
+	r.kvCache = ms.Status.KVCache
 	if r.failed {
 		r.message = ms.Status.Message
 	}
@@ -184,7 +194,9 @@ func cacheOf(ctx context.Context, kc *kube.Client, ms *v1alpha1.ModelService) (*
 func printStatusText(out io.Writer, r statusReport) {
 	fmt.Fprintf(out, "%-11s%s\n", "Name:", orDash(r.name))
 	fmt.Fprintf(out, "%-11s%s\n", "Model:", orDash(modelLine(r)))
+	fmt.Fprintf(out, "%-11s%s\n", "Kind:", orDash(kindLine(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "GPU:", orDash(gpuLine(r)))
+	fmt.Fprintf(out, "%-11s%s\n", "KV cache:", orDash(kvCacheLine(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "Phase:", orDash(r.phase))
 	fmt.Fprintf(out, "%-11s%s\n", "Stage:", orDash(stageValue(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "Reason:", orDash(reasonValue(r)))
@@ -254,6 +266,38 @@ func modelLine(r statusReport) string {
 		return r.source
 	}
 	return r.source + " @ " + r.revision
+}
+
+// kindLine is the Kind line (v0.5): the kind, then ", <QUANTIZATION>" and ", tool calls <PARSER>"
+// when the status profile has them; "" with no profile.
+func kindLine(r statusReport) string {
+	s := r.kind
+	if s == "" {
+		return ""
+	}
+	if r.quant != "" {
+		s += ", " + r.quant
+	}
+	if r.parser != "" {
+		s += ", tool calls " + r.parser
+	}
+	return s
+}
+
+// kvCacheLine is the KV cache line (v0.5): what vLLM made against the profile's estimate, in GiB;
+// "none" for an encoder; "" with no profile and nothing read.
+func kvCacheLine(r statusReport) string {
+	switch kv := r.kvCache; {
+	case kv != nil && kv.None:
+		return "none"
+	case kv != nil && kv.Tokens > 0:
+		return fmt.Sprintf("%s GiB, %d tokens (estimated %s GiB)", gib1(kv.Bytes), kv.Tokens, gib1(r.estimate))
+	case !r.hasProfile:
+		return ""
+	case r.estimate == 0:
+		return "none"
+	}
+	return fmt.Sprintf("not read yet (estimated %s GiB)", gib1(r.estimate))
 }
 
 // gpuLine is the recorded profile's GPU and capacity mode, "" when the record has no profile.
@@ -362,10 +406,15 @@ func printStatusJSON(out io.Writer, r statusReport) error {
 	doc := statusJSON{
 		Name:          r.name,
 		Source:        r.source,
+		Kind:          r.kind,
+		Quantization:  r.quant,
+		ToolParser:    r.parser,
 		Revision:      r.revision,
 		GPUType:       r.gpuType,
 		GPUCount:      r.gpuCount,
 		Spot:          r.spot,
+		KVCache:       r.kvCache,
+		EstimatedKV:   r.estimate,
 		Phase:         r.phase,
 		Stage:         r.stage,
 		Reason:        r.reason,

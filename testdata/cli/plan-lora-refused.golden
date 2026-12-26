@@ -1,0 +1,5 @@
+args: ["plan", "hf://llamafactory/tiny-random-Llama-3-lora"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve llamafactory/tiny-random-Llama-3-lora: the repository is a LoRA adapter without its base model; podserve serves whole models only (LORA_ADAPTER)

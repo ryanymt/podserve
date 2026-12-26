@@ -75,10 +75,12 @@ func (f *fakeGCP) ScaleUpCause(context.Context, string, gcp.ScaleUpEvent, time.T
 type fakeProber struct {
 	result operator.ProbeResult
 	calls  []string // address|served
+	kinds  []string // the kind of each call (v0.5)
 }
 
-func (p *fakeProber) Probe(_ context.Context, address, served string) operator.ProbeResult {
+func (p *fakeProber) Probe(_ context.Context, address, kind, served string) operator.ProbeResult {
 	p.calls = append(p.calls, address+"|"+served)
+	p.kinds = append(p.kinds, kind)
 	return p.result
 }
 
@@ -240,7 +242,7 @@ func TestReconcileWalksAModelToReady(t *testing.T) {
 		t.Errorf("plan: want Requeue at once, got %+v", res)
 	}
 	st = h.status("qwen3-8b")
-	if st.ResolvedRevision != sha8 || st.Profile == nil || st.Profile.GPUType != "nvidia-l4" || st.Profile.GPUCount != 1 || st.Profile.MaxModelLen != 17408 {
+	if st.ResolvedRevision != sha8 || st.Profile == nil || st.Profile.GPUType != "nvidia-l4" || st.Profile.GPUCount != 1 || st.Profile.MaxModelLen != 18432 {
 		t.Fatalf("after the plan: %+v profile %+v", st, st.Profile)
 	}
 	if len(h.gcp.tokens) == 0 || h.gcp.tokens[0] != "" {

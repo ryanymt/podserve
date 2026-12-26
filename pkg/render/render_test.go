@@ -75,7 +75,7 @@ func cases() []cas {
 	ms8 := &v1alpha1.ModelService{}
 	ms8.Name, ms8.Namespace = "qwen3-8b", "podserve"
 	ms8.Spec = v1alpha1.ModelServiceSpec{
-		Model:           v1alpha1.ModelSource{Source: "hf://Qwen/Qwen3-8B", Revision: "main"},
+		Model:           v1alpha1.ModelSource{Source: "hf://Qwen/Qwen3-8B", Revision: "main", Task: v1alpha1.TaskAuto},
 		ServedModelName: "Qwen/Qwen3-8B",
 		Accelerator:     v1alpha1.AcceleratorSpec{Type: "auto", Spot: ptr(true)},
 		Engine:          v1alpha1.EngineSpec{GPUMemoryPercent: 90},
@@ -84,7 +84,7 @@ func cases() []cas {
 	ms14 := &v1alpha1.ModelService{}
 	ms14.Name, ms14.Namespace = "qwen3-14b", "podserve"
 	ms14.Spec = v1alpha1.ModelServiceSpec{
-		Model:           v1alpha1.ModelSource{Source: "hf://Qwen/Qwen3-14B", Revision: "main"},
+		Model:           v1alpha1.ModelSource{Source: "hf://Qwen/Qwen3-14B", Revision: "main", Task: v1alpha1.TaskAuto},
 		ServedModelName: "qwen-14b",
 		Accelerator:     v1alpha1.AcceleratorSpec{Type: "nvidia-l4", Count: 2, Spot: ptr(false)},
 		Engine:          v1alpha1.EngineSpec{GPUMemoryPercent: 85, ExtraArgs: []string{"--enable-prefix-caching"}},
@@ -100,7 +100,8 @@ func cases() []cas {
 				Profile: profile.Result{
 					GPUType: "nvidia-l4", GPUCount: 1, TensorParallelSize: 1, Dtype: "bfloat16",
 					Shape:       profile.Shape{GPUs: 1, MachineType: "g2-standard-8", CPU: "6", Memory: "24Gi"},
-					MaxModelLen: 17408, GPUMemoryPercent: 90, Deployable: true,
+					MaxModelLen: 18432, GPUMemoryPercent: 90, Deployable: true,
+					Kind: profile.KindText, ToolParser: "hermes",
 				},
 			},
 		},
@@ -114,6 +115,7 @@ func cases() []cas {
 					GPUType: "nvidia-l4", GPUCount: 2, TensorParallelSize: 2, Dtype: "bfloat16",
 					Shape:       profile.Shape{GPUs: 2, MachineType: "g2-standard-24", CPU: "20", Memory: "80Gi"},
 					MaxModelLen: 32768, GPUMemoryPercent: 85, Deployable: true,
+					Kind: profile.KindText, ToolParser: "hermes",
 				},
 			},
 		},

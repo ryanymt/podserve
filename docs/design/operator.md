@@ -117,6 +117,11 @@ Each pass, in order (the first step that applies ends the pass, except where a s
      and any recorded request;
    - return `Result{Requeue: true}` (the next pass at once).
 
+   **The start's kind** is `restart` when only `restartedAt` differs from the attempt before, and `deploy`
+   otherwise. One `podserve deploy` is one attempt because it is one write (v0.5, P07 T10; `cli.md`, "Applying"):
+   until v0.4 it wrote the spec and then the annotations, and a pass in between made two attempts of one deploy,
+   the second a `restart`. The operator doesn't guess which writes belong together.
+
    This holds in any phase: a new attempt wakes an `Idle` model and ends a drain.
 3. **A stopped attempt** (P04 D1, D2). If `status.phase` is `Failed`, stop the model:
    1. **Scale down:** make sure its Deployment, if it has one, has `spec.replicas: 0` (JSON merge
@@ -194,13 +199,18 @@ Each pass, in order (the first step that applies ends the pass, except where a s
      `fetching <ORG/MODEL> failed: GATED_NO_TOKEN`. No fetch Job is created;
    - any other refusal, or a profile `podserve` can't deploy, fails the attempt with kind
      `Refused` and the message `cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)`. So does, after those, a spec
-     that sets `spec.snapshots: true` on a plan of more than one GPU (v0.4, `modelservice.SnapshotsRefusal`);
+     that sets `spec.snapshots: true` for a model that isn't served as text (v0.5), or on a plan of more than one GPU (v0.4), by `modelservice.SnapshotsRefusal`;
    - a Hub error that isn't a refusal (unreachable, 5xx) is a waiting reason `HubUnavailable` with
      its message, `RequeueAfter 30s`;
    - otherwise write `resolvedRevision` and `profile`, and return `Result{Requeue: true}`.
    - **Kept in memory:** the Hub model and the profile, for the attempt. After an operator
      restart, the next pass that needs them plans again against `status.resolvedRevision`, so the
      result is the same.
+   - **`status.profile` is what the pods are rendered from** (v0.5, P07 T9). A newer podserve can plan the same
+     revision differently, and v0.4 wrote no kind. So every pass that has the plan sets `profile` from it; the
+     pass's own status write carries it, when it differs. No write is added, no attempt begins, and a pass that
+     fails after planning loses nothing. An `Idle` or `Failed` model isn't planned, so its profile stays as it was
+     until it starts again.
 6. **Fetch**, polled (D-004: the Job has no owner reference), and only while
    `attempt.servingSince` is unset. Once it is set, the weights are in GCS for the attempt, and the
    pass goes straight to step 7: the Job's 1-hour expiry may since have deleted it, and a model
@@ -289,7 +299,7 @@ Each pass, in order (the first step that applies ends the pass, except where a s
      - Both numbers count: a status write starts the next pass at once, so four probes can take a second.
    - **Ready:** phase `Ready`, stage `ready`, no reason, `endpoint = http://<ADDRESS>/v1`,
      `attempt.readyAt = now` the first time, the start record finished, and the streak and the idle clock
-     forgotten; `RequeueAfter 30s`.
+     forgotten; `RequeueAfter 30s`. The same pass reads the real KV cache (v0.5, below), before its status write.
    - Note the stage `route` in the start record. The deadline applies here too. Otherwise
      `RequeueAfter 5s`.
 
@@ -299,6 +309,26 @@ Each pass, in order (the first step that applies ends the pass, except where a s
    `RequeueAfter 30s`. The one exception (v0.4) is the label's streak: while the model's label is on or
    unknown, this pass probes once for it ("The label pool") and returns `RequeueAfter 5s`. A busy model's
    probe that times out counts for that streak, so it ends in four probes ("The label pool").
+
+   **The real KV cache** (v0.5, P07 D8, T9): `status.kvCache` is what vLLM made, which the profile only estimates.
+   - **When:** once per attempt. The pass that makes the model `Ready` reads it, and while it is absent each later
+     pass of a `Ready` model tries again. A new attempt starts without one. That holds for a model that never sleeps
+     too, and for one v0.4's operator made `Ready`.
+   - **From:** `PodMetrics.Read` on the Ready pods of the newest template (`kube.NewestReadyPods`, the ones
+     `NewestReady` counts): the first pod whose page says it (`Load.KVCache.Known`). With no such pod, no
+     `PodMetrics` or no profile, nothing is read.
+   - **What:** `none: true` for `kv_cache_size_tokens="None"` (K8); otherwise `tokens`, and `bytes` = `tokens` ×
+     `profile.kvBytesPerToken`.
+   - **Never a reason to wait:** a page that can't be read, or doesn't say, delays nothing and logs nothing
+     (`LogUnreadable` is the idle check's).
+   - **A later start of the same attempt** (a wake, a recover) can have a somewhat larger one, from the compile cache
+     (K37). The status keeps the first: the smaller, so the safe one to compare the estimate with.
+
+   **How the page says it** (`kube.ParseLoad`): the label `kv_cache_size_tokens` of `vllm:cache_config_info`, a gauge
+   that is always 1. The first line of that name whose label is `None` or a whole number above 0 counts. A line
+   without the label, with another value, or that can't be parsed says nothing, and **never** makes the page an error:
+   the idle check needs the rest of it. The labels are read as pairs, since a value can hold commas, braces and
+   escaped quotes.
 
    One whose pods aren't ready goes back to `Deploying` with its stage and reason (step 8). When its pods
    are ready again, the streak decides as before. A failure (D15) still fails and stops it.
@@ -588,7 +618,7 @@ warm node"). The buffer exists only while the model is `Idle`:
 ## Pod snapshots (v0.4, P06 D2, D8, D9, K6, K34–K39)
 
 A model with snapshots on (`render.SnapshotsOn`: `spec.snapshots`, or the platform's `podSnapshots` when it is unset,
-and a plan on one GPU) runs its pods under GKE Sandbox. GKE saves the first pod that starts cold and restores the
+and from v0.5 a text model, on a plan of one GPU) runs its pods under GKE Sandbox. GKE saves the first pod that starts cold and restores the
 model's later pods from that save (`platform.md` "Pod snapshots"). The operator keeps the policy that asks GKE for
 this, says where the pods are, and gives up a snapshot that can't serve. It never reads the snapshot bucket (D-022).
 The snapshots are off unless asked for (K34): their first start is slower than runc's.
@@ -601,8 +631,9 @@ The snapshots are off unless asked for (K34): their first start is slower than r
     and the platform's default on it fails a model on more than one GPU too, which the default wouldn't apply to.
     podserve's Terraform turns the feature on with the bucket, so only a cluster changed by hand gets there.
 
-  Step 5 refuses, after `NotDeployable`, a spec that sets `spec.snapshots: true` on a plan of more than one GPU
-  (`modelservice.SnapshotsRefusal`, code `SNAPSHOTS_NEED_ONE_GPU`); `deploy` refuses the same before it creates
+  Step 5 refuses, after `NotDeployable`, a spec that sets `spec.snapshots: true` for a model that isn't served as text (code
+  `SNAPSHOTS_TEXT_ONLY`, v0.5), then one on a plan of more than one GPU (`SNAPSHOTS_NEED_ONE_GPU`), both by
+  `modelservice.SnapshotsRefusal`; `deploy` refuses the same before it creates
   anything (exit 3). With the field unset, the platform's default just doesn't apply to such a model.
 - **The policy** (step 7, `snapshotPolicy`) is `render.SnapshotPolicy`: a `PodSnapshotPolicy` named after the
   model and owned by it, applied before the Deployment in the same apply so no pod is created before it:
@@ -661,6 +692,13 @@ The snapshots are off unless asked for (K34): their first start is slower than r
   4. for a refused restore or a stuck save, deletes the pod: its ReplicaSet makes a new one, which starts cold
      with no policy to save it. A failed save deletes no pod: GKE resumed it, and it serves.
 
+     **Every pass while given up looks for that pod** (v0.5, P07 T11), so a delete that failed is asked for again,
+     by a restarted operator too. After step 3 nothing on the pod may say it was refused, but the give-up's message
+     does: the pod is the one a `GaveUpRefused` or `GaveUpStuck` message names, from this process or from the
+     ModelCache's item. It is deleted when it is a live pod (below) and not Ready: one that came up after all
+     serves on. `GaveUpFailed` and `GaveUpStartEnded` name none, whatever text they carry. Nothing is kept in memory
+     for it.
+
   While given up, a pod of the model still there `ForceDeleteAfter` (90 s) after its `deletionTimestamp` (the
   delete's time plus the pod's own grace period) is deleted again with no grace period, once per pass at most. It
   reads only the pod, so it survives an operator restart (T1's deadlocked restore needed `--force`).
@@ -714,14 +752,15 @@ reads GCS (D-022): every state comes from what the fetch, the launchers and (T20
 | `outcome: running` | `state: pending` |
 | `outcome: failed`, with its `code` | `state: failed`, `code` the fetch's |
 | `outcome: copied` | `state: present`, `bytes` the Job's done event's `bytes`; `status.fetch.bytes` the same |
-| `outcome: cached` or `reused` | `state: present`; `bytes` stays as it was |
+| `outcome: cached` or `reused` | `state: present` |
 
-`code` is kept only with `failed`.
+`code` is kept only with `failed`. **`bytes` stays as it was in every other case** (v0.5, P07 T11), `running`, `failed`
+and a `copied` with no size included: a revision's files never change, and a second model of it, or a redeploy after the
+Job has expired, fetches again and finds them there. Until v0.4 its `running` dropped the size.
 
 `updatedAt` is `now` when the state changes. A state that is already as recorded changes nothing, so a fetch
 that runs for minutes writes once at its start and once at its end. `bytes` comes from
-`kube.FetchJobState.Bytes` (the `done` event's, `platform.md` "The fetch Job interface"); without it, none is
-written.
+`kube.FetchJobState.Bytes` (the `done` event's, `platform.md` "The fetch Job interface").
 
 **While a start is under way** (step 8, `recordCaches`: `lastStart` has no `readyAt`, which includes the pass
 that writes `Ready`):
@@ -810,15 +849,19 @@ Logging error is logged by the operator, and the reason stays without a cause.
 
 ## The readiness probe (D11)
 
-`Prober.Probe(ctx, address, servedName)`:
-- sends `POST http://<ADDRESS>/v1/completions` with the body
-  `{"model":"<SERVED>","prompt":"ping","max_tokens":1}`, a 10 s timeout and no retries;
+`Prober.Probe(ctx, address, kind, servedName)`:
+- sends one `POST` to `http://<ADDRESS>` with the path and body of `platform.ReadyRequest(kind, servedName)`
+  (`platform.md`, "The readiness request"), a 10 s timeout and no retries. **By kind from v0.5** (P07 D2, T9): an
+  embedding model and a reranker answer no completions, and would never be Ready;
 - marks every probe with the header `X-Podserve-Probe: true` (`platform.ProbeHeader`, v0.3), so that the
   responder doesn't take it for a client's request;
 - `Reached` is true only for HTTP 200 **without** the responder's header `X-Podserve-Responder`;
 - `Responder` (v0.3) is true for any answer **with** it, whatever its value. A timeout is neither;
 - `Pool` (v0.4) is true when its value is `pool` (`platform.ResponderPool`): the operator answered through the
   model's pool, not the catch-all.
+
+**The kind** of every probe, step 9's, the label's and the drain's: the plan's (`Result.Kind`) in steps 8 and 9, and
+`status.profile.kind` in a drain, which has no plan. An empty one, in a status v0.4 wrote, is a text model's.
 
 Otherwise `RouteNotReady`'s message is, by case:
 - the responder answered: `the gateway sent the request to podserve's responder (<STATUS>): no route to the model yet`;
@@ -956,8 +999,8 @@ podserve_responder_answers_total{model="qwen3-8b",code="model_waking"} 15
   point, so one that appeared at 1 would lose its first count (T1). A model is known from its first `Seen` to its
   `Gone`; a count for a model that isn't known is dropped.
 - **The stages** are those of the latest start that have their `seconds`. One the start went through twice is added
-  up. They are in the order `fetch`, `node`, `image`, `loading`, `route`. A snapshot start's `snapshot` stage (v0.4)
-  isn't on the page (parked); `status.lastStart` has it.
+  up. They are in the order `fetch`, `node`, `image`, `loading`, `snapshot`, `route`. `snapshot`, a start that saved its
+  Pod snapshot, is there from v0.5 (P07 T11).
 - **`podserve_pool_silent_total`** (v0.4, P06 D16) counts the sleeps step 5 cancelled ("Sleep").
 - **Order:** the five metrics as above, models by name, codes by name. With no models, only the `HELP` and `TYPE`
   lines.

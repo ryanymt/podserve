@@ -61,8 +61,13 @@ spec:
           metadata:
             type: object
           spec:
-            description: ModelServiceSpec is what the user asks for. Everything except
-              model.source has a default.
+            description: |-
+              ModelServiceSpec is what the user asks for. Everything except model.source has a default.
+
+              The API server applies the rules below, and those on AutoscalingSpec and AcceleratorSpec, to every
+              write from v0.5 (P07 D10), so `kubectl` gets a bad combination refused at once. Validate has the same
+              rules, and more: the CEL ones are guarded with has(), because an object can reach them without the
+              defaults.
             properties:
               accelerator:
                 description: Accelerator constrains the GPU choice. Omitted fields
@@ -96,6 +101,10 @@ spec:
                     - nvidia-h100-80gb
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: count needs type set (not auto)
+                  rule: '!has(self.count) || self.count == 0 || (has(self.type) &&
+                    self.type != ''auto'')'
               autoscaling:
                 description: |-
                   Autoscaling makes the number of serving pods follow the traffic (v0.3). Without it the model
@@ -137,6 +146,20 @@ spec:
                 required:
                 - maxReplicas
                 type: object
+                x-kubernetes-validations:
+                - message: maxReplicas must be at least minReplicas
+                  rule: '!has(self.minReplicas) || self.maxReplicas >= self.minReplicas'
+                - message: idleAfter needs minReplicas 0 (only a model that can sleep
+                    has an idle period)
+                  rule: '!has(self.idleAfter) || (has(self.minReplicas) && self.minReplicas
+                    == 0)'
+                - message: idleAfter must be a duration from 5m to 24h, such as 15m
+                  rule: '!has(self.idleAfter) || (duration(self.idleAfter) >= duration(''5m'')
+                    && duration(self.idleAfter) <= duration(''24h''))'
+                - message: warmNode needs minReplicas 0 (only a model that sleeps
+                    has a warm node)
+                  rule: '!has(self.warmNode) || !self.warmNode || (has(self.minReplicas)
+                    && self.minReplicas == 0)'
               engine:
                 description: Engine tunes the vLLM engine. Omitted fields are chosen
                   by the settings engine.
@@ -145,7 +168,7 @@ spec:
                     description: |-
                       ExtraArgs are passed to `vllm serve` after podserve's own arguments. Arguments podserve sets
                       itself (model, served name, tensor parallelism, context length, memory, dtype, load format,
-                      port, CUDA graph sizes) are rejected; see docs/design/modelservice.md.
+                      port, CUDA graph sizes, runner, conversion, media sources) are rejected; see docs/design/modelservice.md.
                     items:
                       type: string
                     maxItems: 32
@@ -185,6 +208,18 @@ spec:
                     maxLength: 200
                     pattern: ^hf://[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$
                     type: string
+                  task:
+                    default: auto
+                    description: |-
+                      Task says what the model is for, when the Hub's pipeline tag is wrong or missing (v0.5, P07 D1):
+                      auto (decide from the model), generate, embed or rerank. It never overrides the architecture: a
+                      task the architecture can't do is refused (docs/design/profile.md "Detecting the kind").
+                    enum:
+                    - auto
+                    - generate
+                    - embed
+                    - rerank
+                    type: string
                 required:
                 - source
                 type: object
@@ -215,6 +250,15 @@ spec:
             required:
             - model
             type: object
+            x-kubernetes-validations:
+            - message: 'spec.snapshots needs one GPU: GKE can''t snapshot a model
+                on more than one'
+              rule: '!has(self.snapshots) || !self.snapshots || !has(self.accelerator)
+                || !has(self.accelerator.count) || self.accelerator.count <= 1'
+            - message: 'spec.snapshots is for a text-generation model: spec.model.task
+                must not be embed or rerank'
+              rule: '!has(self.snapshots) || !self.snapshots || !has(self.model.task)
+                || !(self.model.task in [''embed'', ''rerank''])'
           status:
             description: |-
               ModelServiceStatus is written through the /status subresource: by the CLI in v0.1, and only by the
@@ -335,6 +379,24 @@ spec:
                 required:
                 - outcome
                 type: object
+              kvCache:
+                description: |-
+                  KVCache is the engine's real KV cache (v0.5, P07 D9), which Profile only estimates: read from
+                  vLLM's own metrics once per attempt. Absent until it has been read, and in a status v0.4 wrote.
+                properties:
+                  bytes:
+                    description: 'Bytes is its size: Tokens x the profile''s kvBytesPerToken.'
+                    format: int64
+                    type: integer
+                  none:
+                    description: None is true for a model with no KV cache (a BERT-style
+                      encoder); Tokens and Bytes are then absent.
+                    type: boolean
+                  tokens:
+                    description: Tokens is how many tokens it holds.
+                    format: int64
+                    type: integer
+                type: object
               lastStart:
                 description: |-
                   LastStart is the model's latest start and how long each of its stages took (v0.3, P05 D9). A
@@ -443,6 +505,16 @@ spec:
                     type: integer
                   gpuType:
                     type: string
+                  kind:
+                    description: |-
+                      Kind is what the model is served as (v0.5, P07 D1): text, vision, embed or rerank. Absent in a
+                      status v0.4 wrote, which served text only.
+                    enum:
+                    - text
+                    - vision
+                    - embed
+                    - rerank
+                    type: string
                   kvBytesPerToken:
                     description: KVBytesPerToken is the KV-cache cost of one token
                       across all GPUs.
@@ -458,6 +530,10 @@ spec:
                   maxModelLen:
                     format: int32
                     type: integer
+                  quantization:
+                    description: Quantization is the checkpoint's format as `plan`
+                      prints it, e.g. "awq 4-bit"; absent for none.
+                    type: string
                   tensorParallelSize:
                     format: int32
                     type: integer
@@ -465,6 +541,10 @@ spec:
                     description: TokenCapacity is how many tokens of KV cache fit.
                     format: int64
                     type: integer
+                  toolCallParser:
+                    description: ToolCallParser is the vLLM tool-call parser podserve
+                      turned on; absent when it turned none on.
+                    type: string
                   weightsBytes:
                     description: WeightsBytes is the estimated weight memory across
                       all GPUs.

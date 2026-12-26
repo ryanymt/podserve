@@ -1,0 +1,4 @@
+{
+ "chat_template": "{#- Synthetic (podserve P07 T2): the markers of a Llama 3.1 style template, not Meta's text. -#}\n{%- if tools %}<|start_header_id|>system<|end_header_id|>\n\nEnvironment: ipython\nAnswer a function call as JSON: {\"name\": function name, \"parameters\": dictionary of argument name and its value}.\n{%- for t in tools %}{{ t | tojson }}{%- endfor %}<|eot_id|>{%- endif %}\n{%- for m in messages %}<|start_header_id|>{{ m.role }}<|end_header_id|>\n\n{{ m.content }}<|eot_id|>{%- endfor %}\n",
+ "model_max_length": 131072
+}

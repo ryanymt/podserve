@@ -1,5 +1,6 @@
 vllm:admission_rejections_created
 vllm:admission_rejections_total
+vllm:cache_config_info
 vllm:corrupted_requests_created
 vllm:corrupted_requests_total
 vllm:e2e_request_latency_seconds_bucket

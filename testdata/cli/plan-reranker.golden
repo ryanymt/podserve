@@ -1,0 +1,14 @@
+args: ["plan", "hf://BAAI/bge-reranker-v2-m3"]
+exit: 0
+--- stdout
+Model:        BAAI/bge-reranker-v2-m3 @ 953dc6f6f85a (text-classification, apache-2.0)
+Architecture: XLMRobertaForSequenceClassification (supported by vLLM v0.32.0)
+Kind:         rerank, served at /v1/rerank
+Weights:      1.1 GiB, served as float16
+GPU:          1x nvidia-l4 on g2-standard-8 (6 CPU, 24Gi)
+Parallelism:  tensor-parallel 1
+Context:      8192 tokens (model maximum 8192)
+KV cache:     none
+Deployable:   yes
+Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1
+--- stderr

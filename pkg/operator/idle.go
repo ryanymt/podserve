@@ -247,7 +247,7 @@ func (r *Reconciler) drain(ctx context.Context, ms *v1alpha1.ModelService, st *v
 	}
 	if address == "" {
 		m.drain = streak{}
-	} else if probe := r.probe(ctx, address, name, defaulted(ms).Spec.ServedModelName); probe.Responder {
+	} else if probe := r.probe(ctx, address, name, profileKind(st), defaulted(ms).Spec.ServedModelName); probe.Responder {
 		m.drain.add(now)
 	} else {
 		m.drain = streak{}
@@ -484,6 +484,46 @@ func defaulted(ms *v1alpha1.ModelService) *v1alpha1.ModelService {
 	def := ms.DeepCopy()
 	v1alpha1.Default(def)
 	return def
+}
+
+// profileKind is the kind the status's profile says (v0.5, P07 D9): the drain probes with it, having
+// no plan. An empty one, in a status v0.4 wrote, is a text model's.
+func profileKind(st *v1alpha1.ModelServiceStatus) string {
+	if st.Profile != nil {
+		return st.Profile.Kind
+	}
+	return ""
+}
+
+// recordKVCache is step 9's read of the real KV cache (v0.5, P07 D8, T9; operator.md "The real KV
+// cache"): status.kvCache is what vLLM made, which the profile only estimates. The reconcile calls it
+// in the pass that makes the model Ready, before its status write, and in each later pass of a Ready
+// model while the status has none — once per attempt, since the status keeps the first, the smaller
+// and so the safe one to compare the estimate with. It reads the metrics of the Ready pods of the
+// newest template (kube.NewestReadyPods, the ones NewestReady counts) once, and records the first that
+// says: none for a model with no KV cache (K8), otherwise the tokens and their size at the profile's
+// bytes per token. With no profile, no reader or no such pod, nothing is read; a page that can't be
+// read, or doesn't say, delays nothing and logs nothing — the next Ready pass asks again.
+func (r *Reconciler) recordKVCache(ctx context.Context, st *v1alpha1.ModelServiceStatus, s kube.Serving) {
+	if st.KVCache != nil || st.Profile == nil || r.PodMetrics == nil {
+		return
+	}
+	pods := kube.NewestReadyPods(s)
+	if len(pods) == 0 {
+		return
+	}
+	for _, l := range r.PodMetrics.Read(ctx, pods) {
+		if l.Err != nil || !l.Load.KVCache.Known {
+			continue // never a reason to wait
+		}
+		if l.Load.KVCache.None {
+			st.KVCache = &v1alpha1.KVCacheStatus{None: true}
+		} else {
+			st.KVCache = &v1alpha1.KVCacheStatus{Tokens: l.Load.KVCache.Tokens,
+				Bytes: l.Load.KVCache.Tokens * st.Profile.KVBytesPerToken}
+		}
+		return
+	}
 }
 
 // setEnqueue gives the reconciler the loop's queue.

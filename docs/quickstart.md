@@ -139,11 +139,13 @@ limit, how many are in use, and how many are free for this model:
 ```text
 Model:        Qwen/Qwen3-8B @ b968826d9c46 (text-generation, apache-2.0)
 Architecture: Qwen3ForCausalLM (supported by vLLM v0.32.0)
+Kind:         text, served at /v1/chat/completions
+Tool calls:   hermes
 Weights:      15.3 GiB, served as bfloat16
 GPU:          1x nvidia-l4 on g2-standard-8 (6 CPU, 24Gi)
 Parallelism:  tensor-parallel 1
-Context:      17408 tokens (model maximum 40960)
-KV cache:     2.5 GiB, 18114 tokens, 1 sequence(s) at full context
+Context:      18432 tokens (model maximum 40960)
+KV cache:     2.6 GiB, 19252 tokens, 1 sequence(s) at full context
 Deployable:   yes
 Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-gcp-project: limit 16, in use 0, free 16, need 1
 ```
@@ -209,6 +211,8 @@ curl localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '
   deploy answers on the same endpoint.
 - A model that isn't deployed gets an OpenAI-style 404 that lists the deployed ones.
 - Streaming (`"stream": true`) works too.
+- **Check that an answer is complete, and retry if it isn't.** Adding or deleting a model can cut answers that other models are still sending, two
+  to five minutes later: the connection ends with a 200 and no `finish_reason` (no `[DONE]` in a stream).
 - `/no_think` turns off Qwen3's reasoning block for a short answer.
 
 `./podserve list` shows what's deployed, with its GPUs, phase and endpoint.
@@ -260,11 +264,9 @@ snapshot bucket). Every later start of the same pod restores it: `loading` took 
 instead of about 2:35, and the pod was Ready about 28 seconds after its node came. `./podserve status` says whether
 a start was `cold` or `restored`.
 - **The first start is slower:** about 7 minutes of `loading`, then 34 seconds to save the snapshot.
-- **A restore needs the same pod on the same machine type.** The pod needs a g2-standard-12, which Google runs
-  out of more often than a g2-standard-8, and which costs more ($1.00 an hour at list price on demand in
-  us-central1, against $0.85). Moving the model between spot and on demand, or getting a bigger
-  machine during a stockout, starts it cold, and that start saves another snapshot.
-- **One GPU only.** A model on two GPUs can't use snapshots.
+- **A restore needs the same pod on the same machine type.** Moving the model between spot and on demand, or getting a
+  bigger machine than a g2-standard-8 during a stockout, starts it cold, and that start saves another snapshot.
+- **Text models on one GPU only.** A model on two GPUs can't use snapshots, nor can the other kinds.
 - A request you send through `./podserve port-forward qwen3-8b` while its first start runs may be part of the
   snapshot.
 
@@ -272,6 +274,36 @@ a start was `cold` or `restored`.
 
 **The other two dashboards:** *podserve - capacity* shows pods asked for against ready, node startup time, and wakes and sleeps.
 *podserve - cold start* shows the seconds of each stage of a model's latest start.
+
+### Other kinds of model
+
+The same command serves models that aren't text generators. `podserve plan` says which kind a model is and where to send requests:
+
+| Kind | Try it with | Requests go to |
+|---|---|---|
+| Vision (an image with the question) | `hf://Qwen/Qwen3-VL-4B-Instruct` | `/v1/chat/completions` |
+| Embeddings | `hf://Qwen/Qwen3-Embedding-0.6B` | `/v1/embeddings` |
+| Reranker | `hf://BAAI/bge-reranker-v2-m3` | `/v1/rerank` |
+| A quantised checkpoint | `hf://Qwen/Qwen3-14B-AWQ` | `/v1/chat/completions` |
+
+```bash
+curl localhost:8000/v1/embeddings -H 'Content-Type: application/json' -d '{"model":"Qwen/Qwen3-Embedding-0.6B","input":["how do I scale a deployment"]}'
+curl localhost:8000/v1/rerank -H 'Content-Type: application/json' -d '{"model":"BAAI/bge-reranker-v2-m3","query":"how do I scale a deployment","documents":["kubectl scale changes the number of replicas.","Penguins live in the south."]}'
+```
+
+- **Send an image inside the request,** as a `data:` URL. podserve refuses an image given by its address, so that nobody can make the
+  model fetch something inside your network.
+
+```bash
+IMG=$(base64 -w0 photo.jpg)
+printf '{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,%s"}},{"type":"text","text":"What is in this picture?"}]}],"max_tokens":100,"model":"Qwen/Qwen3-VL-4B-Instruct"}' "$IMG" |
+  curl localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d @-
+```
+
+- **Tool calling is on** for the chat models that support it: send `tools` in the request, as with OpenAI's API. `plan` shows it as
+  `Tool calls:`.
+- **Before you deploy another model,** run `./podserve plan hf://ORG/MODEL`. It says so if podserve can't serve it, and why.
+  [The support matrix](support-matrix.md) lists the kinds, the quantisation formats and what we ran ourselves.
 
 ### Optional: a bigger model on two GPUs
 
@@ -324,7 +356,19 @@ printf %s "$HF_TOKEN" | gcloud secrets versions add podserve-hf-token --project 
   those two Kubernetes service accounts are granted access to it; the serving pods (`podserve-model`)
   are not.
 
-This path is covered by tests but hasn't yet been run against the live Hub.
+**To keep the token when you destroy the platform,** put it in a secret of your own, and give podserve its name before the first
+`terraform apply`:
+
+```bash
+gcloud secrets create my-hf-token --project $PROJECT --replication-policy automatic
+printf %s "$HF_TOKEN" | gcloud secrets versions add my-hf-token --project $PROJECT --data-file=-
+echo 'hf_token_secret_name = "my-hf-token"' >> deploy/terraform/terraform.tfvars
+```
+
+podserve then makes no secret, and `terraform destroy` leaves yours alone. Setting this on a platform that is already running deletes
+`podserve-hf-token` and the token in it.
+
+We ran this path live with `meta-llama/Llama-3.1-8B-Instruct` and a secret of our own.
 
 ## When something goes wrong
 
@@ -332,7 +376,7 @@ This path is covered by tests but hasn't yet been run against the live Hub.
 |---|---|
 | `deploy` sits at `node` and prints `FailedScaleUp` or `NotTriggerScaleUp` | Autopilot can't add a GPU node: no spot L4 is free in your region right now, or the project has no L4 quota there. `deploy` appends an `(autoscaler: …)` suffix from the cluster autoscaler's logs naming the cause (quota vs. stockout). It keeps trying. Wait, check your L4 quota, try another region, or deploy on demand with `--spot=false`, which needs on-demand L4 quota. |
 | `podserve: platform not initialised` | Run `./podserve init --config platform.json` against this cluster. |
-| `podserve plan` refuses a model | The message names the reason: not a text-generation model, an architecture vLLM doesn't support, no safetensors, gated without a token, or too big for 8 L4s. |
+| `podserve plan` refuses a model | The message names the reason: a kind podserve doesn't serve (speech, video, image generation, a LoRA adapter on its own), a quantisation format it can't size, an architecture vLLM doesn't support, no safetensors, gated without a token, or too big for 8 L4s. |
 | `deploy` prints `TerminationByKubelet` | A spot node was reclaimed. Kubernetes starts the pod again on a new node, and `deploy` keeps waiting. |
 | `deploy` exits 7: `failed to start` | The model can't start, and the message says why. For a crash loop it shows the exit code and the last lines of vLLM's log; a wrong `extraArgs` value is the usual cause. The model is stopped (scaled to zero) so its GPU is released. Fix it and run `deploy` again, or `podserve delete` it. |
 | `deploy` times out (exit 5) | The message names the stage and the last reason seen, and the model is stopped. `./podserve status <name>` shows the record; `kubectl -n podserve get pods,events` shows the detail. |

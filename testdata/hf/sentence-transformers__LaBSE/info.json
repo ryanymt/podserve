@@ -1,0 +1,87 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "sentence-transformers/LaBSE",
+ "pipeline_tag": "sentence-similarity",
+ "sha": "836121a0533e5664b21c7aacc5d22951f2b8b25b",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 445
+  },
+  {
+   "rfilename": "1_Pooling/config.json",
+   "size": 190
+  },
+  {
+   "rfilename": "2_Dense/config.json",
+   "size": 114
+  },
+  {
+   "rfilename": "2_Dense/model.safetensors",
+   "size": 2362528
+  },
+  {
+   "rfilename": "2_Dense/pytorch_model.bin",
+   "size": 2363431
+  },
+  {
+   "rfilename": "README.md",
+   "size": 2018
+  },
+  {
+   "rfilename": "config.json",
+   "size": 804
+  },
+  {
+   "rfilename": "config_sentence_transformers.json",
+   "size": 122
+  },
+  {
+   "rfilename": "flax_model.msgpack",
+   "size": 1883714625
+  },
+  {
+   "rfilename": "model.safetensors",
+   "size": 1883734344
+  },
+  {
+   "rfilename": "modules.json",
+   "size": 461
+  },
+  {
+   "rfilename": "onnx/model.onnx",
+   "size": 1881623050
+  },
+  {
+   "rfilename": "pytorch_model.bin",
+   "size": 1883785969
+  },
+  {
+   "rfilename": "sentence_bert_config.json",
+   "size": 53
+  },
+  {
+   "rfilename": "special_tokens_map.json",
+   "size": 112
+  },
+  {
+   "rfilename": "tf_model.h5",
+   "size": 1883974632
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 9621556
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 397
+  },
+  {
+   "rfilename": "vocab.txt",
+   "size": 5220781
+  }
+ ]
+}

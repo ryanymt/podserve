@@ -1,0 +1,59 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "RedHatAI/Qwen3-8B-quantized.w4a16",
+ "pipeline_tag": "text-generation",
+ "sha": "b6fba0e9c9570578637ec9e2b9cde4cab6d7861a",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1570
+  },
+  {
+   "rfilename": "README.md",
+   "size": 9195
+  },
+  {
+   "rfilename": "config.json",
+   "size": 1489
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 214
+  },
+  {
+   "rfilename": "merges.txt",
+   "size": 1671853
+  },
+  {
+   "rfilename": "model-00001-of-00002.safetensors",
+   "size": 4853957200
+  },
+  {
+   "rfilename": "model-00002-of-00002.safetensors",
+   "size": 1244659840
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 101787
+  },
+  {
+   "rfilename": "recipe.yaml",
+   "size": 356
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 11422654
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 9732
+  },
+  {
+   "rfilename": "vocab.json",
+   "size": 2776833
+  }
+ ]
+}

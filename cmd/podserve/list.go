@@ -24,6 +24,9 @@ import (
 type listRow struct {
 	Name          string `json:"name"`
 	Source        string `json:"source"`
+	Kind          string `json:"kind"`
+	Quantization  string `json:"quantization"`
+	ToolParser    string `json:"toolCallParser"`
 	Revision      string `json:"revision"`
 	GPUType       string `json:"gpuType"`
 	GPUCount      int32  `json:"gpuCount"`
@@ -88,8 +91,19 @@ func rowOf(ms *v1alpha1.ModelService) listRow {
 	if p := ms.Status.Profile; p != nil {
 		row.GPUType = p.GPUType
 		row.GPUCount = p.GPUCount
+		row.Kind = profileKind(p)
+		row.Quantization = p.Quantization
+		row.ToolParser = p.ToolCallParser
 	}
 	return row
+}
+
+// profileKind is a status profile's kind: text for one without a kind, which v0.4 wrote (v0.5).
+func profileKind(p *v1alpha1.ProfileStatus) string {
+	if p.Kind == "" {
+		return "text"
+	}
+	return p.Kind
 }
 
 // printListText writes the table (tabwriter, columns as wide as their longest cell plus two spaces)
@@ -101,7 +115,7 @@ func printListText(out io.Writer, rows []listRow) {
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	defer tw.Flush()
-	fmt.Fprintln(tw, "NAME\tMODEL\tREVISION\tGPU\tREPLICAS\tPHASE\tENDPOINT")
+	fmt.Fprintln(tw, "NAME\tMODEL\tKIND\tREVISION\tGPU\tREPLICAS\tPHASE\tENDPOINT")
 	for _, r := range rows {
 		gpu := "-"
 		if r.GPUType != "" {
@@ -111,8 +125,8 @@ func printListText(out io.Writer, rows []listRow) {
 		if countsShown(r.stage) {
 			replicas = fmt.Sprintf("%d/%d", r.ReadyReplicas, r.Replicas)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			orDash(r.Name), orDash(r.Source), orDash(r.Revision), gpu, replicas, orDash(r.Phase), orDash(r.Endpoint))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			orDash(r.Name), orDash(r.Source), orDash(r.Kind), orDash(r.Revision), gpu, replicas, orDash(r.Phase), orDash(r.Endpoint))
 	}
 }
 

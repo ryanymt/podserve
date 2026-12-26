@@ -1,0 +1,63 @@
+{
+ "cardData": {
+  "license": "mit"
+ },
+ "gated": false,
+ "id": "openai/whisper-large-v3-turbo",
+ "pipeline_tag": "automatic-speech-recognition",
+ "sha": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "README.md",
+   "size": 21196
+  },
+  {
+   "rfilename": "added_tokens.json",
+   "size": 34648
+  },
+  {
+   "rfilename": "config.json",
+   "size": 1256
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 3772
+  },
+  {
+   "rfilename": "merges.txt",
+   "size": 493869
+  },
+  {
+   "rfilename": "model.safetensors",
+   "size": 1617824864
+  },
+  {
+   "rfilename": "normalizer.json",
+   "size": 52666
+  },
+  {
+   "rfilename": "preprocessor_config.json",
+   "size": 340
+  },
+  {
+   "rfilename": "special_tokens_map.json",
+   "size": 2186
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 2710337
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 282843
+  },
+  {
+   "rfilename": "vocab.json",
+   "size": 1036558
+  }
+ ]
+}

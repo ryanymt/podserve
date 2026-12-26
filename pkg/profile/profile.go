@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-
-	"github.com/ryanymt/podserve/catalog"
 )
 
 // Plan picks a serving profile for one model revision, per docs/design/profile.md. A refusal is
@@ -18,28 +16,19 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 	if pct == 0 {
 		pct = DefaultGPUMemoryPercent
 	}
-	var warnings []string
 
-	// The checks of docs/design/profile.md, in order: the first failure wins.
-	if tag := m.PipelineTag; tag != "" && tag != "text-generation" {
-		return Result{}, &Refusal{NotTextGeneration, fmt.Sprintf("its Hub pipeline tag is %s; podserve serves text-generation models only", tag)}
+	// Check 1: what the model is ("Detecting the kind"). Detect's warnings come first; Plan's own
+	// (the dtype's) follow.
+	det, err := Detect(m, req, archs)
+	if err != nil {
+		return Result{}, err
 	}
-	if m.Gated && !req.HasToken {
-		return Result{}, &Refusal{GatedNoToken, "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence"}
-	}
-	if m.Config == nil {
-		return Result{}, &Refusal{InvalidConfig, "config.json is unreadable or incomplete: config.json could not be read"}
-	}
+	warnings := det.Warnings
+
 	cfg := m.Config
-	if len(cfg.Architectures) == 0 {
-		return Result{}, &Refusal{InvalidConfig, "config.json is unreadable or incomplete: no architectures"}
-	}
-	arch := cfg.Architectures[0]
-	if !archs[arch] {
-		return Result{}, &Refusal{UnsupportedArchitecture, fmt.Sprintf("architecture %s is not supported by vLLM %s", arch, catalog.VLLMVersion)}
-	}
-	// The architecture is checked before field completeness, so an unsupported model with
-	// non-standard config keys gets the more useful UNSUPPORTED_ARCHITECTURE.
+	// Check 2: the fields the formula needs, in the order the message names them, for every kind.
+	// Detect checked the architecture before this, so an unsupported model with non-standard config
+	// keys gets the more useful UNSUPPORTED_ARCHITECTURE.
 	for _, f := range []struct {
 		have int
 		name string
@@ -53,11 +42,9 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 			return Result{}, &Refusal{InvalidConfig, "config.json is unreadable or incomplete: missing " + f.name}
 		}
 	}
-	if m.PipelineTag == "" {
-		warnings = append(warnings, fmt.Sprintf("model has no pipeline_tag; treating it as text-generation because its architecture is %s", arch))
-	}
 
-	// Weights: sum the chosen files; a float32 model without a quant method is served in 16-bit.
+	// Check 3: weights. Sum the chosen files; a float32 model without a quant method is served in
+	// 16-bit, and a quantised checkpoint is never halved.
 	sizes := make(map[string]int64, len(m.Files))
 	for _, f := range m.Files {
 		sizes[f.Name] = f.Size
@@ -76,14 +63,28 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 	if cfg.Dtype == "float32" && cfg.QuantMethod == "" {
 		weights /= 2
 	}
+	// The served dtype (--dtype), the first rule of "Served dtype" that applies: awq and gptq are
+	// always float16, whatever the config states; then the config's own 16-bit dtype; an encoder (no
+	// KV cache) is float16; anything else is bfloat16. The last two warn about a config without a
+	// dtype.
 	dtype := "bfloat16"
-	if cfg.Dtype == "bfloat16" || cfg.Dtype == "float16" {
+	switch {
+	case cfg.QuantMethod == "awq" || cfg.QuantMethod == "gptq":
+		dtype = "float16"
+	case cfg.Dtype == "bfloat16" || cfg.Dtype == "float16":
 		dtype = cfg.Dtype
-	} else if cfg.Dtype == "" {
-		warnings = append(warnings, "config.json has no dtype; serving in bfloat16")
+	case det.NoKVCache:
+		dtype = "float16"
+		if cfg.Dtype == "" {
+			warnings = append(warnings, "config.json has no dtype; serving in float16")
+		}
+	default:
+		if cfg.Dtype == "" {
+			warnings = append(warnings, "config.json has no dtype; serving in bfloat16")
+		}
 	}
 
-	// The requested GPU type, if any, must be one the catalogue knows.
+	// Check 4: the requested GPU type, if any, must be one the catalogue knows.
 	byType := make(map[string]GPU, len(cat.GPUs))
 	for _, g := range cat.GPUs {
 		byType[g.Type] = g
@@ -101,13 +102,15 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 			return Result{}, &Refusal{UnknownGPUType, fmt.Sprintf("unknown GPU type %s; known types: %s", gpuType, strings.Join(known, ", "))}
 		}
 	}
-	if req.MaxModelLen > cfg.MaxPositionEmbeddings {
-		return Result{}, &Refusal{InvalidConfig, fmt.Sprintf("config.json is unreadable or incomplete: maxModelLen %d exceeds the model's maximum %d", req.MaxModelLen, cfg.MaxPositionEmbeddings)}
+	// Check 5: the request's context may not exceed the longest input the model takes, which is also
+	// what the search aims for.
+	longest := int64(longestInput(m, det.Kind))
+	if req.MaxModelLen > int(longest) {
+		return Result{}, &Refusal{InvalidConfig, fmt.Sprintf("config.json is unreadable or incomplete: maxModelLen %d exceeds the model's maximum %d", req.MaxModelLen, longest)}
 	}
 
-	// KV cache per token.
+	// Check 6: the search.
 	kv := newKVCache(cfg)
-	maxPos := int64(cfg.MaxPositionEmbeddings)
 	wantLen := int64(req.MaxModelLen)
 
 	counts := GPUCounts
@@ -143,27 +146,50 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 					continue
 				}
 				budget := g.UsableMiB * int64(pct) / 100
-				reserve := int64(ReserveMiB)
-				if t > 1 {
-					reserve += ReserveTPMiB
-				}
+				reserve := reserveMiB(det.Kind, t, cfg.HiddenSize)
 				lastCount, lastType, lastRoom = strconv.Itoa(t), g.Type, (budget-reserve)*mib*int64(t)
 				free := (budget-reserve)*mib - ceilDiv(weights, int64(t)) // bytes per GPU for KV
 				if free <= 0 {
 					continue
 				}
+				// An encoder has no KV cache: room for its weights is room to serve it. Its context
+				// is the request's, else the longest input it takes, and its four KV numbers stay 0.
+				if det.NoKVCache {
+					maxLen := wantLen
+					if maxLen == 0 {
+						maxLen = longest
+					}
+					return &Result{
+						GPUType:            g.Type,
+						GPUCount:           t,
+						Shape:              shape,
+						TensorParallelSize: t,
+						Dtype:              dtype,
+						MaxModelLen:        int(maxLen),
+						GPUMemoryPercent:   pct,
+						Deployable:         g.Deployable,
+						WeightsBytes:       weights,
+						Warnings:           warnings,
+						Kind:               det.Kind,
+						Convert:            det.Convert,
+						Quantization:       det.Quantization,
+						ToolParser:         det.ToolParser,
+						NoKVCache:          det.NoKVCache,
+						ModelMaxLen:        int(longest),
+					}
+				}
 				capacity := free / kv.perGPU(t) // tokens, whole replica
 				need := wantLen
 				if need == 0 {
-					need = minI64(maxPos, MinContextTokens)
+					need = minI64(longest, MinContextTokens)
 				}
 				if capacity < need {
 					continue
 				}
 				maxLen := wantLen
 				if maxLen == 0 {
-					maxLen = minI64(maxPos, capacity/ContextStepTokens*ContextStepTokens)
-					if maxLen < need { // a short model (maxPos < one step): need <= capacity, so serve need
+					maxLen = minI64(longest, capacity/ContextStepTokens*ContextStepTokens)
+					if maxLen < need { // a short model (longest < one step): need <= capacity, so serve need
 						maxLen = need
 					}
 				}
@@ -183,6 +209,12 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 					TokenCapacity:      capacity,
 					SeqsAtMaxLen:       seqs,
 					Warnings:           warnings,
+					Kind:               det.Kind,
+					Convert:            det.Convert,
+					Quantization:       det.Quantization,
+					ToolParser:         det.ToolParser,
+					NoKVCache:          det.NoKVCache,
+					ModelMaxLen:        int(longest),
 				}
 			}
 		}
@@ -209,4 +241,24 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 			gib1(weights), lastCount, lastType, gib1(lastRoom))}
 	}
 	return *res, nil
+}
+
+// longestInput is the longest input the model takes (docs/design/profile.md "The longest input"):
+// max_position_embeddings for a model with a KV cache; for an embedding model or a reranker,
+// sentence_bert_config.json's max_seq_length when it states one (above 0), else the smaller of
+// max_position_embeddings and the tokenizer's model_max_length, the latter ignored when 0. A
+// RoBERTa-style encoder states 514 or 8194 positions and takes 512 or 8192 tokens; only its
+// tokenizer says so.
+func longestInput(m Model, k Kind) int {
+	if k != KindEmbed && k != KindRerank {
+		return m.Config.MaxPositionEmbeddings
+	}
+	if m.MaxSeqLength > 0 {
+		return m.MaxSeqLength
+	}
+	n := m.Config.MaxPositionEmbeddings
+	if m.TokenizerMaxLength > 0 && m.TokenizerMaxLength < n {
+		n = m.TokenizerMaxLength
+	}
+	return n
 }

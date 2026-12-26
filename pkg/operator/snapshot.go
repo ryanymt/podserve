@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,9 +32,6 @@ type snapshotMemory struct {
 	// givenUp holds, by cache key, the message this process gave the model's snapshot up with, for this
 	// attempt: its WARN was logged for it, and its deletes were asked for.
 	givenUp map[string]string
-	// owedPod holds, by cache key, the pod a refused restore's or stuck save's give-up still owes a
-	// delete to (its last delete failed): the next pass tries it again. A failed save deletes no pod.
-	owedPod map[string]string
 	// frozen holds, by pod name, when this process first saw the pod frozen for its save (SnapshotLimit).
 	// A pod no longer frozen is dropped, and starts its limit again when it freezes.
 	frozen map[string]time.Time
@@ -64,14 +62,6 @@ func (sm *snapshotMemory) gaveUp(key, message string) {
 		sm.givenUp = make(map[string]string)
 	}
 	sm.givenUp[key] = message
-}
-
-// owePod records the pod the key's give-up still owes a delete to.
-func (sm *snapshotMemory) owePod(key, pod string) {
-	if sm.owedPod == nil {
-		sm.owedPod = make(map[string]string)
-	}
-	sm.owedPod[key] = pod
 }
 
 // sawFrozen records when this process first saw the pod frozen, and drops the pods that aren't any
@@ -178,9 +168,9 @@ func (r *Reconciler) snapshots(ctx context.Context, ms *v1alpha1.ModelService, s
 	// what the ModelCache's failed item says of a give-up an earlier process made for it. Only a
 	// give-up this pass detected itself is a fresh one: it records, and its WARN goes out, once.
 	message, up := r.snapshotGivenUp(ctx, ms, in, key, attemptStartedAt(ms))
-	pod, fresh := "", false
+	fresh := false
 	if !up {
-		if up, message, pod = r.snapshotGiveUpConditions(ms, m, serving, d, key, group, live, now); up {
+		if up, message = r.snapshotGiveUpConditions(ms, m, serving, d, key, group, live, now); up {
 			fresh = true
 		}
 	}
@@ -192,9 +182,6 @@ func (r *Reconciler) snapshots(ctx context.Context, ms *v1alpha1.ModelService, s
 		m.snap.gaveUp(key, message)
 		r.keepSnapshotItem(ctx, ms, in, m, key, item, now)
 		slog.Warn(LogSnapshotGaveUp, "model", ms.Name, "key", key, "message", message)
-		if pod != "" {
-			m.snap.owePod(key, pod) // a failed save deletes no pod: GKE resumed it, and it serves
-		}
 		if err := r.deleteSnapshotPolicy(ctx, ms); err != nil { // step 7 tries a failed one again
 			slog.Warn(LogSnapshotStepFailed, "model", ms.Name, "err", err.Error())
 		}
@@ -213,7 +200,7 @@ func (r *Reconciler) snapshots(ctx context.Context, ms *v1alpha1.ModelService, s
 	r.deleteGroupSnapshots(ctx, ms, group, serving)
 	// Step 4, and its retry when the delete failed: the pod goes with its own grace period, and the
 	// force delete below follows on later passes.
-	r.deleteGiveUpPod(ctx, ms, m, key)
+	r.deleteGiveUpPod(ctx, ms, message, live)
 	// While given up, a pod of the model still there ForceDeleteAfter after its deletionTimestamp is
 	// deleted again with no grace period, once per pass: it reads only the pod, so an operator restart
 	// doesn't lose it (T1's deadlocked restore needed --force).
@@ -316,9 +303,9 @@ func (r *Reconciler) snapshotGivenUp(ctx context.Context, ms *v1alpha1.ModelServ
 // restore past RestoreRefusedLimit from the earlier of its first Failed event and GKE's warning, a zero
 // one of the two ignored and a warning given no shorter limit (K6); a pod frozen past SnapshotLimit
 // from when this process first saw it; and a failed save of the key's group whose origin pod is live,
-// at once. It also keeps the frozen pods' first-seen times. The pod to delete goes with a refused
-// restore or a stuck save; a failed save deletes none.
-func (r *Reconciler) snapshotGiveUpConditions(ms *v1alpha1.ModelService, m *memory, serving kube.Serving, d kube.Diagnosis, key, group string, live map[string]*unstructured.Unstructured, now time.Time) (up bool, message, pod string) {
+// at once. It also keeps the frozen pods' first-seen times. No pod is returned: step 4 reads it from
+// the message.
+func (r *Reconciler) snapshotGiveUpConditions(ms *v1alpha1.ModelService, m *memory, serving kube.Serving, d kube.Diagnosis, key, group string, live map[string]*unstructured.Unstructured, now time.Time) (up bool, message string) {
 	for _, ref := range d.Refused {
 		at := ref.Since
 		if !ref.WarnedAt.IsZero() && (at.IsZero() || ref.WarnedAt.Before(at)) {
@@ -327,14 +314,14 @@ func (r *Reconciler) snapshotGiveUpConditions(ms *v1alpha1.ModelService, m *memo
 		if at.IsZero() || now.Before(at.Add(RestoreRefusedLimit)) {
 			continue
 		}
-		return true, kube.Cut(fmt.Sprintf(GaveUpRefused, ref.Pod, ref.Message), kube.MaxRefusedMessage), ref.Pod
+		return true, kube.Cut(fmt.Sprintf(GaveUpRefused, ref.Pod, ref.Message), kube.MaxRefusedMessage)
 	}
 	m.snap.sawFrozen(d.Frozen, now)
 	for _, name := range d.Frozen {
 		if now.Before(m.snap.frozen[name].Add(SnapshotLimit)) {
 			continue
 		}
-		return true, kube.Cut(fmt.Sprintf(GaveUpStuck, name, SnapshotLimit), kube.MaxRefusedMessage), name
+		return true, kube.Cut(fmt.Sprintf(GaveUpStuck, name, SnapshotLimit), kube.MaxRefusedMessage)
 	}
 	for i := range serving.PodSnapshots {
 		s := &serving.PodSnapshots[i]
@@ -346,10 +333,10 @@ func (r *Reconciler) snapshotGiveUpConditions(ms *v1alpha1.ModelService, m *memo
 			continue
 		}
 		if p := live[kube.SnapshotOrigin(s)]; p != nil && p.GetDeletionTimestamp() == nil {
-			return true, kube.Cut(fmt.Sprintf(GaveUpFailed, msg), kube.MaxRefusedMessage), ""
+			return true, kube.Cut(fmt.Sprintf(GaveUpFailed, msg), kube.MaxRefusedMessage)
 		}
 	}
-	return false, "", ""
+	return false, ""
 }
 
 // snapshotItemState is the ModelCache's snapshot item for the key's group, the first that applies
@@ -465,19 +452,51 @@ func (r *Reconciler) deleteGroupSnapshots(ctx context.Context, ms *v1alpha1.Mode
 	}
 }
 
-// deleteGiveUpPod is the give-up's step 4, and its retry when the delete failed: the refused restore's
-// or stuck save's pod is deleted with its own grace period, so its ReplicaSet makes a new one, which
-// starts cold with no policy to save it. A failed save deletes no pod.
-func (r *Reconciler) deleteGiveUpPod(ctx context.Context, ms *v1alpha1.ModelService, m *memory, key string) {
-	pod, owed := m.snap.owedPod[key]
-	if !owed || pod == "" {
+// deleteGiveUpPod is the give-up's step 4, and its retry when the delete failed: every pass while
+// given up reads the pod the give-up's message names out of the message — a refused restore's or a
+// stuck save's, from this process or from the ModelCache's failed item — and deletes it with its own
+// grace period, so its ReplicaSet makes a new one, which starts cold with no policy to save it.
+// Nothing of it is kept in memory, so an operator restart asks for the delete again. A failed save's
+// message names no pod: GKE resumed it, and it serves. One that came up after all serves on too.
+func (r *Reconciler) deleteGiveUpPod(ctx context.Context, ms *v1alpha1.ModelService, message string, live map[string]*unstructured.Unstructured) {
+	pod := giveUpPod(message)
+	if pod == "" {
 		return
+	}
+	if p, there := live[pod]; !there || p.GetDeletionTimestamp() != nil || kube.PodReady(*p) {
+		return // not live, already going, or Ready: it serves on
 	}
 	if err := r.Kube.DeletePod(ctx, pod, false); err != nil {
 		slog.Warn(LogSnapshotStepFailed, "model", ms.Name, "err", err.Error())
-		return
 	}
-	delete(m.snap.owedPod, key)
+}
+
+// giveUpPod is the pod a give-up's message names, "" for none: only GaveUpRefused's and GaveUpStuck's
+// have the pod right after their first words, and any message that only looks alike (GaveUpFailed's,
+// whatever text it carries) names none. The prefixes are the formats' own, cut at their first
+// placeholder, and a pod's name is lowercase letters, digits, `-` and `.`.
+func giveUpPod(message string) string {
+	for _, format := range []string{GaveUpRefused, GaveUpStuck} {
+		prefix, _, _ := strings.Cut(format, "%s")
+		if !strings.HasPrefix(message, prefix) {
+			continue
+		}
+		rest := message[len(prefix):]
+		if i := strings.IndexFunc(rest, notPodName); i >= 0 {
+			rest = rest[:i]
+		}
+		return rest
+	}
+	return ""
+}
+
+// notPodName says whether r is outside a pod's name: lowercase letters, digits, `-` and `.`.
+func notPodName(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.':
+		return false
+	}
+	return true
 }
 
 // forceDeleteGivenUpPods is the rule that holds while the snapshot is given up: every pod of the model

@@ -149,8 +149,9 @@ func (r *Reconciler) labelCounts(name string, p ProbeResult, now time.Time) (don
 }
 
 // labelProbes is the pass's probe for the label's streak alone (the model isn't in step 9's route stage): one
-// probe through the Gateway, counted. It says whether the streak is still running afterwards.
-func (r *Reconciler) labelProbes(ctx context.Context, name, served string, now time.Time) (running bool, err error) {
+// probe through the Gateway, of the model's kind, counted. It says whether the streak is still running
+// afterwards.
+func (r *Reconciler) labelProbes(ctx context.Context, name, kind, served string, now time.Time) (running bool, err error) {
 	address, err := r.Kube.GatewayAddress(ctx)
 	if err != nil {
 		return false, err
@@ -160,12 +161,13 @@ func (r *Reconciler) labelProbes(ctx context.Context, name, served string, now t
 		m.label = streak{}
 		return true, nil
 	}
-	return !r.labelCounts(name, r.probe(ctx, address, name, served), now), nil
+	return !r.labelCounts(name, r.probe(ctx, address, name, kind, served), now), nil
 }
 
-// probe sends the readiness probe through the Gateway, and notes an answer through the model's pool.
-func (r *Reconciler) probe(ctx context.Context, address, name, served string) ProbeResult {
-	res := r.Prober.Probe(ctx, address, served)
+// probe sends the readiness probe through the Gateway — the request kind answers (v0.5), the plan's
+// kind in steps 8 and 9, the status profile's in a drain — and notes an answer through the model's pool.
+func (r *Reconciler) probe(ctx context.Context, address, name, kind, served string) ProbeResult {
+	res := r.Prober.Probe(ctx, address, kind, served)
 	if res.Pool {
 		r.PoolAnswered(name)
 	}

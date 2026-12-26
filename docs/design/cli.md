@@ -53,6 +53,7 @@ line (below), and works the same without it.
 | Flag | Default | Spec field |
 |---|---|---|
 | `--revision REV` | `main` | `spec.model.revision` |
+| `--task TASK` | `auto` | `spec.model.task` (v0.5): `auto`, `generate`, `embed` or `rerank` |
 | `--gpu TYPE` | `auto` | `spec.accelerator.type` |
 | `--gpus N` | `0` (choose) | `spec.accelerator.count` |
 | `--max-model-len N` | `0` (choose) | `spec.engine.maxModelLen` |
@@ -67,14 +68,27 @@ integers have no separators:
 ```
 Model:        Qwen/Qwen3-8B @ b968826d9c46 (text-generation, apache-2.0)
 Architecture: Qwen3ForCausalLM (supported by vLLM v0.32.0)
+Kind:         text, served at /v1/chat/completions
+Tool calls:   hermes
 Weights:      15.3 GiB, served as bfloat16
 GPU:          1x nvidia-l4 on g2-standard-8 (6 CPU, 24Gi)
 Parallelism:  tensor-parallel 1
-Context:      17408 tokens (model maximum 40960)
-KV cache:     2.5 GiB, 18114 tokens, 1 sequence(s) at full context
+Context:      18432 tokens (model maximum 40960)
+KV cache:     2.6 GiB, 19252 tokens, 1 sequence(s) at full context
 Deployable:   yes
 Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1
 ```
+- **`Kind`** (v0.5) is `profile.kind` and where clients send requests: `text, served at /v1/chat/completions`,
+  `vision, served at /v1/chat/completions (images inside the request)`, `embed, served at /v1/embeddings` or
+  `rerank, served at /v1/rerank`.
+- **`Tool calls`** (v0.5), for `text` and `vision` only: the parser podserve turns on, or
+  `off (podserve knows no tool-call format for this model)`.
+- **A quantised checkpoint** (v0.5) has its format in the `Weights` line: `9.3 GiB, awq 4-bit, served as float16`.
+- **A model with no KV cache** (v0.5) has the line `KV cache:     none`.
+- **The model's maximum** in the `Context` line is `profile.modelMaxLen`: for an embedding model or a reranker, the
+  longest input it takes (`profile.md`, "The longest input").
+- **A `--task`** that isn't one of the four is a usage error, before anything else runs, exit 2:
+  `podserve: unknown task <VALUE>; want auto, generate, embed or rerank`. `deploy` checks it as an invalid spec instead.
 - **No pipeline tag:** the Model line shows `(no pipeline tag, <LICENSE>)`.
 - **Missing licence:** shown as `unknown licence`.
 - **Not deployable:** the `Deployable` line is
@@ -168,17 +182,31 @@ The error line on stderr, exit 3:
 podserve: cannot serve <ORG/MODEL>: <MESSAGE> (<CODE>)
 ```
 
-`<MESSAGE>` is `profile.Refusal.Message`, exactly as in this table:
+`<MESSAGE>` is `profile.Refusal.Message`, exactly as in this table. v0.5's codes come from `profile.md`, "Detecting
+the kind"; `UNSUPPORTED_KIND` takes the place of v0.4's `NOT_TEXT_GENERATION`:
 
 | Code | Message |
 |---|---|
-| `NOT_TEXT_GENERATION` | `its Hub pipeline tag is <PIPELINE_TAG>; podserve serves text-generation models only` |
+| `LORA_ADAPTER` | `the repository is a LoRA adapter without its base model; podserve serves whole models only` |
+| `UNSUPPORTED_KIND` (`model_index.json`) | `it is a diffusion pipeline (model_index.json); podserve serves text, vision, embedding and reranker models only` |
+| `UNSUPPORTED_KIND` (its tag) | `its Hub pipeline tag is <TAG>; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)` |
+| `UNSUPPORTED_KIND` (not on this architecture) | `its Hub pipeline tag is <TAG>, which podserve does not serve on <ARCH>` |
+| `TASK_MISMATCH` | `spec.model.task is <TASK>, but podserve serves <ARCH> only as <TASKS>`, where `<TASKS>` is `generate`, `embed` or `rerank`, what its role serves |
+| `NOT_A_RERANKER` | `<ARCH> with <N> labels is a classifier, not a reranker; podserve serves only one with one label`, or, with none stated, `<ARCH> with no stated number of labels (two by default) is a classifier, …` |
+| `UNSUPPORTED_RERANKER` | `it is a reranker on the text-generation architecture <ARCH>, which needs settings podserve does not have; podserve serves rerankers on <A1>, <A2>, ...` (the `Rerank` architectures, sorted) |
+| `UNSUPPORTED_POOLING` (a module) | `modules.json has a <TYPE> module; podserve serves embedding models made of Transformer, Pooling and Normalize modules only` |
+| `UNSUPPORTED_POOLING` (its folder) | `modules.json has its Pooling module in "<PATH>"; podserve reads a plain folder name only` (`<PATH>` as a Go `%q`) |
+| `UNSUPPORTED_POOLING` (its settings) | `modules.json needs <FOLDER>/config.json, which is not in the repository` |
+| `UNSUPPORTED_POOLING` (its mode) | `its pooling mode is <MODES>; podserve serves one of cls, lasttoken and mean`, where `<MODES>` is `PoolingModes` joined by ` + `, or `not stated` |
+| `UNSUPPORTED_QUANTIZATION` | `its weights are quantised as <WHAT>; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only` (`<WHAT>`: `profile.md`, "Quantised checkpoints") |
 | `GATED_NO_TOKEN` | `the model is gated; set HF_TOKEN to a token whose owner has accepted its licence` |
 | `INVALID_CONFIG` | `config.json is unreadable or incomplete: <DETAIL>` |
-| `UNSUPPORTED_ARCHITECTURE` | `architecture <ARCH> is not supported by vLLM v0.32.0` |
+| `UNSUPPORTED_ARCHITECTURE` | `architecture <ARCH> is not one podserve serves on vLLM v0.32.0` |
 | `NO_SAFETENSORS` | `the repository has no .safetensors weights; podserve does not load pickle (.bin) weights` |
 | `UNKNOWN_GPU_TYPE` | `unknown GPU type <TYPE>; known types: <T1>, <T2>, ...` (catalogue order) |
 | `DOES_NOT_FIT` | `needs about <W> GiB for weights; the largest option tried (<N>x <TYPE>) has room for <R> GiB`, or, when no shape suits the attention heads, `needs about <W> GiB for weights; no catalogued GPU shape suits its <H> attention heads` |
+| `SNAPSHOTS_NEED_ONE_GPU` | (`deploy` and the operator, v0.4) `spec.snapshots: GKE can't snapshot a model on more than one GPU, and the plan puts this one on <N>` |
+| `SNAPSHOTS_TEXT_ONLY` | (`deploy` and the operator, v0.5) `spec.snapshots: podserve snapshots text-generation models only, and this one is served as <KIND>`; checked before the one above |
 | `NOT_DEPLOYABLE` | (CLI only) `it needs <N>x <TYPE>, which podserve does not deploy (it deploys nvidia-l4 only)` |
 | `NO_GPU_QUOTA` | (`deploy` only) `project <PROJECT> has no <METRIC> quota in <REGION> (limit 0); request it, or try …`, or for spot `project <PROJECT> has no <SPOT METRIC> or <METRIC> quota in <REGION> (both limits 0); request either one`: see `deploy`, "Quota preflight" |
 
@@ -460,16 +488,20 @@ status**. It prints the same lines and exits with the same codes as v0.1, and it
 status or scales a Deployment itself.
 
 **Applying.**
-1. Read the ModelService, if one exists.
-2. Server-side apply the spec (field manager `podserve`), as v0.1 did.
-3. Set the annotations with one JSON merge patch on `metadata.annotations` (`modelservice.md`):
+1. Read the ModelService, if one exists. Any error but not-found ends the deploy before it writes (exit 1): step 2
+   needs the record's `restarted-at`.
+2. Server-side apply the spec **and the annotations** in one write (field manager `podserve`; one write from v0.5, P07
+   T10, so that no pass of the operator sees half a deploy). A file's own annotations go with it, and:
    - `podserve.dev/start-timeout` is `--timeout` as a Go duration (`30m0s`);
-   - `podserve.dev/restarted-at` is the current time in RFC 3339, set only when the existing model's
+   - `podserve.dev/restarted-at` is the current time in RFC 3339 when the existing model's
      `status.phase` was `Failed`, or (v0.3, P05 D17) when it was `Idle`, or `Ready` with the reason
-     `GoingIdle`. A stopped or sleeping model restarts even with an unchanged spec (D14).
-4. Read back `metadata.generation` (`<G>`) and the `restarted-at` value (`<R>`, `""` for none).
+     `GoingIdle`. A stopped or sleeping model restarts even with an unchanged spec (D14). Otherwise it is the value the
+     record has, sent back unchanged; with none, the file's, if any. Leaving it out would delete it, and that is a new
+     attempt.
+   - **v0.4's CLI on a record v0.5 deployed** leaves it out: one extra restart, once. Use one version.
+3. Read back `metadata.generation` (`<G>`) and the `restarted-at` value (`<R>`, `""` for none).
    **Its attempt** is a `status.attempt` with `generation` `<G>` and `restartedAt` `<R>`.
-5. Print `[m:ss] record    applied podserve/<NAME>`.
+4. Print `[m:ss] record    applied podserve/<NAME>`.
 
 **Waiting for the operator.**
 - `deploy` reads the ModelService every 2 seconds until its attempt appears. After 60 seconds without
@@ -648,20 +680,22 @@ An unchanged spec of a running model follows its current attempt.
 ## `podserve list [-o text|json]`
 
 ```
-NAME       MODEL                REVISION      GPU           REPLICAS  PHASE      ENDPOINT
-qwen3-14b  hf://Qwen/Qwen3-14B  40c069824f4f  2x nvidia-l4  0/1       Deploying  -
-qwen3-32b  hf://Qwen/Qwen3-32B  9216db5781bf  4x nvidia-l4  0/0       Idle       http://10.10.0.5/v1
-qwen3-8b   hf://Qwen/Qwen3-8B   b968826d9c46  1x nvidia-l4  1/3       Ready      http://10.10.0.5/v1
+NAME       MODEL                          KIND   REVISION      GPU           REPLICAS  PHASE      ENDPOINT
+e5         hf://intfloat/e5-small-v2      embed  ffb93f3bd404  1x nvidia-l4  1/1       Ready      http://10.10.0.5/v1
+qwen3-14b  hf://Qwen/Qwen3-14B            text   40c069824f4f  2x nvidia-l4  0/1       Deploying  -
+qwen3-32b  hf://Qwen/Qwen3-32B            text   9216db5781bf  4x nvidia-l4  0/0       Idle       http://10.10.0.5/v1
 ```
 - **Layout:** written with `tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)`, so each column is as wide as
   its longest cell plus two spaces, and the last column isn't padded. Rows are sorted by name. A
   missing status value prints `-`. `GPU` is `<COUNT>x <TYPE>` from the status profile, `REVISION`
   the first 12 characters of `status.resolvedRevision`, and `MODEL` the spec's source.
+- **`KIND`** (v0.5) is `status.profile.kind`; `text` for a profile without one, which v0.4 wrote; `-` with no profile.
 - **`REPLICAS`** (v0.3) is `<READY>/<ASKED FOR>`, from `status.readyReplicas` and `status.replicas`.
   It is `-` while the status has no `stage`, or while `stage` is `fetch`: there is no Deployment yet.
 - **Empty:** `No models deployed.`
-- **JSON:** an array of `{"name", "source", "revision", "gpuType", "gpuCount", "replicas",
-  "readyReplicas", "phase", "endpoint"}`. The two counts are numbers.
+- **JSON:** an array of `{"name", "source", "kind", "quantization", "toolCallParser", "revision", "gpuType",
+  "gpuCount", "replicas", "readyReplicas", "phase", "endpoint"}`. The counts are numbers. `kind` (v0.5) is as in the
+  column, `""` with no profile; `quantization` and `toolCallParser` (v0.5) are the status profile's, `""` for none.
 - **`ENDPOINT`** is `status.endpoint`: from v0.2 the gateway's URL, `http://<GATEWAY_ADDRESS>/v1`,
   the same for every model. It is `-` until the model has been `Ready`, and for a stopped model
   (v0.3). An `Idle` model keeps it: a request there wakes the model.
@@ -687,7 +721,26 @@ Endpoint:  http://10.10.0.5/v1
 Replicas:  1 ready of 1 (autoscaling 0-3, idle after 15m)
 Start:     wake, 7:12 (node 1:46, image 0:03, loading 4:20, route 1:03)
 ```
+From v0.5 a `Kind` line follows `Model`, and a `KV cache` line follows `GPU`:
+```
+Name:      qwen3-14b-awq
+Model:     hf://Qwen/Qwen3-14B-AWQ @ 31c69efc2946
+Kind:      text, awq 4-bit, tool calls hermes
+GPU:       1x nvidia-l4, spot
+KV cache:  8.3 GiB, 54384 tokens (estimated 8.2 GiB)
+Phase:     Ready
+```
 - **Layout:** label and value, the labels padded to 11 columns. A missing value prints `-`.
+  - `Kind` (v0.5) is `list`'s `KIND`, then `, <QUANTIZATION>` and `, tool calls <PARSER>` when the status profile has
+    them.
+  - `KV cache` (v0.5) is what vLLM made, from `status.kvCache`, against `status.profile.kvCacheBytes`, which `plan`
+    printed, in GiB to 1 decimal place:
+
+    | `status.kvCache` | The line |
+    |---|---|
+    | `tokens` | `<GiB of bytes> GiB, <TOKENS> tokens (estimated <E> GiB)` |
+    | `none: true` | `none` |
+    | absent | `not read yet (estimated <E> GiB)`; `none` when the estimate is 0; `-` with no profile |
   - `Model` is the spec's source, `@`, and the first 12 characters of `status.resolvedRevision`.
   - `GPU` is `<COUNT>x <TYPE>, spot` (or `on-demand`) from the status profile and
     `spec.accelerator.spot`.
@@ -734,9 +787,13 @@ Start:     wake, 7:12 (node 1:46, image 0:03, loading 4:20, route 1:03)
   - `<SIZE>` is in MiB below 1 GiB, otherwise in GiB, to one decimal place, rounded half away from
     zero (1 MiB = 2^20 bytes, 1 GiB = 2^30).
   - Any other error reading the ModelCache prints `podserve: <ERROR>` and exits 1.
-- **`-o json`** prints one object: `{"name", "source", "revision", "gpuType", "gpuCount", "spot",
-  "phase", "stage", "reason", "message", "endpoint", "replicas", "readyReplicas", "lastStart",
-  "cache"}`. `replicas`, `readyReplicas` and `lastStart` are v0.3's; `cache` is v0.4's.
+- **`-o json`** prints one object: `{"name", "source", "kind", "quantization", "toolCallParser", "revision",
+  "gpuType", "gpuCount", "spot", "kvCache", "estimatedKVCacheBytes", "phase", "stage", "reason", "message",
+  "endpoint", "replicas", "readyReplicas", "lastStart", "cache"}`. `replicas`, `readyReplicas` and `lastStart` are
+  v0.3's; `cache` is v0.4's; `kind`, `quantization`, `toolCallParser`, `kvCache` and `estimatedKVCacheBytes` are v0.5's.
+  - `kind`, `quantization` and `toolCallParser` are as in `list`'s JSON.
+  - `kvCache` is `status.kvCache` as stored, or `null`; `estimatedKVCacheBytes` is the status profile's
+    `kvCacheBytes`, a number, 0 with no profile.
   - `stage` is `status.stage`: one of `fetch`, `node`, `image`, `loading`, `snapshot` (v0.4), `route`,
     `ready`, `idle`, `stopped`, or `""`.
   - `reason` is `status.reason`, `""` for none.
@@ -848,6 +905,22 @@ done
 ```
 The full clean-up above removes everything, the ModelCaches and the `PodSnapshot`s with the namespace, and the
 buckets with `terraform destroy`.
+
+**Upgrading v0.4 to v0.5** (P07):
+1. **Check your models first,** with the v0.5 CLI and no cluster: `podserve plan SOURCE` for each, with the flags its
+   spec has. The operator plans every model again after the upgrade and stops one it now refuses. v0.5 newly refuses:
+   - a checkpoint in a quantisation format it can't size (`UNSUPPORTED_QUANTIZATION`), which v0.4 passed to vLLM as it was;
+   - a quantised text model wider than 4,096 that filled the last 256 MiB of an L4 by v0.4's estimate: it may need two
+     GPUs, or be refused with `--gpus 1` or a `maxModelLen` of its own;
+   - a spec whose `extraArgs` sets `--runner`, `--convert`, `--allowed-media-domains` or `--allowed-local-media-path`.
+2. Upgrade the CLI, and check out the same v0.5 release of the repository. Use only this CLI from then on: a v0.4
+   `deploy` writes with the same field manager, so it removes `spec.model.task`.
+3. `terraform -chdir=deploy/terraform apply`. It changes nothing unless you set `hf_token_secret_name`; read
+   `platform.md` before you do, since it deletes podserve's own secret and the token in it.
+4. From the checkout's root, run `podserve init --config FILE` with the v0.5 CLI.
+
+**Every running model restarts once** with the new operator: the launcher is new, and most models gain tool calling. The
+compile cache misses once for a model whose arguments changed, and a Pod snapshot is taken again.
 
 **Upgrading v0.3 to v0.4** (P06):
 1. Upgrade the CLI, and check out the same v0.4 release of the repository. Use only this CLI from then

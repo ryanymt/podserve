@@ -1,0 +1,67 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "Qwen/Qwen3-Reranker-0.6B",
+ "pipeline_tag": "text-ranking",
+ "sha": "e61197ed45024b0ed8a2d74b80b4d909f1255473",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1570
+  },
+  {
+   "rfilename": "1_LogitScore/config.json",
+   "size": 57
+  },
+  {
+   "rfilename": "README.md",
+   "size": 14742
+  },
+  {
+   "rfilename": "chat_template.jinja",
+   "size": 741
+  },
+  {
+   "rfilename": "config.json",
+   "size": 727
+  },
+  {
+   "rfilename": "config_sentence_transformers.json",
+   "size": 325
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 214
+  },
+  {
+   "rfilename": "merges.txt",
+   "size": 1671853
+  },
+  {
+   "rfilename": "model.safetensors",
+   "size": 1191588280
+  },
+  {
+   "rfilename": "modules.json",
+   "size": 280
+  },
+  {
+   "rfilename": "sentence_bert_config.json",
+   "size": 362
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 11422654
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 9706
+  },
+  {
+   "rfilename": "vocab.json",
+   "size": 2776833
+  }
+ ]
+}

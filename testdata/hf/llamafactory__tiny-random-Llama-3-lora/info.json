@@ -1,0 +1,31 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "llamafactory/tiny-random-Llama-3-lora",
+ "pipeline_tag": null,
+ "sha": "513b1e6c2e19c73f92644a352b62dd28eb63c980",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "README.md",
+   "size": 182
+  },
+  {
+   "rfilename": "adapter_config.json",
+   "size": 731
+  },
+  {
+   "rfilename": "adapter_model.safetensors",
+   "size": 27024
+  },
+  {
+   "rfilename": "value_head.safetensors",
+   "size": 260
+  }
+ ]
+}

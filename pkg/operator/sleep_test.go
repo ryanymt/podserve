@@ -168,6 +168,7 @@ func TestAModelThatNeverSleeps(t *testing.T) {
 	for name, scaling := range map[string]func(*v1alpha1.ModelService){"fixed": nil, "a minimum of 1": autoscaling(1, 2, "")} {
 		p := newPoolHarness(t)
 		p.toReady(scaling)
+		p.loads.reads = 0 // the start may read its KV cache (v0.5)
 		p.pass(30 * time.Second)
 		p.pass(48 * time.Hour)
 		if st := p.wantReady(name); st.Reason != "" || p.loads.reads != 0 {
@@ -187,6 +188,7 @@ func TestNoSleepWithoutThePoolsParts(t *testing.T) {
 			strip(p.r)
 			p.loads.loads = []kube.Load{{Succeeded: 5}}
 			p.toReady(autoscaling(0, 1, "10m"))
+			p.loads.reads = 0 // the start may read its KV cache (v0.5)
 			for i := 0; i < 3; i++ {
 				p.pass(11 * time.Minute)
 			}

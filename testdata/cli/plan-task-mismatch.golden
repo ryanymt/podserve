@@ -1,0 +1,5 @@
+args: ["plan", "hf://intfloat/e5-small-v2", "--task", "generate"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve intfloat/e5-small-v2: spec.model.task is generate, but podserve serves BertModel only as embed (TASK_MISMATCH)

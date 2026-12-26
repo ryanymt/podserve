@@ -43,6 +43,7 @@ func TestParseLoadOnLivePages(t *testing.T) {
 		"metrics-loaded.txt": {Running: 36, Waiting: 28, Succeeded: 99},
 	} {
 		got, err := kube.ParseLoad(strings.NewReader(vllmPage(t, name)))
+		got.KVCache = kube.KVCache{} // kvcache_test.go's (v0.5)
 		if err != nil || got != want {
 			t.Errorf("%s: got %+v, error %v; want %+v", name, got, err, want)
 		}

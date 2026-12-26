@@ -36,14 +36,18 @@ func (r Refusal) Line(repo string) string {
 	return fmt.Sprintf("cannot serve %s: %s (%s)", repo, r.Message, r.Code)
 }
 
-// Catalog parses the embedded GPU catalogue and vLLM architecture list. An error is a bug in the
+// Catalog parses the embedded GPU catalogue and architecture lists. An error is a bug in the
 // embedded files.
 func Catalog() (profile.Catalog, profile.Architectures, error) {
 	cat, err := profile.LoadCatalog(catalog.GPUsYAML)
 	if err != nil {
 		return profile.Catalog{}, nil, err
 	}
-	return cat, profile.LoadArchitectures(catalog.VLLMArchitectures), nil
+	archs, err := profile.LoadArchitectures(catalog.VLLMArchitectures, catalog.KindsYAML)
+	if err != nil {
+		return profile.Catalog{}, nil, err
+	}
+	return cat, archs, nil
 }
 
 // Plan resolves revision on the Hub and plans a profile for it. A refusal by the settings engine
@@ -82,6 +86,14 @@ func NotDeployable(res profile.Result) *Refusal {
 	}
 }
 
+// SnapshotsTextOnlyCode is podserve's own refusal code for a model whose spec asks for Pod snapshots
+// but which podserve doesn't serve as text generation (v0.5): GKE snapshots those only (docs/design/cli.md,
+// "Refusals"). It is checked before the one-GPU refusal below.
+const SnapshotsTextOnlyCode = "SNAPSHOTS_TEXT_ONLY"
+
+// SnapshotsTextOnlyMessage is that refusal's message, with the kind the model is served as.
+const SnapshotsTextOnlyMessage = "spec.snapshots: podserve snapshots text-generation models only, and this one is served as %s"
+
 // SnapshotsOneGPUCode is podserve's own refusal code for a model whose spec sets spec.snapshots to true
 // and whose plan puts it on more than one GPU (v0.4, P06 K35): GKE can't snapshot it.
 const SnapshotsOneGPUCode = "SNAPSHOTS_NEED_ONE_GPU"
@@ -89,20 +101,29 @@ const SnapshotsOneGPUCode = "SNAPSHOTS_NEED_ONE_GPU"
 // SnapshotsRefusalMessage is that refusal's message, with the plan's GPU count.
 const SnapshotsRefusalMessage = "spec.snapshots: GKE can't snapshot a model on more than one GPU, and the plan puts this one on %d"
 
-// SnapshotsRefusal refuses a plan that puts a model whose spec sets spec.snapshots to true
-// (v1alpha1.SnapshotsRequested) on more than one GPU: res.GPUCount above 1, or tensor parallelism above
-// 1. nil otherwise, and always nil when the spec leaves the field unset or false: the platform's default
-// just doesn't apply to such a model (render.SnapshotsOn). Both deploy (exit 3, before anything is
-// created) and the operator (a Refused failure, step 5) use it, after NotDeployable.
+// SnapshotsRefusal refuses a model whose spec sets spec.snapshots to true (v1alpha1.SnapshotsRequested)
+// when the platform can't snapshot it: first when it isn't served as text generation (a kind of "" is
+// text: v0.4's Results had none), then when the plan puts it on more than one GPU (res.GPUCount above 1,
+// or tensor parallelism above 1). nil otherwise, and always nil when the spec leaves the field unset or
+// false: the platform's default just doesn't apply to such a model (render.SnapshotsOn). Both deploy
+// (exit 3, before anything is created) and the operator (a Refused failure, step 5) use it, after
+// NotDeployable.
 func SnapshotsRefusal(ms *v1alpha1.ModelService, res profile.Result) *Refusal {
-	if !v1alpha1.SnapshotsRequested(ms) || (res.GPUCount <= 1 && res.TensorParallelSize <= 1) {
+	if !v1alpha1.SnapshotsRequested(ms) {
+		return nil
+	}
+	if res.Kind != "" && res.Kind != profile.KindText {
+		return &Refusal{Code: SnapshotsTextOnlyCode, Message: fmt.Sprintf(SnapshotsTextOnlyMessage, res.Kind)}
+	}
+	if res.GPUCount <= 1 && res.TensorParallelSize <= 1 {
 		return nil
 	}
 	return &Refusal{Code: SnapshotsOneGPUCode, Message: fmt.Sprintf(SnapshotsRefusalMessage, res.GPUCount)}
 }
 
 // RequestFor is the settings engine's request for a defaulted ModelService: its accelerator and
-// engine fields, and whether a Hub token is available.
+// engine fields, the task it asks for, whether the spec sets tool calling itself (so podserve picks
+// no parser of its own), and whether a Hub token is available.
 func RequestFor(ms *v1alpha1.ModelService, hasToken bool) profile.Request {
 	return profile.Request{
 		GPUType:          ms.Spec.Accelerator.Type,
@@ -110,11 +131,18 @@ func RequestFor(ms *v1alpha1.ModelService, hasToken bool) profile.Request {
 		MaxModelLen:      int(ms.Spec.Engine.MaxModelLen),
 		GPUMemoryPercent: int(ms.Spec.Engine.GPUMemoryPercent),
 		HasToken:         hasToken,
+		Task:             string(ms.Spec.Model.Task),
+		NoToolParser:     v1alpha1.SetsToolCalling(ms),
 	}
 }
 
-// ProfileStatus is a chosen profile as the ModelService status records it.
+// ProfileStatus is a chosen profile as the ModelService status records it. A Result without a kind
+// is a text model's.
 func ProfileStatus(res profile.Result) *v1alpha1.ProfileStatus {
+	kind := res.Kind
+	if kind == "" {
+		kind = profile.KindText
+	}
 	return &v1alpha1.ProfileStatus{
 		GPUType:            res.GPUType,
 		GPUCount:           int32(res.GPUCount),
@@ -127,5 +155,8 @@ func ProfileStatus(res profile.Result) *v1alpha1.ProfileStatus {
 		KVCacheBytes:       res.KVCacheBytes,
 		KVBytesPerToken:    res.KVBytesPerToken,
 		TokenCapacity:      res.TokenCapacity,
+		Kind:               string(kind),
+		Quantization:       res.Quantization,
+		ToolCallParser:     res.ToolParser,
 	}
 }

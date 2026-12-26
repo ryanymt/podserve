@@ -142,7 +142,7 @@ func TestTheProbeKnowsTheResponder(t *testing.T) {
 		{200, true, false, true},
 	} {
 		status, fromResponder = c.status, c.fromResponder
-		if r := p.Probe(context.Background(), address, "Qwen/Qwen3-8B"); r.Reached != c.reached || r.Responder != c.responder {
+		if r := p.Probe(context.Background(), address, "text", "Qwen/Qwen3-8B"); r.Reached != c.reached || r.Responder != c.responder {
 			t.Errorf("%d (responder %v): got %+v", c.status, c.fromResponder, r)
 		}
 	}
@@ -150,7 +150,7 @@ func TestTheProbeKnowsTheResponder(t *testing.T) {
 		t.Errorf("%s on the probes: %q, want true on each", platform.ProbeHeader, marks)
 	}
 	srv.Close()
-	if r := p.Probe(context.Background(), address, "Qwen/Qwen3-8B"); r.Reached || r.Responder {
+	if r := p.Probe(context.Background(), address, "text", "Qwen/Qwen3-8B"); r.Reached || r.Responder {
 		t.Errorf("no answer is neither: %+v", r)
 	}
 }

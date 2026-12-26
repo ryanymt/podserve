@@ -1,0 +1,67 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "Qwen/Qwen3-VL-4B-Instruct",
+ "pipeline_tag": "image-text-to-text",
+ "sha": "ebb281ec70b05090aa6165b016eac8ec08e71b17",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "README.md",
+   "size": 7133
+  },
+  {
+   "rfilename": "chat_template.json",
+   "size": 5502
+  },
+  {
+   "rfilename": "config.json",
+   "size": 1505
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 269
+  },
+  {
+   "rfilename": "merges.txt",
+   "size": 1671839
+  },
+  {
+   "rfilename": "model-00001-of-00002.safetensors",
+   "size": 4967229296
+  },
+  {
+   "rfilename": "model-00002-of-00002.safetensors",
+   "size": 3908490048
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 64742
+  },
+  {
+   "rfilename": "preprocessor_config.json",
+   "size": 390
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 7032403
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 10868
+  },
+  {
+   "rfilename": "video_preprocessor_config.json",
+   "size": 385
+  },
+  {
+   "rfilename": "vocab.json",
+   "size": 2776833
+  }
+ ]
+}

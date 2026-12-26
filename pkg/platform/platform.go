@@ -6,6 +6,7 @@ package platform
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -438,6 +439,60 @@ func RepoFromSource(source string) (string, error) {
 		return "", fmt.Errorf("model source %q: want hf://ORG/MODEL", source)
 	}
 	return repo, nil
+}
+
+// The readiness request by kind (v0.5, P07 D9; docs/design/platform.md "The readiness request"): the
+// launcher sends it to its own engine before the pod is Ready, and the operator through the gateway before
+// the model is. LauncherKind is the launcher's flag for a kind that isn't asked for a completion.
+const (
+	KindEmbed  = "embed"
+	KindRerank = "rerank"
+	// MediaDomains is a vision model's --allowed-media-domains: one value no URL's host can equal, so vLLM
+	// fetches no image itself, and says why (P07 D7, K3). An empty list would allow every host.
+	MediaDomains = "none (send the image inside the request)"
+	// MediaRedirectsEnv, "0" in a vision model's pod, stops vLLM following an image URL's redirects.
+	MediaRedirectsEnv = "VLLM_MEDIA_URL_ALLOW_REDIRECTS"
+)
+
+// KeepAliveEnv is how long vLLM keeps an idle connection open, in seconds. The load balancer reuses its
+// connections to a pod for 600 s, a fixed time, so the pod must keep them for longer. With vLLM's own 5 s, a
+// connection could be closed under a request that had just been sent on it: a 503 (P07 T16).
+const (
+	KeepAliveEnv  = "VLLM_HTTP_TIMEOUT_KEEP_ALIVE"
+	KeepAliveSecs = "620"
+)
+
+// ReadyRequest is the path and JSON body of the smallest real request a model of kind answers: a one-token
+// completion for text and vision, and for "", one embedding for KindEmbed, one score for KindRerank.
+func ReadyRequest(kind, served string) (path string, body []byte) {
+	var v any
+	switch kind {
+	case KindEmbed:
+		path = "/v1/embeddings"
+		v = struct {
+			Model string `json:"model"`
+			Input string `json:"input"`
+		}{served, "ping"}
+	case KindRerank:
+		path = "/v1/rerank"
+		v = struct {
+			Model     string   `json:"model"`
+			Query     string   `json:"query"`
+			Documents []string `json:"documents"`
+		}{served, "ping", []string{"ping"}}
+	default:
+		path = "/v1/completions"
+		v = struct {
+			Model     string `json:"model"`
+			Prompt    string `json:"prompt"`
+			MaxTokens int    `json:"max_tokens"`
+		}{served, "ping", 1}
+	}
+	body, err := json.Marshal(v)
+	if err != nil {
+		panic("platform: ready request: " + err.Error()) // strings and an int: cannot fail
+	}
+	return path, body
 }
 
 // FetchFileAllowed is the fetch job's file filter (platform.md): what is copied from a revision.

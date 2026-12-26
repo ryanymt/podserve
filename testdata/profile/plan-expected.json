@@ -1,0 +1,2382 @@
+{
+ "cases": [
+  {
+   "name": "qwen3-8b-auto",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 18432,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "qwen3-14b-auto",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 2,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 163840,
+    "kvCacheBytes": 10716069848,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "20",
+     "gpus": 2,
+     "machineType": "g2-standard-24",
+     "memory": "80Gi"
+    },
+    "tensorParallelSize": 2,
+    "tokenCapacity": 65405,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 29536665640
+   }
+  },
+  {
+   "name": "qwen3-32b-auto",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 4,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 262144,
+    "kvCacheBytes": 11357263760,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "44",
+     "gpus": 4,
+     "machineType": "g2-standard-48",
+     "memory": "176Gi"
+    },
+    "tensorParallelSize": 4,
+    "tokenCapacity": 43324,
+    "warnings": [],
+    "weightsBytes": 65524328560
+   }
+  },
+  {
+   "name": "qwen3-30b-a3b-moe",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 4,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 98304,
+    "kvCacheBytes": 15815016672,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 3,
+    "shape": {
+     "cpu": "44",
+     "gpus": 4,
+     "machineType": "g2-standard-48",
+     "memory": "176Gi"
+    },
+    "tensorParallelSize": 4,
+    "tokenCapacity": 160878,
+    "warnings": [],
+    "weightsBytes": 61066575648
+   }
+  },
+  {
+   "name": "deepseek-v2-lite-mla",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 2,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 31104,
+    "kvCacheBytes": 8839108912,
+    "maxModelLen": 141312,
+    "modelMaxLen": 163840,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "20",
+     "gpus": 2,
+     "machineType": "g2-standard-24",
+     "memory": "80Gi"
+    },
+    "tensorParallelSize": 2,
+    "tokenCapacity": 142089,
+    "warnings": [],
+    "weightsBytes": 31413626576
+   }
+  },
+  {
+   "name": "llama-160m-fp32",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 36864,
+    "kvCacheBytes": 18895555660,
+    "maxModelLen": 2048,
+    "modelMaxLen": 2048,
+    "seqsAtMaxLen": 250,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 512574,
+    "warnings": [],
+    "weightsBytes": 324842420
+   }
+  },
+  {
+   "name": "qwen3-8b-fp8-prequantised",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 9783769296,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "fp8",
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 66350,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 9436628784
+   }
+  },
+  {
+   "name": "llama-3.1-gated-no-token",
+   "refusal": {
+    "code": "GATED_NO_TOKEN",
+    "message": "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence"
+   }
+  },
+  {
+   "name": "llama-3.1-gated-token-no-config",
+   "refusal": {
+    "code": "INVALID_CONFIG",
+    "message": "config.json is unreadable or incomplete: config.json could not be read"
+   }
+  },
+  {
+   "name": "opt-125m-bin-only",
+   "refusal": {
+    "code": "NO_SAFETENSORS",
+    "message": "the repository has no .safetensors weights; podserve does not load pickle (.bin) weights"
+   }
+  },
+  {
+   "name": "rwkv-unsupported",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture RwkvForCausalLM is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "name": "olmo2-transformers-backend",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture Olmo2ForCausalLM is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "name": "qwen2.5-vl-vision",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "vision",
+    "kvBytesPerToken": 57344,
+    "kvCacheBytes": 1797122720,
+    "maxModelLen": 30720,
+    "modelMaxLen": 128000,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 31339,
+    "warnings": [],
+    "weightsBytes": 16584414560
+   }
+  },
+  {
+   "name": "qwen3-embedding",
+   "result": {
+    "convert": "embed",
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 114688,
+    "kvCacheBytes": 17861039504,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 4,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 155735,
+    "warnings": [],
+    "weightsBytes": 1191586416
+   }
+  },
+  {
+   "name": "ministral-duplicate-weights",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 3180743488,
+    "maxModelLen": 21504,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 21570,
+    "warnings": [
+     "model has no pipeline_tag; treating it as text-generation because its architecture is MistralForCausalLM"
+    ],
+    "weightsBytes": 16039654592
+   }
+  },
+  {
+   "name": "qwen3-235b-not-deployable",
+   "result": {
+    "deployable": false,
+    "dtype": "bfloat16",
+    "gpuCount": 8,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-a100-80gb",
+    "kind": "text",
+    "kvBytesPerToken": 192512,
+    "kvCacheBytes": 121582476264,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 7,
+    "shape": {
+     "cpu": "90",
+     "gpus": 8,
+     "machineType": "a2-ultragpu-8g",
+     "memory": "1200Gi"
+    },
+    "tensorParallelSize": 8,
+    "tokenCapacity": 315778,
+    "warnings": [],
+    "weightsBytes": 470191875096
+   }
+  },
+  {
+   "name": "deepseek-v3-does-not-fit",
+   "refusal": {
+    "code": "DOES_NOT_FIT",
+    "message": "needs about 641.3 GiB for weights; the largest option tried (8x nvidia-h100-80gb) has room for 551.3 GiB"
+   }
+  },
+  {
+   "name": "gpt2-legacy-keys",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 36864,
+    "kvCacheBytes": 18672292909,
+    "maxModelLen": 1024,
+    "modelMaxLen": 1024,
+    "seqsAtMaxLen": 494,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 506518,
+    "warnings": [
+     "config.json has no dtype; serving in bfloat16"
+    ],
+    "weightsBytes": 548105171
+   }
+  },
+  {
+   "name": "qwen3-8b-two-gpus",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 2,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 23871218712,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 3,
+    "shape": {
+     "cpu": "20",
+     "gpus": 2,
+     "machineType": "g2-standard-24",
+     "memory": "80Gi"
+    },
+    "tensorParallelSize": 2,
+    "tokenCapacity": 161887,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "qwen3-8b-context-8k",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 8192,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "qwen3-8b-context-too-long",
+   "refusal": {
+    "code": "INVALID_CONFIG",
+    "message": "config.json is unreadable or incomplete: maxModelLen 50000 exceeds the model's maximum 40960"
+   }
+  },
+  {
+   "name": "qwen3-8b-on-h100",
+   "result": {
+    "deployable": false,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-h100-80gb",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 57617540120,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 9,
+    "shape": {
+     "cpu": "24",
+     "gpus": 1,
+     "machineType": "a3-highgpu-1g",
+     "memory": "200Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 390743,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "qwen3-8b-unknown-gpu",
+   "refusal": {
+    "code": "UNKNOWN_GPU_TYPE",
+    "message": "unknown GPU type tpu-v5e; known types: nvidia-l4, nvidia-tesla-a100, nvidia-a100-80gb, nvidia-h100-80gb"
+   }
+  },
+  {
+   "name": "qwen3-8b-memory-70",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 2,
+    "gpuMemoryPercent": 70,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 14209639448,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "20",
+     "gpus": 2,
+     "machineType": "g2-standard-24",
+     "memory": "80Gi"
+    },
+    "tensorParallelSize": 2,
+    "tokenCapacity": 96365,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "qwen3-14b-one-l4",
+   "refusal": {
+    "code": "DOES_NOT_FIT",
+    "message": "needs about 27.5 GiB for weights; the largest option tried (1x nvidia-l4) has room for 17.5 GiB"
+   }
+  },
+  {
+   "name": "qwen3-32b-on-a100-40",
+   "result": {
+    "deployable": false,
+    "dtype": "bfloat16",
+    "gpuCount": 2,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-tesla-a100",
+    "kind": "text",
+    "kvBytesPerToken": 262144,
+    "kvCacheBytes": 7366383504,
+    "maxModelLen": 27648,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "22",
+     "gpus": 2,
+     "machineType": "a2-highgpu-2g",
+     "memory": "150Gi"
+    },
+    "tensorParallelSize": 2,
+    "tokenCapacity": 28100,
+    "warnings": [],
+    "weightsBytes": 65524328560
+   }
+  },
+  {
+   "name": "qwen3-vl-4b-vision",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "vision",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 9505817936,
+    "maxModelLen": 63488,
+    "modelMaxLen": 262144,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 64465,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 8875719344
+   }
+  },
+  {
+   "name": "e5-small-encoder",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "bge-reranker",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "rerank",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 8192,
+    "modelMaxLen": 8192,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 1135535926
+   }
+  },
+  {
+   "name": "ms-marco-reranker",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "rerank",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [
+     "config.json has no dtype; serving in float16"
+    ],
+    "weightsBytes": 90870598
+   }
+  },
+  {
+   "name": "qwen3-14b-awq",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 163840,
+    "kvCacheBytes": 8807500224,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "awq 4-bit",
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 53756,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 9976690240
+   }
+  },
+  {
+   "name": "qwen2.5-7b-gptq",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 57344,
+    "kvCacheBytes": 13645016936,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "quantization": "gptq 4-bit",
+    "seqsAtMaxLen": 7,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 237950,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 5575381144
+   }
+  },
+  {
+   "name": "qwen2.5-7b",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 57344,
+    "kvCacheBytes": 3989126192,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 69564,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 15231271888
+   }
+  },
+  {
+   "name": "qwen3-8b-w4a16",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 13121781040,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "compressed-tensors 4-bit int",
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 88987,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 6098617040
+   }
+  },
+  {
+   "name": "gpt-oss-20b-mxfp4",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 49152,
+    "kvCacheBytes": 5459081176,
+    "maxModelLen": 110592,
+    "modelMaxLen": 131072,
+    "quantization": "mxfp4",
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 111065,
+    "toolParser": "openai",
+    "warnings": [
+     "config.json has no dtype; serving in bfloat16"
+    ],
+    "weightsBytes": 13761316904
+   }
+  },
+  {
+   "name": "qwen3-coder-xml-tools",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 4,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 98304,
+    "kvCacheBytes": 15815016664,
+    "maxModelLen": 160768,
+    "modelMaxLen": 262144,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "44",
+     "gpus": 4,
+     "machineType": "g2-standard-48",
+     "memory": "176Gi"
+    },
+    "tensorParallelSize": 4,
+    "tokenCapacity": 160878,
+    "toolParser": "qwen3_xml",
+    "warnings": [],
+    "weightsBytes": 61066575656
+   }
+  },
+  {
+   "name": "mistral-7b-tools-left-out",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 131072,
+    "kvCacheBytes": 4724317152,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 36043,
+    "warnings": [
+     "model has no pipeline_tag; treating it as text-generation because its architecture is MistralForCausalLM"
+    ],
+    "weightsBytes": 14496080928
+   }
+  },
+  {
+   "name": "llama-3.1-synthetic-no-token",
+   "refusal": {
+    "code": "GATED_NO_TOKEN",
+    "message": "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence"
+   }
+  },
+  {
+   "name": "llama-3.1-synthetic-token",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 131072,
+    "kvCacheBytes": 3159841704,
+    "maxModelLen": 23552,
+    "modelMaxLen": 131072,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 24107,
+    "toolParser": "llama3_json",
+    "warnings": [],
+    "weightsBytes": 16060556376
+   }
+  },
+  {
+   "name": "labse-dense-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has a sentence_transformers.models.Dense module; podserve serves embedding models made of Transformer, Pooling and Normalize modules only"
+   }
+  },
+  {
+   "name": "qwen3-reranker-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_RERANKER",
+    "message": "it is a reranker on the text-generation architecture Qwen3ForCausalLM, which needs settings podserve does not have; podserve serves rerankers on BertForSequenceClassification, ModernBertForSequenceClassification, RobertaForSequenceClassification, XLMRobertaForSequenceClassification"
+   }
+  },
+  {
+   "name": "sentiment-classifier-refused",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "BertForSequenceClassification with 5 labels is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "name": "lora-adapter-refused",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter without its base model; podserve serves whole models only"
+   }
+  },
+  {
+   "name": "whisper-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is automatic-speech-recognition; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "sdxl-refused-no-config",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "it is a diffusion pipeline (model_index.json); podserve serves text, vision, embedding and reranker models only"
+   }
+  },
+  {
+   "name": "llava-video-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is video-text-to-text; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "bitsandbytes-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as bitsandbytes; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "task-auto-is-the-default",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 18432,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "task-generate-on-text",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 18432,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "task-embed-on-text",
+   "result": {
+    "convert": "embed",
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2671109144,
+    "maxModelLen": 17408,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 18114,
+    "warnings": [
+     "the repository has no pooling settings; vLLM uses its default for Qwen3ForCausalLM"
+    ],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "task-rerank-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_RERANKER",
+    "message": "it is a reranker on the text-generation architecture Qwen3ForCausalLM, which needs settings podserve does not have; podserve serves rerankers on BertForSequenceClassification, ModernBertForSequenceClassification, RobertaForSequenceClassification, XLMRobertaForSequenceClassification"
+   }
+  },
+  {
+   "name": "task-generate-on-embedding-tag",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 114688,
+    "kvCacheBytes": 18028811664,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 4,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 157198,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 1191586416
+   }
+  },
+  {
+   "name": "task-generate-on-ranking-tag",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 114688,
+    "kvCacheBytes": 18028809800,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 3,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 157198,
+    "warnings": [],
+    "weightsBytes": 1191588280
+   }
+  },
+  {
+   "name": "task-embed-on-vision",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is embed, but podserve serves Qwen3VLForConditionalGeneration only as generate"
+   }
+  },
+  {
+   "name": "task-generate-on-vision",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "vision",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 9505817936,
+    "maxModelLen": 63488,
+    "modelMaxLen": 262144,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 64465,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 8875719344
+   }
+  },
+  {
+   "name": "task-generate-on-encoder",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is generate, but podserve serves BertModel only as embed"
+   }
+  },
+  {
+   "name": "task-rerank-on-encoder-embedding",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is rerank, but podserve serves BertModel only as embed"
+   }
+  },
+  {
+   "name": "task-embed-on-reranker",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is embed, but podserve serves XLMRobertaForSequenceClassification only as rerank"
+   }
+  },
+  {
+   "name": "task-rerank-on-classifier",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "BertForSequenceClassification with 5 labels is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "name": "task-embed-on-gpt2",
+   "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is embed, but podserve serves GPT2LMHeadModel only as generate"
+   }
+  },
+  {
+   "name": "task-does-not-beat-the-architecture",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture WhisperForConditionalGeneration is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "name": "task-does-not-beat-model-index",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "it is a diffusion pipeline (model_index.json); podserve serves text, vision, embedding and reranker models only"
+   }
+  },
+  {
+   "name": "task-beats-an-unserved-tag",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 18432,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "unserved-tag-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is text-to-speech; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "unknown-tag-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is translation; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "vision-tag-on-text",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is image-text-to-text; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)"
+   }
+  },
+  {
+   "name": "sentence-similarity-on-text",
+   "result": {
+    "convert": "embed",
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2671109144,
+    "maxModelLen": 17408,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 18114,
+    "warnings": [
+     "the repository has no pooling settings; vLLM uses its default for Qwen3ForCausalLM"
+    ],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "embedding-tag-on-vision",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is sentence-similarity, which podserve does not serve on Qwen3VLForConditionalGeneration"
+   }
+  },
+  {
+   "name": "ranking-tag-on-vision",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is text-ranking, which podserve does not serve on Qwen3VLForConditionalGeneration"
+   }
+  },
+  {
+   "name": "any-to-any-tag-on-vision",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "vision",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 9505817936,
+    "maxModelLen": 63488,
+    "modelMaxLen": 262144,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 64465,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 8875719344
+   }
+  },
+  {
+   "name": "no-tag-on-vision",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "vision",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 9505817936,
+    "maxModelLen": 63488,
+    "modelMaxLen": 262144,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 64465,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 8875719344
+   }
+  },
+  {
+   "name": "embedding-tag-on-gpt2",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is feature-extraction, which podserve does not serve on GPT2LMHeadModel"
+   }
+  },
+  {
+   "name": "ranking-tag-on-gpt2",
+   "refusal": {
+    "code": "UNSUPPORTED_KIND",
+    "message": "its Hub pipeline tag is text-ranking, which podserve does not serve on GPT2LMHeadModel"
+   }
+  },
+  {
+   "name": "no-tag-on-encoder",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "odd-tag-on-encoder",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "no-tag-on-reranker",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "rerank",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 8192,
+    "modelMaxLen": 8192,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 1135535926
+   }
+  },
+  {
+   "name": "no-tag-with-pooling-stays-text",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 114688,
+    "kvCacheBytes": 18028811664,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 4,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 157198,
+    "toolParser": "hermes",
+    "warnings": [
+     "model has no pipeline_tag; treating it as text-generation because its architecture is Qwen3ForCausalLM",
+     "modules.json has a Pooling module, so this may be an embedding model; it is served as text generation (spec.model.task embed, or --task embed, serves it as an embedding model)"
+    ],
+    "weightsBytes": 1191586416
+   }
+  },
+  {
+   "name": "text-tag-with-pooling-stays-text",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 114688,
+    "kvCacheBytes": 18028811664,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 4,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 157198,
+    "toolParser": "hermes",
+    "warnings": [
+     "modules.json has a Pooling module, so this may be an embedding model; it is served as text generation (spec.model.task embed, or --task embed, serves it as an embedding model)"
+    ],
+    "weightsBytes": 1191586416
+   }
+  },
+  {
+   "name": "classifier-with-no-label-count",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "XLMRobertaForSequenceClassification with no stated number of labels (two by default) is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "name": "classifier-with-two-labels",
+   "refusal": {
+    "code": "NOT_A_RERANKER",
+    "message": "XLMRobertaForSequenceClassification with 2 labels is a classifier, not a reranker; podserve serves only one with one label"
+   }
+  },
+  {
+   "name": "adapter-beside-a-whole-model",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 18220398080,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 3,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 123564,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 1000000000
+   }
+  },
+  {
+   "name": "embedding-without-modules",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [
+     "the repository has no pooling settings; vLLM uses its default for BertModel"
+    ],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "embedding-decoder-architecture",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 18432,
+    "kvCacheBytes": 18985892768,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "seqsAtMaxLen": 2011,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 1030050,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "pooling-max-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is max_tokens; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "name": "pooling-mean-sqrt-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is mean_sqrt_len_tokens; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "name": "pooling-two-modes-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is cls_token + mean_tokens; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "name": "pooling-not-stated-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "its pooling mode is not stated; podserve serves one of cls, lasttoken and mean"
+   }
+  },
+  {
+   "name": "pooling-short-name",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "pooling-path-climbs",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"../1_Pooling\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-absolute",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"/etc\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-dots",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"..\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-nested",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"a/b\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-path-empty",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has its Pooling module in \"\"; podserve reads a plain folder name only"
+   }
+  },
+  {
+   "name": "pooling-config-not-in-repo",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json needs 9_Pooling/config.json, which is not in the repository"
+   }
+  },
+  {
+   "name": "module-of-another-kind",
+   "refusal": {
+    "code": "UNSUPPORTED_POOLING",
+    "message": "modules.json has a custom_st.CustomPooling module; podserve serves embedding models made of Transformer, Pooling and Normalize modules only"
+   }
+  },
+  {
+   "name": "newer-module-names",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "awq-8-bit-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as awq 8-bit; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "awq-no-bits-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as awq; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "gptq-8-bit",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 13121781040,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "gptq 8-bit",
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 88987,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 6098617040
+   }
+  },
+  {
+   "name": "gptq-3-bit-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as gptq 3-bit; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-int8",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 13121781040,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "compressed-tensors 8-bit int",
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 88987,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 6098617040
+   }
+  },
+  {
+   "name": "ct-fp8",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 13121781040,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "compressed-tensors 8-bit float",
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 88987,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 6098617040
+   }
+  },
+  {
+   "name": "ct-int4-in-int-quantized-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors int-quantized 4-bit int; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-nvfp4-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors nvfp4-pack-quantized 4-bit float with 4-bit activations; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-4-bit-activations-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors pack-quantized 4-bit int with 4-bit activations; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-mixed-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors pack-quantized 4-bit int in mixed groups; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-sparse-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors int-quantized 8-bit int with sparsity; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "ct-nothing-stated-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as compressed-tensors; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "mxfp4-on-qwen-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as mxfp4 on Qwen3ForCausalLM; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "modelopt-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as modelopt; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "torchao-refused",
+   "refusal": {
+    "code": "UNSUPPORTED_QUANTIZATION",
+    "message": "its weights are quantised as torchao; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only"
+   }
+  },
+  {
+   "name": "quantised-float32-is-not-halved",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 9783769296,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "fp8",
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 66350,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 9436628784
+   }
+  },
+  {
+   "name": "quantised-embedding",
+   "result": {
+    "convert": "embed",
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 114688,
+    "kvCacheBytes": 17861039504,
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "quantization": "awq 4-bit",
+    "seqsAtMaxLen": 4,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 155735,
+    "warnings": [],
+    "weightsBytes": 1191586416
+   }
+  },
+  {
+   "name": "tools-no-template",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 18432,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "tools-template-without-tools",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 18432,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "tools-set-by-the-user",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2838881304,
+    "maxModelLen": 18432,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 19252,
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "tools-hermes-on-llama",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 131072,
+    "kvCacheBytes": 3159841704,
+    "maxModelLen": 23552,
+    "modelMaxLen": 131072,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 24107,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16060556376
+   }
+  },
+  {
+   "name": "tools-hermes-on-an-unlisted-family",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture Olmo2ForCausalLM is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "name": "tools-llama-without-ipython",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 131072,
+    "kvCacheBytes": 3159841704,
+    "maxModelLen": 23552,
+    "modelMaxLen": 131072,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 24107,
+    "warnings": [],
+    "weightsBytes": 16060556376
+   }
+  },
+  {
+   "name": "tools-gpt-oss-without-a-template",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 49152,
+    "kvCacheBytes": 5459081176,
+    "maxModelLen": 110592,
+    "modelMaxLen": 131072,
+    "quantization": "mxfp4",
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 111065,
+    "warnings": [
+     "config.json has no dtype; serving in bfloat16"
+    ],
+    "weightsBytes": 13761316904
+   }
+  },
+  {
+   "name": "reranker-longer-than-its-tokenizer",
+   "refusal": {
+    "code": "INVALID_CONFIG",
+    "message": "config.json is unreadable or incomplete: maxModelLen 8194 exceeds the model's maximum 8192"
+   }
+  },
+  {
+   "name": "reranker-shorter",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "rerank",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 1024,
+    "modelMaxLen": 8192,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 1135535926
+   }
+  },
+  {
+   "name": "reranker-no-tokenizer-length",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "rerank",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 8194,
+    "modelMaxLen": 8194,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 1135535926
+   }
+  },
+  {
+   "name": "embedding-max-seq-beats-both",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 256,
+    "modelMaxLen": 256,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "encoder-two-gpus",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 2,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "20",
+     "gpus": 2,
+     "machineType": "g2-standard-24",
+     "memory": "80Gi"
+    },
+    "tensorParallelSize": 2,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 66733152
+   }
+  },
+  {
+   "name": "encoder-too-large",
+   "refusal": {
+    "code": "DOES_NOT_FIT",
+    "message": "needs about 1862.6 GiB for weights; the largest option tried (4x nvidia-h100-80gb) has room for 275.0 GiB"
+   }
+  },
+  {
+   "name": "encoder-bfloat16",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "embed",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 512,
+    "modelMaxLen": 512,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 133466304
+   }
+  },
+  {
+   "name": "encoder-float32-is-halved",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "rerank",
+    "kvBytesPerToken": 0,
+    "kvCacheBytes": 0,
+    "maxModelLen": 8192,
+    "modelMaxLen": 8192,
+    "noKVCache": true,
+    "seqsAtMaxLen": 0,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 0,
+    "warnings": [],
+    "weightsBytes": 1135535926
+   }
+  },
+  {
+   "name": "missing-field-after-detection",
+   "refusal": {
+    "code": "INVALID_CONFIG",
+    "message": "config.json is unreadable or incomplete: missing num_attention_heads"
+   }
+  },
+  {
+   "name": "wide-text-one-gpu",
+   "result": {
+    "deployable": true,
+    "dtype": "float16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 163840,
+    "kvCacheBytes": 8807500224,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "awq 4-bit",
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 53756,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 9976690240
+   }
+  },
+  {
+   "name": "text-four-gpus",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 4,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 163840,
+    "kvCacheBytes": 47344926680,
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 7,
+    "shape": {
+     "cpu": "44",
+     "gpus": 4,
+     "machineType": "g2-standard-48",
+     "memory": "176Gi"
+    },
+    "tensorParallelSize": 4,
+    "tokenCapacity": 288970,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 29536665640
+   }
+  },
+  {
+   "name": "vision-two-gpus",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 2,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "vision",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 27887355216,
+    "maxModelLen": 188416,
+    "modelMaxLen": 262144,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "20",
+     "gpus": 2,
+     "machineType": "g2-standard-24",
+     "memory": "80Gi"
+    },
+    "tensorParallelSize": 2,
+    "tokenCapacity": 189123,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 8875719344
+   }
+  }
+ ]
+}

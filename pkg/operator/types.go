@@ -33,8 +33,8 @@
 //
 //	// HTTPProber is the Prober the binary uses: operator.md "The readiness probe", over client.
 //	// address is the Gateway's address, optionally with :PORT (tests); the request goes to
-//	// http://<address>/v1/completions with Content-Type application/json and the body
-//	// {"model":"<SERVED>","prompt":"ping","max_tokens":1}, with a ProbeTimeout deadline.
+//	// http://<address> plus the path, with the body, that platform.ReadyRequest gives for the model's kind
+//	// (v0.5), Content-Type application/json, with a ProbeTimeout deadline.
 //	func HTTPProber(client *http.Client) Prober
 //
 // P05 adds (docs/design/operator.md): how a start is recorded (D9), Ready after a streak of probes (D12),
@@ -191,7 +191,8 @@ type Hubs func(token string) modelservice.Hub
 
 // Prober sends the readiness probe through the Gateway (D11, operator.md "The readiness probe").
 type Prober interface {
-	Probe(ctx context.Context, address, servedName string) ProbeResult
+	// Probe sends the request a model of kind answers (platform.ReadyRequest; "" is a text model; v0.5).
+	Probe(ctx context.Context, address, kind, servedName string) ProbeResult
 }
 
 // ProbeResult is one probe's outcome. Reached is true only for HTTP 200 without ResponderHeader.

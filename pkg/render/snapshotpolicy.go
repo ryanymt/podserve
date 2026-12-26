@@ -12,13 +12,21 @@ import (
 
 	"github.com/ryanymt/podserve/pkg/api/v1alpha1"
 	"github.com/ryanymt/podserve/pkg/platform"
+	"github.com/ryanymt/podserve/pkg/profile"
 )
 
 // SnapshotsOn says whether the model's pods have Pod snapshots (docs/design/platform.md "Pod
 // snapshots"): the spec asks for them, or leaves it to the platform's default and that is on
-// (v1alpha1.SnapshotsAsked), and the plan puts the model on one GPU, since GKE can't snapshot more.
+// (v1alpha1.SnapshotsAsked), the plan puts the model on one GPU, since GKE can't snapshot more, and
+// from v0.5 the kind is text (an empty Kind is text). The other kinds never have snapshots,
+// whatever the spec or the platform says.
 func SnapshotsOn(in Input) bool {
 	if in.Service == nil || in.Profile.TensorParallelSize > 1 || in.Profile.GPUCount > 1 {
+		return false
+	}
+	switch in.Profile.Kind {
+	case "", profile.KindText:
+	default:
 		return false
 	}
 	return v1alpha1.SnapshotsAsked(in.Service, in.Platform.Levers.PodSnapshots)

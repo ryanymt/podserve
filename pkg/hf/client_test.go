@@ -1,13 +1,15 @@
 package hf_test
 
-// Spine test (P01 T2), parked under testdata/spine/hf/. T5 moves it to pkg/hf/ with `git mv`,
-// unchanged. An httptest server plays the Hugging Face Hub from the recordings in testdata/hf/
+// Spine test (P01 T2; v0.5's optional files, P07 T2), parked under testdata/spine/hf/. P07's T4 moves it to
+// pkg/hf/ with `git mv`, in place of the one there, unchanged. An httptest server plays the Hugging Face Hub from the recordings in testdata/hf/
 // (hack/record-hf-fixture.py); every model hf.Client returns must equal what internal/hffixture
 // (an independent implementation of the same contract) derives from the same files.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,6 +20,7 @@ import (
 	"github.com/ryanymt/podserve/internal/hffixture"
 	"github.com/ryanymt/podserve/pkg/hf"
 	"github.com/ryanymt/podserve/pkg/platform"
+	"github.com/ryanymt/podserve/pkg/profile"
 )
 
 type fakeHub struct {
@@ -25,6 +28,7 @@ type fakeHub struct {
 	fixtures map[string]*hffixture.Fixture // by repo
 	requests []string                      // "AUTH METHOD PATH" ("-" when no Authorization header)
 	failInfo int                           // when non-zero, the model-info call returns this status
+	failFile map[string]int                // the status to answer for a file of any repo, by its name
 	t        *testing.T
 }
 
@@ -74,14 +78,24 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(f.InfoJSON)
 	// /ORG/MODEL/resolve/SHA/FILE
-	case len(parts) == 5 && parts[2] == "resolve":
+	// /ORG/MODEL/resolve/SHA/FOLDER/config.json
+	case len(parts) >= 5 && parts[2] == "resolve":
 		f, ok := h.fixtures[parts[0]+"/"+parts[1]]
 		if !ok || parts[3] != f.Info.SHA {
 			http.NotFound(w, r)
 			return
 		}
-		switch parts[4] {
+		name := strings.Join(parts[4:], "/")
+		if status := h.failFile[name]; status != 0 {
+			w.WriteHeader(status)
+			return
+		}
+		switch name {
 		case "config.json":
+			if f.ConfigJSON == nil && f.Meta.ConfigStatus == http.StatusNotFound { // recorded: no such file
+				http.NotFound(w, r)
+				return
+			}
 			if f.ConfigJSON == nil {
 				http.Error(w, "Access to model is restricted", http.StatusUnauthorized)
 				return
@@ -94,7 +108,12 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			w.Write(f.IndexJSON)
 		default:
-			http.NotFound(w, r)
+			b, ok := f.Extra[name]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Write(b)
 		}
 	default:
 		http.NotFound(w, r)
@@ -134,9 +153,17 @@ func TestEveryFixtureMatchesTheReference(t *testing.T) {
 				}
 			}
 			reqs := hub.reset()
+			if want.Gated && len(reqs) != 1 {
+				t.Errorf("a gated model without a token makes one request, the model info; got %v", reqs)
+			}
+			listed := map[string]bool{}
+			for _, file := range want.Files {
+				listed[file.Name] = true
+			}
 			for _, r := range reqs {
-				if strings.HasSuffix(r, "/config.json") && want.Gated {
-					t.Errorf("config.json requested for a gated model without a token: %s", r)
+				_, name, ok := strings.Cut(r, "/resolve/"+f.Info.SHA+"/")
+				if ok && name != "config.json" && !listed[name] {
+					t.Errorf("%s requested, which the revision doesn't list", name)
 				}
 				if !strings.HasPrefix(r, "- ") {
 					t.Errorf("sent an Authorization header with no token: %s", r)
@@ -233,6 +260,240 @@ func TestFetchScratchBytes(t *testing.T) {
 		want := first + second
 		if got := hf.FetchScratchBytes(m); got != want || got == 0 {
 			t.Errorf("%s: FetchScratchBytes = %d, want %d", repo, got, want)
+		}
+	}
+}
+
+// ---- v0.5: the files detection reads (P07 T4) -----------------------------------------------------
+
+const madeSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// addModel puts a made-up model into the hub: its config.json, and the other files by name. A file in
+// listed is among the siblings with nothing recorded, so the hub answers 404 for it.
+func (h *fakeHub) addModel(t *testing.T, repo, config string, files map[string]string, listed ...string) {
+	t.Helper()
+	f := &hffixture.Fixture{ConfigJSON: []byte(config), Extra: map[string][]byte{}}
+	names := append([]string{"config.json", "model.safetensors"}, listed...)
+	for name, body := range files {
+		f.Extra[name] = []byte(body)
+		names = append(names, name)
+	}
+	var siblings []map[string]any
+	for _, n := range names {
+		siblings = append(siblings, map[string]any{"rfilename": n, "size": 10})
+	}
+	var err error
+	if f.InfoJSON, err = json.Marshal(map[string]any{"id": repo, "sha": madeSHA, "gated": false, "siblings": siblings}); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(f.InfoJSON, &f.Info); err != nil {
+		t.Fatal(err)
+	}
+	h.fixtures[repo] = f
+}
+
+// fileRequests are the files requested, in order.
+func fileRequests(reqs []string) []string {
+	var out []string
+	for _, r := range reqs {
+		if _, name, ok := strings.Cut(r, "/resolve/"+madeSHA+"/"); ok {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+const (
+	poolingModules = `[{"idx":0,"name":"0","path":"","type":"sentence_transformers.models.Transformer"},
+		{"idx":1,"name":"1","path":"1_Pooling","type":"sentence_transformers.models.Pooling"}]`
+	poolingFile = "1_Pooling/config.json"
+)
+
+func embedder() map[string]string {
+	return map[string]string{
+		"chat_template.jinja":       "{{ messages }}\n",
+		"tokenizer_config.json":     `{"model_max_length": 8192, "chat_template": "from the tokenizer"}`,
+		"modules.json":              poolingModules,
+		"sentence_bert_config.json": `{"max_seq_length": 512}`,
+		poolingFile:                 `{"word_embedding_dimension": 384, "pooling_mode_mean_tokens": true, "pooling_mode_cls_token": false}`,
+	}
+}
+
+func TestOptionalFiles(t *testing.T) {
+	hub, srv := newFakeHub(t)
+	hub.addModel(t, "made/embedder", `{"architectures":["BertModel"]}`, embedder())
+	got, err := client(srv, "hf_test").Model(context.Background(), "made/embedder", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ChatTemplate != "{{ messages }}\n" || got.TokenizerMaxLength != 8192 || got.MaxSeqLength != 512 ||
+		!reflect.DeepEqual(got.PoolingModes, []string{"mean_tokens"}) || len(got.Modules) != 2 || got.Modules[1].Path != "1_Pooling" {
+		t.Errorf("got %+v", got)
+	}
+	reqs := hub.reset()
+	want := []string{"config.json", "chat_template.jinja", "tokenizer_config.json", "modules.json", "sentence_bert_config.json", poolingFile}
+	if files := fileRequests(reqs); !reflect.DeepEqual(files, want) {
+		t.Errorf("requested %v, want %v", files, want)
+	}
+	for _, r := range reqs {
+		if !strings.HasPrefix(r, "Bearer hf_test ") {
+			t.Errorf("request without the token: %s", r)
+		}
+	}
+}
+
+// A listed file that answers 404 counts as absent; one the revision doesn't list isn't asked for.
+func TestOptionalFilesAbsent(t *testing.T) {
+	hub, srv := newFakeHub(t)
+	hub.addModel(t, "made/plain", `{"architectures":["LlamaForCausalLM"]}`, nil)
+	hub.addModel(t, "made/missing", `{"architectures":["LlamaForCausalLM"]}`, map[string]string{"modules.json": poolingModules},
+		"chat_template.jinja", "tokenizer_config.json", "sentence_bert_config.json", poolingFile)
+	for repo, requests := range map[string]int{"made/plain": 1, "made/missing": 6} {
+		hub.reset()
+		got, err := client(srv, "").Model(context.Background(), repo, "main")
+		if err != nil {
+			t.Fatalf("%s: %v", repo, err)
+		}
+		if got.ChatTemplate != "" || got.TokenizerMaxLength != 0 || got.MaxSeqLength != 0 || got.PoolingModes != nil {
+			t.Errorf("%s: got %+v", repo, got)
+		}
+		if files := fileRequests(hub.reset()); len(files) != requests {
+			t.Errorf("%s: requested %v, want %d files", repo, files, requests)
+		}
+	}
+}
+
+func TestOptionalFilesThatFail(t *testing.T) {
+	for name := range embedder() {
+		for status, want := range map[int]error{http.StatusUnauthorized: hf.ErrAccessDenied, http.StatusForbidden: hf.ErrAccessDenied, http.StatusBadGateway: nil} {
+			hub, srv := newFakeHub(t)
+			hub.addModel(t, "made/embedder", `{"architectures":["BertModel"]}`, embedder())
+			hub.failFile = map[string]int{name: status}
+			_, err := client(srv, "hf_test").Model(context.Background(), "made/embedder", "main")
+			switch {
+			case err == nil || !strings.Contains(err.Error(), "/resolve/"+madeSHA+"/"+name):
+				t.Errorf("%s answering %d: want an error naming it, got %v", name, status, err)
+			case want != nil && !errors.Is(err, want):
+				t.Errorf("%s answering %d: want %v, got %v", name, status, want, err)
+			case want == nil && (errors.Is(err, hf.ErrAccessDenied) || !strings.Contains(err.Error(), "502")):
+				t.Errorf("%s answering %d: want an error with the status, got %v", name, status, err)
+			}
+		}
+		if strings.HasSuffix(name, ".jinja") { // a template is any text
+			continue
+		}
+		hub, srv := newFakeHub(t)
+		files := embedder()
+		files[name] = "version https://git-lfs.github.com/spec/v1"
+		hub.addModel(t, "made/embedder", `{"architectures":["BertModel"]}`, files)
+		if _, err := client(srv, "").Model(context.Background(), "made/embedder", "main"); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s that isn't JSON: want an error naming it, got %v", name, err)
+		}
+	}
+}
+
+func TestChatTemplateAndTokenizerLength(t *testing.T) {
+	const named = `{"chat_template": [{"name": "default", "template": "D"}, {"name": "rag", "template": "R"}%s]}`
+	for _, c := range []struct {
+		name, tokenizer, jinja string
+		template               string
+		length                 int
+	}{
+		{"a string", `{"chat_template": "S", "model_max_length": 4096}`, "", "S", 4096},
+		{"the file wins", `{"chat_template": "S"}`, "J", "J", 0},
+		{"named, with one for tools", fmt.Sprintf(named, `, {"name": "tool_use", "template": "T"}`), "", "T", 0},
+		{"named, without", fmt.Sprintf(named, ""), "", "D", 0},
+		{"named, neither", `{"chat_template": [{"name": "rag", "template": "R"}]}`, "", "", 0},
+		{"null", `{"chat_template": null, "model_max_length": null}`, "", "", 0},
+		{"no limit, as transformers writes it", `{"model_max_length": 1000000000000000019884624838656}`, "", "", 0},
+		{"the largest", `{"model_max_length": 2147483647}`, "", "", 2147483647},
+		{"above it", `{"model_max_length": 2147483648}`, "", "", 0},
+		{"zero", `{"model_max_length": 0}`, "", "", 0},
+		{"a string length", `{"model_max_length": "4096"}`, "", "", 0},
+	} {
+		hub, srv := newFakeHub(t)
+		files := map[string]string{"tokenizer_config.json": c.tokenizer}
+		if c.jinja != "" {
+			files["chat_template.jinja"] = c.jinja
+		}
+		hub.addModel(t, "made/m", `{}`, files)
+		got, err := client(srv, "").Model(context.Background(), "made/m", "main")
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got.ChatTemplate != c.template || got.TokenizerMaxLength != c.length {
+			t.Errorf("%s: template %q, length %d; want %q, %d", c.name, got.ChatTemplate, got.TokenizerMaxLength, c.template, c.length)
+		}
+	}
+}
+
+func TestPoolingSettings(t *testing.T) {
+	module := func(typ, path string) string {
+		return fmt.Sprintf(`[{"idx":0,"path":"","type":"sentence_transformers.models.Transformer"},{"idx":1,"path":%q,"type":%q}]`, path, typ)
+	}
+	const pooling = "sentence_transformers.models.Pooling"
+	for _, c := range []struct {
+		name, modules, file, settings string
+		want                          []string
+		asked                         bool
+	}{
+		{"two modes, sorted", module(pooling, "1_Pooling"), poolingFile, `{"pooling_mode_mean_tokens": true, "pooling_mode_cls_token": true}`, []string{"cls_token", "mean_tokens"}, true},
+		{"the newer key", module(pooling, "1_Pooling"), poolingFile, `{"pooling_mode": "lasttoken"}`, []string{"lasttoken"}, true},
+		{"the newer key, a list", module(pooling, "1_Pooling"), poolingFile, `{"pooling_mode": ["mean", "cls"]}`, []string{"cls", "mean"}, true},
+		{"none on", module(pooling, "1_Pooling"), poolingFile, `{"pooling_mode_mean_tokens": false}`, nil, true},
+		{"another module", module("sentence_transformers.models.Dense", "2_Dense"), "2_Dense/config.json", `{"pooling_mode_mean_tokens": true}`, nil, false},
+		{"a path out of the repo", module(pooling, "../other"), "../other/config.json", `{"pooling_mode_mean_tokens": true}`, nil, false},
+		{"a nested path", module(pooling, "a/b"), "a/b/config.json", `{"pooling_mode_mean_tokens": true}`, nil, false},
+	} {
+		hub, srv := newFakeHub(t)
+		hub.addModel(t, "made/m", `{}`, map[string]string{"modules.json": c.modules, c.file: c.settings})
+		got, err := client(srv, "").Model(context.Background(), "made/m", "main")
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if !reflect.DeepEqual(got.PoolingModes, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got.PoolingModes, c.want)
+		}
+		files := fileRequests(hub.reset())
+		if asked := len(files) == 3; asked != c.asked {
+			t.Errorf("%s: requested %v", c.name, files)
+		}
+	}
+}
+
+// The recordings cover the common formats; these are the rest of the contract's rules.
+func TestParseConfigV05(t *testing.T) {
+	for _, c := range []struct {
+		name, config string
+		labels       int
+		method       string
+		quant        profile.Quant
+	}{
+		{"num_labels", `{"num_labels": 1, "id2label": {"0": "a", "1": "b"}}`, 1, "", profile.Quant{}},
+		{"id2label", `{"id2label": {"0": "a", "1": "b"}}`, 2, "", profile.Quant{}},
+		{"labels in text_config", `{"text_config": {"id2label": {"0": "a"}}}`, 1, "", profile.Quant{}},
+		{"compression_config", `{"compression_config": {"quant_method": "compressed-tensors", "format": "dense"}}`, 0, "compressed-tensors", profile.Quant{Format: "dense"}},
+		{"quantization_config first", `{"compression_config": {"quant_method": "x"}, "quantization_config": {"quant_method": "awq", "bits": 4}}`, 0, "awq", profile.Quant{Bits: 4}},
+		{"in text_config", `{"text_config": {"quantization_config": {"quant_method": "gptq", "bits": 8}}}`, 0, "gptq", profile.Quant{Bits: 8}},
+		{"sparse", `{"quantization_config": {"sparsity_config": {"format": "sparse-bitmask"}}}`, 0, "", profile.Quant{Sparse: true}},
+		{"dense sparsity", `{"quantization_config": {"sparsity_config": {"format": "dense"}}}`, 0, "", profile.Quant{}},
+		{"groups", `{"quantization_config": {"config_groups": {
+			"group_1": {"weights": {"num_bits": 8, "type": "int"}, "input_activations": {"num_bits": 4}},
+			"group_0": {"weights": {"num_bits": 4, "type": "int"}, "input_activations": {"num_bits": 8}}}}}`, 0, "",
+			profile.Quant{Bits: 4, Type: "int", Mixed: true, ActivationBits: 4}},
+		{"groups alike", `{"quantization_config": {"config_groups": {
+			"a": {"weights": {"num_bits": 8, "type": "float"}, "input_activations": null},
+			"b": {"weights": {"num_bits": 8, "type": "float"}}}}}`, 0, "", profile.Quant{Bits: 8, Type: "float"}},
+	} {
+		got, err := hf.ParseConfig([]byte(c.config))
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		if got.NumLabels != c.labels || got.QuantMethod != c.method || got.Quant != c.quant {
+			t.Errorf("%s: labels %d, method %q, quant %+v; want %d, %q, %+v", c.name, got.NumLabels, got.QuantMethod, got.Quant, c.labels, c.method, c.quant)
 		}
 	}
 }

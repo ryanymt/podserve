@@ -1,0 +1,17 @@
+args: ["plan", "hf://llamafactory/tiny-random-Llama-3-lora", "-o", "json"]
+exit: 3
+--- stdout
+{
+  "model": {
+    "repo": "llamafactory/tiny-random-Llama-3-lora",
+    "revision": "513b1e6c2e19c73f92644a352b62dd28eb63c980",
+    "pipelineTag": "",
+    "license": "apache-2.0",
+    "gated": false
+  },
+  "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter without its base model; podserve serves whole models only"
+  }
+}
+--- stderr

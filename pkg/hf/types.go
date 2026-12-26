@@ -8,6 +8,12 @@
 //	       pipeline_tag, cardData.license
 //	GET {BaseURL}/{repo}/resolve/{sha}/config.json
 //	GET {BaseURL}/{repo}/resolve/{sha}/model.safetensors.index.json   (only when listed in siblings)
+//	and from v0.5, each only when listed in siblings:
+//	GET {BaseURL}/{repo}/resolve/{sha}/chat_template.jinja
+//	GET {BaseURL}/{repo}/resolve/{sha}/tokenizer_config.json
+//	GET {BaseURL}/{repo}/resolve/{sha}/modules.json
+//	GET {BaseURL}/{repo}/resolve/{sha}/sentence_bert_config.json
+//	GET {BaseURL}/{repo}/resolve/{sha}/{FOLDER}/config.json            (the Pooling module's settings)
 //
 // With a token, every request carries "Authorization: Bearer <token>". Responses are recorded under
 // testdata/hf/<org>__<model>/ (info.json, config.json, index.json) for the tests.
@@ -54,3 +60,27 @@ var (
 //   - IndexWeightFiles: the sorted, distinct values of the index's weight_map; nil with no index.
 //   - Files: every sibling with its size, in the Hub's order.
 //   - Any other non-2xx status is an error that includes the status code and URL.
+//
+// v0.5 (P07 T4; pinned by testdata/spine/hf/client_test.go). The files above are optional: one that the
+// revision doesn't list is never requested, a listed one that answers 404 counts as absent, and any other
+// non-2xx status is an error as above (401 and 403: ErrAccessDenied). A gated model without a token still
+// makes one request, the model info. After config.json and the index, in the order above:
+//   - ChatTemplate: chat_template.jinja's text as it is; without that file, tokenizer_config.json's
+//     chat_template, which is a string, or a list of {"name", "template"}: the one named "tool_use", else
+//     "default", else "".
+//   - TokenizerMaxLength: tokenizer_config.json's model_max_length, a number from 1 to 2147483647; anything
+//     else is 0.
+//   - Modules: modules.json's entries, type and path, in order; nil for none.
+//   - PoolingModes: from the settings of profile.PoolingModule(Modules), at its ConfigFile(): the name of each
+//     "pooling_mode_<NAME>" key that is true, and "pooling_mode", a string or a list of strings; sorted, nil
+//     for none. The file isn't requested when ConfigFile() is "".
+//   - MaxSeqLength: sentence_bert_config.json's max_seq_length, above 0; else 0.
+//   - A listed optional file that isn't the JSON expected is an error naming it: podserve must not serve an
+//     embedding model with settings it couldn't read.
+//   - Config.NumLabels: num_labels, else the number of id2label's entries, else 0 (same lookup: the top
+//     level, then text_config).
+//   - Config.QuantMethod and Config.Quant come from quantization_config, or compression_config when there is
+//     none (same lookup). Quant: Bits from bits; Format from format; Sparse when sparsity_config.format is
+//     set and not "" or "dense". With config_groups, in the order of the groups' names: Bits and Type from the
+//     first group's weights.num_bits and weights.type, Mixed when another group's differ, ActivationBits the
+//     smallest input_activations.num_bits above 0.

@@ -17,7 +17,7 @@
      "gpus": 1,
      "machineType": "g2-standard-8",
      "memory": "24Gi",
-     "snapshotMemory": "28Gi"
+     "snapshotMemory": "24Gi"
     },
     "tensorParallelSize": 1,
     "tokenCapacity": 18114,
@@ -138,7 +138,7 @@
      "gpus": 1,
      "machineType": "g2-standard-8",
      "memory": "24Gi",
-     "snapshotMemory": "28Gi"
+     "snapshotMemory": "24Gi"
     },
     "tensorParallelSize": 1,
     "tokenCapacity": 508023,
@@ -163,7 +163,7 @@
      "gpus": 1,
      "machineType": "g2-standard-8",
      "memory": "24Gi",
-     "snapshotMemory": "28Gi"
+     "snapshotMemory": "24Gi"
     },
     "tensorParallelSize": 1,
     "tokenCapacity": 65212,
@@ -237,7 +237,7 @@
      "gpus": 1,
      "machineType": "g2-standard-8",
      "memory": "24Gi",
-     "snapshotMemory": "28Gi"
+     "snapshotMemory": "24Gi"
     },
     "tensorParallelSize": 1,
     "tokenCapacity": 20433,
@@ -295,7 +295,7 @@
      "gpus": 1,
      "machineType": "g2-standard-8",
      "memory": "24Gi",
-     "snapshotMemory": "28Gi"
+     "snapshotMemory": "24Gi"
     },
     "tensorParallelSize": 1,
     "tokenCapacity": 501967,
@@ -346,7 +346,7 @@
      "gpus": 1,
      "machineType": "g2-standard-8",
      "memory": "24Gi",
-     "snapshotMemory": "28Gi"
+     "snapshotMemory": "24Gi"
     },
     "tensorParallelSize": 1,
     "tokenCapacity": 18114,

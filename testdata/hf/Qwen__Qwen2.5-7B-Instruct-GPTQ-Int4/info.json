@@ -1,0 +1,59 @@
+{
+ "cardData": {
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "Qwen/Qwen2.5-7B-Instruct-GPTQ-Int4",
+ "pipeline_tag": "text-generation",
+ "sha": "e9c932ac1893a49ae0fc497ad6e1e86e2e39af20",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1561
+  },
+  {
+   "rfilename": "LICENSE",
+   "size": 11343
+  },
+  {
+   "rfilename": "README.md",
+   "size": 6389
+  },
+  {
+   "rfilename": "config.json",
+   "size": 1262
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 243
+  },
+  {
+   "rfilename": "merges.txt",
+   "size": 1671853
+  },
+  {
+   "rfilename": "model-00001-of-00002.safetensors",
+   "size": 3999234216
+  },
+  {
+   "rfilename": "model-00002-of-00002.safetensors",
+   "size": 1576146928
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 75421
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 7031645
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 7305
+  },
+  {
+   "rfilename": "vocab.json",
+   "size": 2776833
+  }
+ ]
+}

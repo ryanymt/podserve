@@ -33,6 +33,27 @@ func minI64(a, b int64) int64 {
 	return b
 }
 
+// reserveMiB is what stays free on each GPU beside the weights and the KV cache (docs/design/profile.md
+// "The reserve"), by kind, GPU count t and hidden size. One number serves both the fit and the sizes.
+// A kind of "" is a text model: v0.4's Results had no kind. P07 T1 measured the numbers.
+func reserveMiB(k Kind, gpus, hidden int) int64 {
+	switch k {
+	case KindVision:
+		return ReserveVisionMiB
+	case KindEmbed, KindRerank:
+		return ReservePoolingMiB
+	}
+	// Text: activations split under tensor parallelism, so two GPUs need less; a model wider than
+	// WideHiddenSize keeps more of a single GPU to itself.
+	if gpus == 2 {
+		return ReserveTextTwoMiB
+	}
+	if gpus == 1 && hidden > WideHiddenSize {
+		return ReserveTextWideMiB
+	}
+	return ReserveTextMiB
+}
+
 // weightFiles picks the weight files of one revision: with an index, exactly the indexed names (a
 // name missing from the revision is INVALID_CONFIG); without one, every top-level .safetensors
 // file. So a repo with both a consolidated.safetensors and an indexed model-*.safetensors set

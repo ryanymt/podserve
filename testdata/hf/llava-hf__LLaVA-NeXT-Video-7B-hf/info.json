@@ -1,0 +1,83 @@
+{
+ "cardData": {
+  "license": "llama2"
+ },
+ "gated": false,
+ "id": "llava-hf/LLaVA-NeXT-Video-7B-hf",
+ "pipeline_tag": "video-text-to-text",
+ "sha": "f417d9edeb69a9eaa88283780332d00ce3c66593",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "README.md",
+   "size": 8969
+  },
+  {
+   "rfilename": "added_tokens.json",
+   "size": 43
+  },
+  {
+   "rfilename": "chat_template.json",
+   "size": 838
+  },
+  {
+   "rfilename": "config.json",
+   "size": 1414
+  },
+  {
+   "rfilename": "demo.png",
+   "size": 207895
+  },
+  {
+   "rfilename": "generation_config.json",
+   "size": 137
+  },
+  {
+   "rfilename": "model-00001-of-00003.safetensors",
+   "size": 4992938952
+  },
+  {
+   "rfilename": "model-00002-of-00003.safetensors",
+   "size": 4957878552
+  },
+  {
+   "rfilename": "model-00003-of-00003.safetensors",
+   "size": 4176137496
+  },
+  {
+   "rfilename": "model.safetensors.index.json",
+   "size": 70185
+  },
+  {
+   "rfilename": "preprocessor_config.json",
+   "size": 741
+  },
+  {
+   "rfilename": "processor_config.json",
+   "size": 209
+  },
+  {
+   "rfilename": "special_tokens_map.json",
+   "size": 552
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 1843172
+  },
+  {
+   "rfilename": "tokenizer.model",
+   "size": 499723
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 1506
+  },
+  {
+   "rfilename": "video_preprocessor_config.json",
+   "size": 1077
+  }
+ ]
+}

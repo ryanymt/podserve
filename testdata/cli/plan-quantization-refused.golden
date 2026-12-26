@@ -1,0 +1,5 @@
+args: ["plan", "hf://unsloth/Qwen3-8B-bnb-4bit"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve unsloth/Qwen3-8B-bnb-4bit: its weights are quantised as bitsandbytes; podserve serves awq (4-bit), gptq (4- and 8-bit), fp8, compressed-tensors (4- and 8-bit int, 8-bit float) and gpt-oss's mxfp4 only (UNSUPPORTED_QUANTIZATION)

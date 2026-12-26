@@ -57,7 +57,7 @@ resource "google_storage_bucket_iam_member" "snapshots" {
 }
 
 resource "google_secret_manager_secret_iam_member" "fetch" {
-  secret_id = google_secret_manager_secret.hf_token.id
+  secret_id = local.hf_token_secret
   role      = "roles/secretmanager.secretAccessor"
   member    = "${local.wif}/podserve-fetch"
 
@@ -67,7 +67,7 @@ resource "google_secret_manager_secret_iam_member" "fetch" {
 # The operator reads the HF token itself, to plan gated models against the Hub; the fetch Job reads
 # the secret independently under podserve-fetch (v0.2, D9).
 resource "google_secret_manager_secret_iam_member" "operator" {
-  secret_id = google_secret_manager_secret.hf_token.id
+  secret_id = local.hf_token_secret
   role      = "roles/secretmanager.secretAccessor"
   member    = "${local.wif}/podserve-operator"
 

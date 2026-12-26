@@ -47,7 +47,14 @@ type Fixture struct {
 	InfoJSON   []byte
 	ConfigJSON []byte // nil when the Hub refused config.json
 	IndexJSON  []byte // nil when the repo has no index
+	// Extra are the other recorded files, by their name in the repo (v0.5, P07 T2): tokenizer_config.json,
+	// chat_template.jinja, modules.json, sentence_bert_config.json and a Pooling module's config.json. A
+	// file the repo lists and Extra lacks wasn't recorded; the fakes answer 404 for it, as for a missing one.
+	Extra map[string][]byte
 }
+
+// optional are Extra's names at the top of a repo.
+var optional = []string{"tokenizer_config.json", "chat_template.jinja", "modules.json", "sentence_bert_config.json"}
 
 // Root is the repo's testdata/hf directory, found by walking up from the working directory to go.mod.
 func Root() (string, error) {
@@ -93,6 +100,17 @@ func Load(repo string) (*Fixture, error) {
 	}
 	if b, err := os.ReadFile(filepath.Join(d, "index.json")); err == nil {
 		f.IndexJSON = b
+	}
+	f.Extra = map[string][]byte{}
+	names := append([]string{}, optional...)
+	nested, _ := filepath.Glob(filepath.Join(d, "*", "config.json"))
+	for _, n := range nested {
+		names = append(names, filepath.Base(filepath.Dir(n))+"/config.json")
+	}
+	for _, n := range names {
+		if b, err := os.ReadFile(filepath.Join(d, filepath.FromSlash(n))); err == nil {
+			f.Extra[n] = b
+		}
 	}
 	return f, nil
 }
@@ -155,7 +173,89 @@ func (f *Fixture) Model(withToken bool) (profile.Model, error) {
 		}
 		m.Config = c
 	}
-	return m, nil
+	if m.Gated && !withToken {
+		return m, nil
+	}
+	return m, f.extras(&m)
+}
+
+// extras fills what v0.5 reads from the repo's other files (pkg/hf/types.go).
+func (f *Fixture) extras(m *profile.Model) error {
+	read := func(name string, v any) error {
+		b, ok := f.Extra[name]
+		if !ok {
+			return nil
+		}
+		if err := json.Unmarshal(b, v); err != nil {
+			return fmt.Errorf("%s/%s: %w", f.Dir, name, err)
+		}
+		return nil
+	}
+	var tok struct {
+		Max      any `json:"model_max_length"`
+		Template any `json:"chat_template"`
+	}
+	if err := read("tokenizer_config.json", &tok); err != nil {
+		return err
+	}
+	if n, ok := tok.Max.(float64); ok && n >= 1 && n <= 1<<31-1 {
+		m.TokenizerMaxLength = int(n)
+	}
+	switch t := tok.Template.(type) {
+	case string:
+		m.ChatTemplate = t
+	case []any: // named templates: tool_use, else default
+		named := map[string]string{}
+		for _, e := range t {
+			if o, ok := e.(map[string]any); ok {
+				name, _ := o["name"].(string)
+				named[name], _ = o["template"].(string)
+			}
+		}
+		if m.ChatTemplate = named["tool_use"]; m.ChatTemplate == "" {
+			m.ChatTemplate = named["default"]
+		}
+	}
+	if b, ok := f.Extra["chat_template.jinja"]; ok {
+		m.ChatTemplate = string(b)
+	}
+	if err := read("modules.json", &m.Modules); err != nil {
+		return err
+	}
+	var sbert struct {
+		Max int `json:"max_seq_length"`
+	}
+	if err := read("sentence_bert_config.json", &sbert); err != nil {
+		return err
+	}
+	m.MaxSeqLength = sbert.Max
+	for _, mod := range m.Modules {
+		if !strings.HasSuffix(mod.Type, ".Pooling") {
+			continue
+		}
+		var pooling map[string]any
+		if err := read(mod.Path+"/config.json", &pooling); err != nil {
+			return err
+		}
+		for k, v := range pooling {
+			if mode, ok := strings.CutPrefix(k, "pooling_mode_"); ok && v == true {
+				m.PoolingModes = append(m.PoolingModes, mode)
+			}
+		}
+		switch v := pooling["pooling_mode"].(type) {
+		case string:
+			m.PoolingModes = append(m.PoolingModes, v)
+		case []any:
+			for _, e := range v {
+				if s, ok := e.(string); ok {
+					m.PoolingModes = append(m.PoolingModes, s)
+				}
+			}
+		}
+		sort.Strings(m.PoolingModes)
+		break
+	}
+	return nil
 }
 
 // ParseConfig maps config.json to profile.Config with the alias table (pkg/hf/types.go).
@@ -206,8 +306,49 @@ func ParseConfig(data []byte) (*profile.Config, error) {
 			}
 		}
 	}
-	if q, ok := lookup("quantization_config").(map[string]any); ok {
+	if q, ok := lookup("quantization_config", "compression_config").(map[string]any); ok {
 		c.QuantMethod, _ = q["quant_method"].(string)
+		c.Quant = parseQuant(q)
+	}
+	if c.NumLabels = num("num_labels"); c.NumLabels == 0 {
+		if labels, ok := lookup("id2label").(map[string]any); ok {
+			c.NumLabels = len(labels)
+		}
 	}
 	return c, nil
+}
+
+// parseQuant reads quantization_config beside its method (docs/design/profile.md "Quantised checkpoints").
+func parseQuant(q map[string]any) profile.Quant {
+	var out profile.Quant
+	if n, ok := q["bits"].(float64); ok {
+		out.Bits = int(n)
+	}
+	out.Format, _ = q["format"].(string)
+	if s, ok := q["sparsity_config"].(map[string]any); ok {
+		format, _ := s["format"].(string)
+		out.Sparse = format != "" && format != "dense"
+	}
+	groups, _ := q["config_groups"].(map[string]any)
+	names := make([]string, 0, len(groups))
+	for n := range groups {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for i, n := range names {
+		g, _ := groups[n].(map[string]any)
+		w, _ := g["weights"].(map[string]any)
+		bits, _ := w["num_bits"].(float64)
+		typ, _ := w["type"].(string)
+		if i == 0 {
+			out.Bits, out.Type = int(bits), typ
+		} else if int(bits) != out.Bits || typ != out.Type {
+			out.Mixed = true
+		}
+		a, _ := g["input_activations"].(map[string]any)
+		if bits, _ := a["num_bits"].(float64); bits > 0 && (out.ActivationBits == 0 || int(bits) < out.ActivationBits) {
+			out.ActivationBits = int(bits)
+		}
+	}
+	return out
 }

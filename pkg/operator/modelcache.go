@@ -48,12 +48,18 @@ func (r *Reconciler) recordFetch(ctx context.Context, ms *v1alpha1.ModelService,
 		case v1alpha1.FetchFailed:
 			w.State, w.Code = v1alpha1.CacheFailed, st.Fetch.Code
 		case v1alpha1.FetchCopied:
-			w.State, w.Bytes = v1alpha1.CachePresent, state.Bytes
-		default: // cached or reused: present, and the bytes stay as they were
 			w.State = v1alpha1.CachePresent
-			if s.Weights != nil {
-				w.Bytes = s.Weights.Bytes
+			if state.Bytes > 0 {
+				w.Bytes = state.Bytes
 			}
+		default: // cached or reused: present
+			w.State = v1alpha1.CachePresent
+		}
+		if w.Bytes == 0 && s.Weights != nil {
+			// The recorded size stays through every outcome (v0.5): a revision's files never change,
+			// and a second model of it, or a redeploy after the Job has expired, fetches again and
+			// finds them there. A copied fetch with a size replaces it above.
+			w.Bytes = s.Weights.Bytes
 		}
 		if s.Weights != nil && s.Weights.State == w.State && s.Weights.Bytes == w.Bytes && s.Weights.Code == w.Code {
 			return // already as recorded: a fetch that runs for minutes writes once at each end, not at every poll

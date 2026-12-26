@@ -88,15 +88,38 @@ func printPlanText(out io.Writer, m profile.Model, res profile.Result, q *quota.
 	if m.Config != nil {
 		maxPos = m.Config.MaxPositionEmbeddings
 	}
+	if res.ModelMaxLen > 0 {
+		maxPos = res.ModelMaxLen
+	}
 	fmt.Fprintf(out, "%-14s%s @ %s (%s, %s)\n", "Model:", m.Repo, shortSHA(m.Revision), tag, license)
 	fmt.Fprintf(out, "%-14s%s (supported by vLLM %s)\n", "Architecture:", firstArch(m), catalog.VLLMVersion)
-	fmt.Fprintf(out, "%-14s%s GiB, served as %s\n", "Weights:", gib1(res.WeightsBytes), res.Dtype)
+	kind := res.Kind
+	if kind == "" {
+		kind = profile.KindText
+	}
+	fmt.Fprintf(out, "%-14s%s, served at %s\n", "Kind:", kind, kindEndpoint[kind])
+	if kind == profile.KindText || kind == profile.KindVision {
+		parser := res.ToolParser
+		if parser == "" {
+			parser = "off (podserve knows no tool-call format for this model)"
+		}
+		fmt.Fprintf(out, "%-14s%s\n", "Tool calls:", parser)
+	}
+	weights := gib1(res.WeightsBytes) + " GiB"
+	if res.Quantization != "" {
+		weights += ", " + res.Quantization
+	}
+	fmt.Fprintf(out, "%-14s%s, served as %s\n", "Weights:", weights, res.Dtype)
 	fmt.Fprintf(out, "%-14s%dx %s on %s (%s CPU, %s)\n", "GPU:",
 		res.GPUCount, res.GPUType, res.Shape.MachineType, res.Shape.CPU, res.Shape.Memory)
 	fmt.Fprintf(out, "%-14stensor-parallel %d\n", "Parallelism:", res.TensorParallelSize)
 	fmt.Fprintf(out, "%-14s%d tokens (model maximum %d)\n", "Context:", res.MaxModelLen, maxPos)
-	fmt.Fprintf(out, "%-14s%s GiB, %d tokens, %d sequence(s) at full context\n", "KV cache:",
-		gib1(res.KVCacheBytes), res.TokenCapacity, res.SeqsAtMaxLen)
+	if res.NoKVCache {
+		fmt.Fprintf(out, "%-14snone\n", "KV cache:")
+	} else {
+		fmt.Fprintf(out, "%-14s%s GiB, %d tokens, %d sequence(s) at full context\n", "KV cache:",
+			gib1(res.KVCacheBytes), res.TokenCapacity, res.SeqsAtMaxLen)
+	}
 	if res.Deployable {
 		fmt.Fprintf(out, "%-14syes\n", "Deployable:")
 	} else {
@@ -106,6 +129,14 @@ func printPlanText(out io.Writer, m profile.Model, res profile.Result, q *quota.
 	for _, w := range res.Warnings {
 		fmt.Fprintf(out, "warning: %s\n", w)
 	}
+}
+
+// kindEndpoint is where clients send requests to each kind (docs/design/cli.md, plan "Kind").
+var kindEndpoint = map[profile.Kind]string{
+	profile.KindText:   "/v1/chat/completions",
+	profile.KindVision: "/v1/chat/completions (images inside the request)",
+	profile.KindEmbed:  "/v1/embeddings",
+	profile.KindRerank: "/v1/rerank",
 }
 
 // firstArch is the model's first architecture, "" when config.json names none.

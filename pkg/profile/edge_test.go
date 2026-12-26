@@ -22,7 +22,7 @@ func edgeModel(heads, maxPos int) profile.Model {
 
 func TestShortModelGetsItsWholeContext(t *testing.T) {
 	cat, _ := profile.LoadCatalog(catalog.GPUsYAML)
-	r, err := profile.Plan(edgeModel(12, 512), profile.Request{}, cat, profile.LoadArchitectures(catalog.VLLMArchitectures))
+	r, err := profile.Plan(edgeModel(12, 512), profile.Request{}, cat, architectures(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,10 +35,19 @@ func TestNoShapeSuitsTheHeads(t *testing.T) {
 	cat, _ := profile.LoadCatalog(catalog.GPUsYAML)
 	// 3 heads with 3 KV heads: only 1 GPU is valid, so force 2 GPUs to leave no valid option.
 	_, err := profile.Plan(edgeModel(3, 2048), profile.Request{GPUCount: 2, GPUType: "nvidia-l4"}, cat,
-		profile.LoadArchitectures(catalog.VLLMArchitectures))
+		architectures(t))
 	var r *profile.Refusal
 	if !errors.As(err, &r) || r.Code != profile.DoesNotFit ||
 		r.Message != "needs about 0.3 GiB for weights; no catalogued GPU shape suits its 3 attention heads" {
 		t.Fatalf("got %v", err)
 	}
+}
+
+func architectures(t *testing.T) profile.Architectures {
+	t.Helper()
+	archs, err := profile.LoadArchitectures(catalog.VLLMArchitectures, catalog.KindsYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return archs
 }

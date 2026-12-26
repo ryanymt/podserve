@@ -1,0 +1,17 @@
+args: ["plan", "hf://intfloat/e5-small-v2", "--task=rerank", "-o", "json"]
+exit: 3
+--- stdout
+{
+  "model": {
+    "repo": "intfloat/e5-small-v2",
+    "revision": "ffb93f3bd4047442299a41ebb6fa998a38507c52",
+    "pipelineTag": "sentence-similarity",
+    "license": "mit",
+    "gated": false
+  },
+  "refusal": {
+    "code": "TASK_MISMATCH",
+    "message": "spec.model.task is rerank, but podserve serves BertModel only as embed"
+  }
+}
+--- stderr

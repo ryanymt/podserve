@@ -1,0 +1,134 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: embed-encoder
+  namespace: podserve
+  labels:
+    app.kubernetes.io/managed-by: podserve
+    app.kubernetes.io/component: server
+    podserve.dev/model: embed-encoder
+    podserve.dev/revision: ffb93f3bd4047442299a41ebb6fa998a38507c52
+  ownerReferences:
+  - apiVersion: podserve.dev/v1alpha1
+    kind: ModelService
+    name: embed-encoder
+    uid: 11111111-2222-3333-4444-555555555555
+    controller: true
+    blockOwnerDeletion: true
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      podserve.dev/model: embed-encoder
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: podserve
+        app.kubernetes.io/component: server
+        podserve.dev/model: embed-encoder
+        podserve.dev/revision: ffb93f3bd4047442299a41ebb6fa998a38507c52
+        pool.podserve.dev/embed-encoder: 'true'
+        podserve.dev/cache-key: k4fb61f26f9405fe1f6e6
+    spec:
+      serviceAccountName: podserve-model
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 25
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+        cloud.google.com/gke-accelerator-count: '1'
+        cloud.google.com/gke-gpu-driver-version: latest
+        cloud.google.com/gke-spot: 'true'
+      containers:
+      - name: vllm
+        image: us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+        command:
+        - python3
+        - -c
+        - '# The launcher''s fixture for render''s goldens and the CLI''s --dry-run test (P06 T2): it stands in for
+
+          # pkg/render/launcher/launcher.py, so that a change to the launcher changes no golden.
+
+          '
+        args:
+        - --env-hash=1d44e8365f8c
+        - --cache-bucket=podserve-cache-1c7cd944c28c
+        - --cache-key=k4fb61f26f9405fe1f6e6
+        - --read-ahead=RklYVFVSRTogdGhlIHJlYWQtYWhlYWQgbGlzdA==
+        - --kind=embed
+        - --
+        - vllm
+        - serve
+        - gs://my-project-podserve-models/models/hf/intfloat/e5-small-v2/ffb93f3bd4047442299a41ebb6fa998a38507c52/
+        - --load-format=runai_streamer
+        - --model-loader-extra-config={"concurrency":16,"memory_limit":4294967296}
+        - --cudagraph-capture-sizes
+        - '1'
+        - '2'
+        - '4'
+        - '8'
+        - '16'
+        - '32'
+        - '48'
+        - '64'
+        - '96'
+        - '128'
+        - '192'
+        - '256'
+        - '384'
+        - '512'
+        - --served-model-name=intfloat/e5-small-v2
+        - --tensor-parallel-size=1
+        - --max-model-len=512
+        - --gpu-memory-utilization=0.90
+        - --dtype=float16
+        - --runner=pooling
+        - --port=8000
+        env:
+        - name: HF_HUB_OFFLINE
+          value: '1'
+        - name: VLLM_CACHE_ROOT
+          value: /cache/vllm
+        - name: VLLM_HTTP_TIMEOUT_KEEP_ALIVE
+          value: "620"
+        ports:
+        - name: http
+          containerPort: 8000
+        - name: launcher
+          containerPort: 8081
+        resources:
+          requests:
+            cpu: '6'
+            memory: 24Gi
+            ephemeral-storage: 10Gi
+          limits:
+            nvidia.com/gpu: '1'
+        startupProbe:
+          httpGet:
+            path: /started
+            port: launcher
+          periodSeconds: 2
+          timeoutSeconds: 2
+          failureThreshold: 900
+        readinessProbe:
+          httpGet:
+            path: /
+            port: launcher
+          periodSeconds: 2
+          timeoutSeconds: 2
+          failureThreshold: 2
+        volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+        - name: cache
+          mountPath: /cache
+      volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: cache
+        emptyDir:
+          sizeLimit: 4Gi

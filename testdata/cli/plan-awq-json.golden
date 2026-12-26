@@ -1,0 +1,51 @@
+args: ["plan", "hf://Qwen/Qwen3-14B-AWQ", "-o", "json"]
+exit: 0
+--- stdout
+{
+  "model": {
+    "repo": "Qwen/Qwen3-14B-AWQ",
+    "revision": "31c69efc29464b6bb0aee1398b5a7b50a99340c3",
+    "pipelineTag": "text-generation",
+    "license": "apache-2.0",
+    "gated": false
+  },
+  "profile": {
+    "gpuType": "nvidia-l4",
+    "gpuCount": 1,
+    "shape": {
+      "gpus": 1,
+      "machineType": "g2-standard-8",
+      "cpu": "6",
+      "memory": "24Gi",
+      "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "dtype": "float16",
+    "maxModelLen": 40960,
+    "gpuMemoryPercent": 90,
+    "deployable": true,
+    "weightsBytes": 9976690240,
+    "kvBytesPerToken": 163840,
+    "kvCacheBytes": 8807500224,
+    "tokenCapacity": 53756,
+    "seqsAtMaxLen": 1,
+    "warnings": [],
+    "kind": "text",
+    "modelMaxLen": 40960,
+    "quantization": "awq 4-bit",
+    "toolParser": "hermes"
+  },
+  "quota": {
+    "verdict": "enough",
+    "project": "my-project",
+    "region": "us-central1",
+    "capacity": "spot",
+    "metric": "PREEMPTIBLE_NVIDIA_L4_GPUS",
+    "need": 1,
+    "limit": 16,
+    "usage": 0,
+    "free": 16,
+    "why": ""
+  }
+}
+--- stderr

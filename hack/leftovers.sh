@@ -4,7 +4,10 @@
 #   bash hack/leftovers.sh PROJECT [REGION]
 #
 # Expected by design: the Terraform state bucket <PROJECT>-podserve-tfstate (D-016), the project's
-# enabled APIs, and the budget (D-020; it lives on the billing account and isn't listed here).
+# enabled APIs, the budget (D-020; it lives on the billing account and isn't listed here), and the
+# Hugging Face token secret of the user's own — the one hf_token_secret_name names (v0.5, P07 D11),
+# which Terraform never deletes. podserve-hf-token, podserve's own secret, is a leftover: destroy
+# deleted it with the token in it.
 # Anything else is a leftover. Output is redacted for the record: project numbers and emails are
 # replaced, and service accounts are listed by display name.
 #

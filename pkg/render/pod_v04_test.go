@@ -45,7 +45,7 @@ func engineArgs(t *testing.T, c corev1.Container) (launcherArgs, engine []string
 }
 
 func TestCacheKeyOfTheGoldens(t *testing.T) {
-	want := map[string]string{"qwen3-8b.golden.yaml": "k196986ea991c911c2824", "qwen3-14b.golden.yaml": "k2c26ddd3ef01cdb44dbb"}
+	want := map[string]string{"qwen3-8b.golden.yaml": "kf65538cd3b06184f4c82", "qwen3-14b.golden.yaml": "k3684faa77818c7fb64a0"}
 	for _, c := range cases() {
 		key := render.CacheKey(c.in)
 		if key != want[c.golden] {
@@ -117,11 +117,11 @@ func TestCacheKeyCoversWhatIsCompiled(t *testing.T) {
 
 func TestEnvHashOnTheLaunchersCommandLine(t *testing.T) {
 	_, ctr, _ := vllmPod(t, cases()[0].in)
-	want := []corev1.EnvVar{{Name: "HF_HUB_OFFLINE", Value: "1"}, {Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}}
+	want := []corev1.EnvVar{{Name: "HF_HUB_OFFLINE", Value: "1"}, {Name: "VLLM_CACHE_ROOT", Value: "/cache/vllm"}, {Name: "VLLM_HTTP_TIMEOUT_KEEP_ALIVE", Value: "620"}}
 	if !reflect.DeepEqual(ctr.Env, want) {
 		t.Errorf("env %+v, want %+v", ctr.Env, want)
 	}
-	sum := sha256.Sum256([]byte("HF_HUB_OFFLINE=1\nVLLM_CACHE_ROOT=/cache/vllm\n"))
+	sum := sha256.Sum256([]byte("HF_HUB_OFFLINE=1\nVLLM_CACHE_ROOT=/cache/vllm\nVLLM_HTTP_TIMEOUT_KEEP_ALIVE=620\n"))
 	hash := hex.EncodeToString(sum[:])[:12]
 	if got := render.EnvHash(ctr.Env); got != hash {
 		t.Errorf("EnvHash = %q, want %q", got, hash)
@@ -138,6 +138,7 @@ func TestEveryLeverOffGivesV03sEngine(t *testing.T) {
 	in := withService(cases()[0].in)
 	in.Platform.Levers = platform.Levers{}
 	in.Platform.CacheBucket = ""
+	in.Profile.ToolParser = "" // tool calling is v0.5's (kinds_test.go)
 	_, ctr, ps := vllmPod(t, in)
 	launcherArgs, engine := engineArgs(t, ctr)
 	if len(launcherArgs) != 1 || !strings.HasPrefix(launcherArgs[0], "--env-hash=") {
@@ -149,7 +150,7 @@ func TestEveryLeverOffGivesV03sEngine(t *testing.T) {
 		`--model-loader-extra-config={"memory_limit":4294967296}`,
 		"--served-model-name=Qwen/Qwen3-8B",
 		"--tensor-parallel-size=1",
-		"--max-model-len=17408",
+		"--max-model-len=18432",
 		"--gpu-memory-utilization=0.90",
 		"--dtype=bfloat16",
 		"--port=8000",

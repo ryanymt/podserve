@@ -1,0 +1,14 @@
+args: ["plan", "hf://intfloat/e5-small-v2"]
+exit: 0
+--- stdout
+Model:        intfloat/e5-small-v2 @ ffb93f3bd404 (sentence-similarity, mit)
+Architecture: BertModel (supported by vLLM v0.32.0)
+Kind:         embed, served at /v1/embeddings
+Weights:      0.1 GiB, served as float16
+GPU:          1x nvidia-l4 on g2-standard-8 (6 CPU, 24Gi)
+Parallelism:  tensor-parallel 1
+Context:      512 tokens (model maximum 512)
+KV cache:     none
+Deployable:   yes
+Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project: limit 16, in use 0, free 16, need 1
+--- stderr

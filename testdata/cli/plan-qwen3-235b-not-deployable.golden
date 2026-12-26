@@ -3,11 +3,13 @@ exit: 0
 --- stdout
 Model:        Qwen/Qwen3-235B-A22B @ 8efa61729e24 (text-generation, apache-2.0)
 Architecture: Qwen3MoeForCausalLM (supported by vLLM v0.32.0)
+Kind:         text, served at /v1/chat/completions
+Tool calls:   off (podserve knows no tool-call format for this model)
 Weights:      437.9 GiB, served as bfloat16
 GPU:          8x nvidia-a100-80gb on a2-ultragpu-8g (90 CPU, 1200Gi)
 Parallelism:  tensor-parallel 8
 Context:      40960 tokens (model maximum 40960)
-KV cache:     112.0 GiB, 312292 tokens, 7 sequence(s) at full context
+KV cache:     113.2 GiB, 315778 tokens, 7 sequence(s) at full context
 Deployable:   no (podserve deploys nvidia-l4 only)
 Quota:        spot NVIDIA_A100_80GB_GPUS (no PREEMPTIBLE_NVIDIA_A100_80GB_GPUS quota) in us-central1, project my-project: limit 0, in use 0, free 0, need 8 (no quota)
 --- stderr

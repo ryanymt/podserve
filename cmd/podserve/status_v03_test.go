@@ -164,12 +164,12 @@ func TestListV03(t *testing.T) {
 	if code := e.run("list"); code != 0 {
 		t.Fatalf("exit %d\n%s", code, e.stderr.String())
 	}
-	want := "NAME      MODEL               REVISION      GPU           REPLICAS  PHASE    ENDPOINT\n" +
-		"asleep    hf://Qwen/Qwen3-8B  b968826d9c46  1x nvidia-l4  0/0       Idle     http://10.10.0.5/v1\n" +
-		"busy      hf://Qwen/Qwen3-8B  b968826d9c46  1x nvidia-l4  1/3       Ready    http://10.10.0.5/v1\n" +
-		"fetching  hf://Qwen/Qwen3-8B  b968826d9c46  1x nvidia-l4  -         Caching  -\n" +
-		"new       hf://Qwen/Qwen3-8B  -             -             -         -        -\n" +
-		"stopped   hf://Qwen/Qwen3-8B  b968826d9c46  1x nvidia-l4  0/0       Failed   -\n"
+	want := "NAME      MODEL               KIND  REVISION      GPU           REPLICAS  PHASE    ENDPOINT\n" +
+		"asleep    hf://Qwen/Qwen3-8B  text  b968826d9c46  1x nvidia-l4  0/0       Idle     http://10.10.0.5/v1\n" +
+		"busy      hf://Qwen/Qwen3-8B  text  b968826d9c46  1x nvidia-l4  1/3       Ready    http://10.10.0.5/v1\n" +
+		"fetching  hf://Qwen/Qwen3-8B  text  b968826d9c46  1x nvidia-l4  -         Caching  -\n" +
+		"new       hf://Qwen/Qwen3-8B  -     -             -             -         -        -\n" +
+		"stopped   hf://Qwen/Qwen3-8B  text  b968826d9c46  1x nvidia-l4  0/0       Failed   -\n"
 	if e.stdout.String() != want {
 		t.Errorf("list\n got:\n%s\nwant:\n%s", e.stdout.String(), want)
 	}
@@ -181,7 +181,7 @@ func TestListV03(t *testing.T) {
 	if err := json.Unmarshal(e.stdout.Bytes(), &rows); err != nil || len(rows) != 5 {
 		t.Fatalf("json: %v, %d rows", err, len(rows))
 	}
-	wantRow := map[string]any{"name": "busy", "source": "hf://Qwen/Qwen3-8B", "revision": "b968826d9c46", "gpuType": "nvidia-l4",
+	wantRow := map[string]any{"name": "busy", "source": "hf://Qwen/Qwen3-8B", "kind": "text", "quantization": "", "toolCallParser": "", "revision": "b968826d9c46", "gpuType": "nvidia-l4",
 		"gpuCount": 1.0, "replicas": 3.0, "readyReplicas": 1.0, "phase": "Ready", "endpoint": "http://10.10.0.5/v1"}
 	if !reflect.DeepEqual(rows[1], wantRow) {
 		t.Errorf("json row\n got: %v\nwant: %v", rows[1], wantRow)

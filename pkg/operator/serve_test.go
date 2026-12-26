@@ -228,7 +228,7 @@ func TestHTTPProber(t *testing.T) {
 	p := operator.HTTPProber(srv.Client())
 	ctx := context.Background()
 
-	if r := p.Probe(ctx, address, "Qwen/Qwen3-8B"); !r.Reached || r.Status != 200 {
+	if r := p.Probe(ctx, address, "text", "Qwen/Qwen3-8B"); !r.Reached || r.Status != 200 {
 		t.Errorf("200 from the model: want Reached, got %+v", r)
 	}
 	if len(got) != 1 || got[0] != (seen{"POST", "/v1/completions", "application/json", `{"model":"Qwen/Qwen3-8B","prompt":"ping","max_tokens":1}`}) {
@@ -248,7 +248,7 @@ func TestHTTPProber(t *testing.T) {
 		mu.Lock()
 		status, responder = c.status, c.responder
 		mu.Unlock()
-		r := p.Probe(ctx, address, "Qwen/Qwen3-8B")
+		r := p.Probe(ctx, address, "text", "Qwen/Qwen3-8B")
 		if r.Reached || r.Status != c.status || r.Message != c.want {
 			t.Errorf("%d (responder %v): got %+v, want not reached with %q", c.status, c.responder, r, c.want)
 		}
@@ -257,7 +257,7 @@ func TestHTTPProber(t *testing.T) {
 	dead, _ := net.Listen("tcp", "127.0.0.1:0")
 	deadAddr := dead.Addr().String()
 	dead.Close()
-	r := p.Probe(ctx, deadAddr, "Qwen/Qwen3-8B")
+	r := p.Probe(ctx, deadAddr, "text", "Qwen/Qwen3-8B")
 	if r.Reached || r.Status != 0 || !strings.HasPrefix(r.Message, "the gateway didn't answer: ") {
 		t.Errorf("nothing listening: got %+v", r)
 	}

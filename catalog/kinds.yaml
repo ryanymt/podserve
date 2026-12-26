@@ -1,0 +1,46 @@
+# The architectures podserve serves as something other than text (v0.5, P07 D2). Spine file (P07 T2); hand-kept.
+# docs/design/profile.md "What an architecture can be" has the rules; pkg/profile.LoadArchitectures reads it
+# beside vllm-<version>-architectures.txt, the text-generation table.
+#
+# vLLM's own tables can't be used as they are: its multimodal table mixes image, audio and video models. A name
+# goes here when it is in vLLM's table for the kind (pkg/profile's TestKindsAreInVLLMsTables checks it against
+# testdata/vllm-<version>-tables.txt), and a real repository's config.json has every field the memory formula
+# reads (hidden size, layers, heads and positions, top level or in text_config).
+#
+# Left out for that second reason, or because no public config could be read: Llava, LlavaNext, LlavaOnevision,
+# SmolVLM, Mistral3, Llama4, Cohere2Vision and Glm4vMoe (P07 T2).
+
+# Image and text in, text out: spec.model.task generate.
+vision:
+  - Gemma3ForConditionalGeneration
+  - Glm4vForConditionalGeneration
+  - Idefics3ForConditionalGeneration
+  - InternVLForConditionalGeneration
+  - Lfm2VlForConditionalGeneration
+  - Qwen2VLForConditionalGeneration
+  - Qwen2_5_VLForConditionalGeneration
+  - Qwen3VLForConditionalGeneration
+  - Qwen3VLMoeForConditionalGeneration
+  - Qwen3_5ForConditionalGeneration
+  - Qwen3_5MoeForConditionalGeneration
+
+# Embedding models with no KV cache: an encoder reads the whole input at once.
+embedEncoders:
+  - BertModel
+  - ModernBertModel
+  - RobertaModel
+  - XLMRobertaModel
+
+# Embedding models on a decoder: vLLM gives them a KV cache.
+embedDecoders:
+  - Gemma2Model
+  - LlamaModel
+  - MistralModel
+  - Qwen2Model
+
+# Rerankers, when the config says one label. All are encoders, with no KV cache.
+rerankEncoders:
+  - BertForSequenceClassification
+  - ModernBertForSequenceClassification
+  - RobertaForSequenceClassification
+  - XLMRobertaForSequenceClassification

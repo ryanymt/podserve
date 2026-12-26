@@ -66,3 +66,18 @@ variable "operator_zone" {
   type        = string
   default     = ""
 }
+
+# Your own Hugging Face token (v0.5, P07 D11; docs/design/platform.md): set it to the name of a
+# secret you already keep, and Terraform creates none and never deletes yours; leave it empty and
+# Terraform creates podserve-hf-token, which `terraform destroy` deletes with the token in it.
+variable "hf_token_secret_name" {
+  description = "The name of a Hugging Face token secret of your own, which Terraform never deletes. Empty, Terraform creates podserve-hf-token, and terraform destroy deletes it with the token in it."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.hf_token_secret_name == "" || can(regex("^[A-Za-z0-9_-]{1,255}$", var.hf_token_secret_name))
+    error_message = "hf_token_secret_name must be empty, or a secret's name alone (letters, digits, underscores and hyphens) and not a full resource name."
+  }
+}

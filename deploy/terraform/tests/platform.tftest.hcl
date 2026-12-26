@@ -79,7 +79,7 @@ run "platform" {
     error_message = "google_artifact_registry_repository.images must be a standard Docker repository"
   }
   assert {
-    condition     = google_secret_manager_secret.hf_token.secret_id == "podserve-hf-token"
+    condition     = one(google_secret_manager_secret.hf_token).secret_id == "podserve-hf-token"
     error_message = "the HF token secret must be podserve-hf-token, with no version created by Terraform (D-014)"
   }
 

@@ -1,0 +1,129 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: server
+    app.kubernetes.io/managed-by: podserve
+    podserve.dev/model: qwen3-8b
+    podserve.dev/revision: b968826d9c46dd6066d109eabc6255188de91218
+  name: qwen3-8b
+  namespace: podserve
+  ownerReferences:
+  - apiVersion: podserve.dev/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ModelService
+    name: qwen3-8b
+    uid: 11111111-2222-3333-4444-555555555555
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      podserve.dev/model: qwen3-8b
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: server
+        app.kubernetes.io/managed-by: podserve
+        podserve.dev/cache-key: k196986ea991c911c2824
+        podserve.dev/model: qwen3-8b
+        podserve.dev/revision: b968826d9c46dd6066d109eabc6255188de91218
+        pool.podserve.dev/qwen3-8b: "true"
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --env-hash=cde357956cd5
+        - --cache-bucket=podserve-cache-1c7cd944c28c
+        - --cache-key=k196986ea991c911c2824
+        - --read-ahead=RklYVFVSRTogdGhlIHJlYWQtYWhlYWQgbGlzdA==
+        - --
+        - vllm
+        - serve
+        - gs://my-project-podserve-models/models/hf/Qwen/Qwen3-8B/b968826d9c46dd6066d109eabc6255188de91218/
+        - --load-format=runai_streamer
+        - --model-loader-extra-config={"concurrency":16,"memory_limit":4294967296}
+        - --cudagraph-capture-sizes
+        - "1"
+        - "2"
+        - "4"
+        - "8"
+        - "16"
+        - "32"
+        - "48"
+        - "64"
+        - "96"
+        - "128"
+        - "192"
+        - "256"
+        - "384"
+        - "512"
+        - --served-model-name=Qwen/Qwen3-8B
+        - --tensor-parallel-size=1
+        - --max-model-len=17408
+        - --gpu-memory-utilization=0.90
+        - --dtype=bfloat16
+        - --port=8000
+        command:
+        - python3
+        - -c
+        - |
+          # The launcher's fixture for render's goldens and the CLI's --dry-run test (P06 T2): it stands in for
+          # pkg/render/launcher/launcher.py, so that a change to the launcher changes no golden.
+        env:
+        - name: HF_HUB_OFFLINE
+          value: "1"
+        - name: VLLM_CACHE_ROOT
+          value: /cache/vllm
+        image: us-central1-docker.pkg.dev/my-project/podserve-dockerhub/vllm/vllm-openai@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+        name: vllm
+        ports:
+        - containerPort: 8000
+          name: http
+        - containerPort: 8081
+          name: launcher
+        readinessProbe:
+          failureThreshold: 2
+          httpGet:
+            path: /
+            port: launcher
+          periodSeconds: 2
+          timeoutSeconds: 2
+        resources:
+          limits:
+            nvidia.com/gpu: "1"
+          requests:
+            cpu: "6"
+            ephemeral-storage: 10Gi
+            memory: 24Gi
+        startupProbe:
+          failureThreshold: 900
+          httpGet:
+            path: /started
+            port: launcher
+          periodSeconds: 2
+          timeoutSeconds: 2
+        volumeMounts:
+        - mountPath: /dev/shm
+          name: shm
+        - mountPath: /cache
+          name: cache
+      enableServiceLinks: false
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+        cloud.google.com/gke-accelerator-count: "1"
+        cloud.google.com/gke-gpu-driver-version: latest
+        cloud.google.com/gke-spot: "true"
+      serviceAccountName: podserve-model
+      terminationGracePeriodSeconds: 25
+      volumes:
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+        name: shm
+      - emptyDir:
+          sizeLimit: 4Gi
+        name: cache
+status: {}

@@ -9,6 +9,10 @@ For each repo, resolves `main` to a commit SHA and writes OUTDIR/ORG__MODEL/:
   index.json   GET /{repo}/resolve/{sha}/model.safetensors.index.json (if listed), reduced to its
                weight_map with one tensor per file: podserve reads only the set of files, and
                big models list tens of thousands of tensors
+  tokenizer_config.json, chat_template.jinja, modules.json, sentence_bert_config.json, and the
+               config.json of each Pooling module modules.json names (v0.5, P07 T2): each only when
+               listed and answered 200. tokenizer_config.json is reduced to chat_template and
+               model_max_length, the two keys podserve reads
   meta.json    {"repo", "sha", "recorded", "configStatus", "indexStatus"}: HTTP status codes seen
 Anonymous requests only: a gated model's config is recorded as refused (configStatus 401/403).
 Uses only the standard library.
@@ -30,6 +34,44 @@ def get(url):
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, b""
+
+
+def record_extras(d, repo, sha, listed):
+    """The files v0.5 reads besides config.json and the index; returns the names it wrote."""
+    wrote = []
+
+    def save(name, body):
+        path = os.path.join(d, *name.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(body)
+        wrote.append(name)
+
+    def fetch(name):
+        if name not in listed:
+            return None
+        status, body = get(f"{HUB}/{repo}/resolve/{sha}/{name}")
+        return body if status == 200 else None
+
+    body = fetch("tokenizer_config.json")
+    if body is not None:
+        full = json.loads(body)
+        kept = {k: full[k] for k in ("chat_template", "model_max_length") if k in full}
+        save("tokenizer_config.json", (json.dumps(kept, indent=1, sort_keys=True) + "\n").encode())
+    for name in ("chat_template.jinja", "sentence_bert_config.json", "modules.json"):
+        body = fetch(name)
+        if body is None:
+            continue
+        save(name, body)
+        if name != "modules.json":
+            continue
+        for module in json.loads(body):
+            path = module.get("path") or ""
+            if module.get("type", "").endswith(".Pooling") and "/" not in path and path not in ("", ".", ".."):
+                pooling = fetch(path + "/config.json")
+                if pooling is not None:
+                    save(path + "/config.json", pooling)
+    return wrote
 
 
 def record(outdir, repo):
@@ -75,12 +117,14 @@ def record(outdir, repo):
                 json.dump({"weight_map": weight_map}, f, indent=1, sort_keys=True)
                 f.write("\n")
 
+    extras = record_extras(d, repo, sha, {s["rfilename"] for s in trimmed["siblings"]})
+
     meta = {"repo": repo, "sha": sha, "configStatus": cstatus, "indexStatus": istatus,
             "recorded": datetime.date.today().isoformat()}
     with open(os.path.join(d, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1, sort_keys=True)
         f.write("\n")
-    print(f"{repo:45} {sha[:12]} config={cstatus} index={istatus} files={len(trimmed['siblings'])}")
+    print(f"{repo:45} {sha[:12]} config={cstatus} index={istatus} files={len(trimmed['siblings'])} {' '.join(extras)}")
 
 
 if __name__ == "__main__":

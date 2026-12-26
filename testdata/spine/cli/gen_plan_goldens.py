@@ -1,9 +1,12 @@
 """Generate the `podserve plan` goldens in testdata/cli/ from docs/design/cli.md's output rules
 (spine tool, P01 T2). Independent of the Go code: it reads the recorded fixtures and the expected
-profiles (testdata/profile/expected.json, itself generated from docs/design/profile.md).
+formula (testdata/spine/profile/expected.py, written from docs/design/profile.md).
 
-Usage: python3 -I testdata/spine/cli/gen_plan_goldens.py [--out DIR]   (from the repo root)
-Run it again whenever expected.json changes; review the diff; commit. DIR defaults to testdata/cli.
+Usage: python3 -I testdata/spine/cli/gen_plan_goldens.py [--v04-text] [--out DIR]   (from the repo root)
+Run it again whenever the formula changes; review the diff; commit. DIR defaults to testdata/cli.
+P07 T2 added v0.5's lines (Kind, Tool calls, the quantisation) and cases. Until T6 and T12 land, testdata/cli
+holds v0.4's goldens, and the new ones are parked (testdata/spine/existing-tests/README.md); --v04-text writes
+the text as T6 leaves it: v0.5's decisions in v0.4's layout.
 
 P03 T1 added the quota line and JSON object (docs/design/cli.md, plan "Quota"), computed here from
 testdata/quota/regions-us-central1.json and the catalogue's metrics, as the CLI test harness's gcloud
@@ -40,7 +43,7 @@ def fixture(repo):
 
 def plan(repo, request):
     catalog = yaml.safe_load(open(os.path.join(ROOT, "catalog", "gpus.yaml")))["gpus"]
-    archs = {l.strip() for l in open(os.path.join(ROOT, "catalog", f"vllm-{VLLM}-architectures.txt")) if l.strip()}
+    archs = ref.load_archs(ROOT)
     model = ref.load_model(os.path.join(ROOT, "testdata", "hf"), repo, bool(request.get("hasToken")))
     try:
         return ref.plan(model, request, catalog, archs), None
@@ -49,6 +52,8 @@ def plan(repo, request):
 
 
 PROJECT, REGION = "my-project", "us-central1"
+SERVED_AT = {"text": "/v1/chat/completions", "vision": "/v1/chat/completions (images inside the request)",
+             "embed": "/v1/embeddings", "rerank": "/v1/rerank"}
 
 
 def quota(result, spot=True):
@@ -95,6 +100,9 @@ def quota_text(c):
     return t
 
 
+V04_TEXT = False  # --v04-text
+
+
 def text(repo, request):
     info, raw = fixture(repo)
     result, refusal = plan(repo, request)
@@ -109,14 +117,20 @@ def text(repo, request):
     lines = [
         f"Model:        {repo} @ {info['sha'][:12]} ({head})",
         f"Architecture: {cfg['architectures'][0]} (supported by vLLM {VLLM})",
-        f"Weights:      {gib1(r['weightsBytes'])} GiB, served as {r['dtype']}",
+        f"Kind:         {r['kind']}, served at {SERVED_AT[r['kind']]}",
+        *([f"Tool calls:   {r.get('toolParser') or 'off (podserve knows no tool-call format for this model)'}"]
+          if r["kind"] in ("text", "vision") else []),
+        f"Weights:      {gib1(r['weightsBytes'])} GiB, " + (r["quantization"] + ", " if r.get("quantization") else "") + f"served as {r['dtype']}",
         f"GPU:          {r['gpuCount']}x {r['gpuType']} on {r['shape']['machineType']} ({r['shape']['cpu']} CPU, {r['shape']['memory']})",
         f"Parallelism:  tensor-parallel {r['tensorParallelSize']}",
-        f"Context:      {r['maxModelLen']} tokens (model maximum {cfg['maxPositionEmbeddings']})",
+        f"Context:      {r['maxModelLen']} tokens (model maximum {r['modelMaxLen']})",
+        "KV cache:     none" if r.get("noKVCache") else
         f"KV cache:     {gib1(r['kvCacheBytes'])} GiB, {r['tokenCapacity']} tokens, {r['seqsAtMaxLen']} sequence(s) at full context",
         f"Deployable:   {dep}",
         f"Quota:        {quota_text(quota(r))}",
     ] + [f"warning: {w}" for w in r["warnings"]]
+    if V04_TEXT:
+        lines = [l for l in lines if not l.startswith(("Kind:", "Tool calls:"))]
     return 0, "\n".join(lines) + "\n", ""
 
 
@@ -145,17 +159,48 @@ CASES = [
     ("plan-ministral-no-tag", ["plan", "hf://mistralai/Ministral-8B-Instruct-2410"], "mistralai/Ministral-8B-Instruct-2410", {}, text),
     ("plan-gpt2-legacy", ["plan", "hf://openai-community/gpt2"], "openai-community/gpt2", {}, text),
     ("plan-qwen3-235b-not-deployable", ["plan", "hf://Qwen/Qwen3-235B-A22B"], "Qwen/Qwen3-235B-A22B", {}, text),
-    ("plan-vision-refused", ["plan", "hf://Qwen/Qwen2.5-VL-7B-Instruct"], "Qwen/Qwen2.5-VL-7B-Instruct", {}, text),
+    ("plan-whisper-refused", ["plan", "hf://openai/whisper-large-v3-turbo"], "openai/whisper-large-v3-turbo", {}, text),
     ("plan-gated-no-token", ["plan", "hf://meta-llama/Llama-3.1-8B-Instruct"], "meta-llama/Llama-3.1-8B-Instruct", {}, text),
     ("plan-deepseek-v3-does-not-fit", ["plan", "hf://deepseek-ai/DeepSeek-V3"], "deepseek-ai/DeepSeek-V3", {}, text),
-    ("plan-embedding-refused-json", ["plan", "hf://Qwen/Qwen3-Embedding-0.6B", "-o", "json"], "Qwen/Qwen3-Embedding-0.6B", {}, as_json),
+    ("plan-lora-refused-json", ["plan", "hf://llamafactory/tiny-random-Llama-3-lora", "-o", "json"], "llamafactory/tiny-random-Llama-3-lora", {}, as_json),
 ]
+
+# T12's: v0.5's lines and --task, and one run per new refusal (AC5).
+CASES_T12 = [
+    ("plan-vision", ["plan", "hf://Qwen/Qwen3-VL-4B-Instruct"], "Qwen/Qwen3-VL-4B-Instruct", {}, text),
+    ("plan-embedding", ["plan", "hf://Qwen/Qwen3-Embedding-0.6B"], "Qwen/Qwen3-Embedding-0.6B", {}, text),
+    ("plan-embedding-encoder", ["plan", "hf://intfloat/e5-small-v2"], "intfloat/e5-small-v2", {}, text),
+    ("plan-embedding-encoder-json", ["plan", "hf://intfloat/e5-small-v2", "-o", "json"], "intfloat/e5-small-v2", {}, as_json),
+    ("plan-reranker", ["plan", "hf://BAAI/bge-reranker-v2-m3"], "BAAI/bge-reranker-v2-m3", {}, text),
+    ("plan-awq", ["plan", "hf://Qwen/Qwen3-14B-AWQ"], "Qwen/Qwen3-14B-AWQ", {}, text),
+    ("plan-awq-json", ["plan", "hf://Qwen/Qwen3-14B-AWQ", "-o", "json"], "Qwen/Qwen3-14B-AWQ", {}, as_json),
+    ("plan-no-tool-calls", ["plan", "hf://mistralai/Mistral-7B-Instruct-v0.3"], "mistralai/Mistral-7B-Instruct-v0.3", {}, text),
+    ("plan-task-embed", ["plan", "hf://Qwen/Qwen3-8B", "--task", "embed"], "Qwen/Qwen3-8B", {"task": "embed"}, text),
+    ("plan-task-mismatch", ["plan", "hf://intfloat/e5-small-v2", "--task", "generate"], "intfloat/e5-small-v2", {"task": "generate"}, text),
+    ("plan-task-mismatch-json", ["plan", "hf://intfloat/e5-small-v2", "--task=rerank", "-o", "json"], "intfloat/e5-small-v2", {"task": "rerank"}, as_json),
+    ("plan-diffusion-refused", ["plan", "hf://stabilityai/stable-diffusion-xl-base-1.0"], "stabilityai/stable-diffusion-xl-base-1.0", {}, text),
+    ("plan-video-refused", ["plan", "hf://llava-hf/LLaVA-NeXT-Video-7B-hf"], "llava-hf/LLaVA-NeXT-Video-7B-hf", {}, text),
+    ("plan-lora-refused", ["plan", "hf://llamafactory/tiny-random-Llama-3-lora"], "llamafactory/tiny-random-Llama-3-lora", {}, text),
+    ("plan-classifier-refused", ["plan", "hf://nlptown/bert-base-multilingual-uncased-sentiment"], "nlptown/bert-base-multilingual-uncased-sentiment", {}, text),
+    ("plan-reranker-refused", ["plan", "hf://Qwen/Qwen3-Reranker-0.6B"], "Qwen/Qwen3-Reranker-0.6B", {}, text),
+    ("plan-pooling-refused", ["plan", "hf://sentence-transformers/LaBSE"], "sentence-transformers/LaBSE", {}, text),
+    ("plan-quantization-refused", ["plan", "hf://unsloth/Qwen3-8B-bnb-4bit"], "unsloth/Qwen3-8B-bnb-4bit", {}, text),
+]
+# A usage error, before any Hub call (docs/design/cli.md, plan).
+BAD_TASK = (2, "", "podserve: unknown task classify; want auto, generate, embed or rerank\n")
 
 if __name__ == "__main__":
     outdir = os.path.join(ROOT, "testdata", "cli")
-    if sys.argv[1:2] == ["--out"]:
-        outdir = sys.argv[2]
+    args = sys.argv[1:]
+    if "--v04-text" in args:
+        args.remove("--v04-text")
+        V04_TEXT = True
+    if args[:1] == ["--out"]:
+        outdir = args[1]
     os.makedirs(outdir, exist_ok=True)
-    for name, args, repo, request, fn in CASES:
-        write(outdir, name, args, *fn(repo, request))
-    print(f"wrote {len(CASES)} plan goldens to {outdir}")
+    cases = CASES if V04_TEXT else CASES + CASES_T12
+    for name, argv, repo, request, fn in cases:
+        write(outdir, name, argv, *fn(repo, request))
+    if not V04_TEXT:
+        write(outdir, "plan-bad-task", ["plan", "hf://Qwen/Qwen3-8B", "--task", "classify"], *BAD_TASK)
+    print(f"wrote the plan goldens to {outdir}")

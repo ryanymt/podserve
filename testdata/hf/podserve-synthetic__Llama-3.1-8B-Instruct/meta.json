@@ -1,0 +1,8 @@
+{
+ "configStatus": 200,
+ "indexStatus": null,
+ "recorded": "2026-12-25",
+ "repo": "podserve-synthetic/Llama-3.1-8B-Instruct",
+ "sha": "5555555555555555555555555555555555555555",
+ "synthetic": "Hand-written (P07 T2), not a recording: meta-llama/Llama-3.1-8B-Instruct is gated, so an anonymous caller sees only its file list. config.json holds the published architecture's sizes, and the template is podserve's own text with the markers its tool-parser rule reads. No Hub repository has this name."
+}

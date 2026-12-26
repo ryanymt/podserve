@@ -70,21 +70,28 @@ func (c *Client) Serves(gvr schema.GroupVersionResource) (bool, error) {
 	return false, nil
 }
 
+// NewestReadyPods are s's Ready pods of the newest pod template that aren't being deleted, the ones
+// NewestReady counts (v0.5, P07 T9: the KV cache is read from their metrics). A Deployment whose
+// template has no ReplicaSet yet has none.
+func NewestReadyPods(s Serving) []unstructured.Unstructured {
+	if newestTemplateDiffers(s) {
+		return nil
+	}
+	live, _ := newestPods(s)
+	var out []unstructured.Unstructured
+	for _, p := range live {
+		if conditionStatus(p.Object, "Ready") == "True" {
+			out = append(out, *p)
+		}
+	}
+	return out
+}
+
 // NewestReady counts s's Ready pods of the newest pod template that aren't being deleted (D16: the
 // label pool's "no Ready pod of its newest template" is NewestReady 0). A Deployment whose template has
 // no ReplicaSet yet has none.
 func NewestReady(s Serving) int {
-	if newestTemplateDiffers(s) {
-		return 0
-	}
-	live, _ := newestPods(s)
-	n := 0
-	for _, p := range live {
-		if conditionStatus(p.Object, "Ready") == "True" {
-			n++
-		}
-	}
-	return n
+	return len(NewestReadyPods(s))
 }
 
 // GetModelCache reads one ModelCache by name; nil and no error when there is none.

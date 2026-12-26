@@ -11,6 +11,9 @@ func Default(ms *ModelService) {
 	if ms.Spec.Model.Revision == "" {
 		ms.Spec.Model.Revision = "main"
 	}
+	if ms.Spec.Model.Task == "" {
+		ms.Spec.Model.Task = TaskAuto
+	}
 	if ms.Spec.ServedModelName == "" {
 		ms.Spec.ServedModelName = repoID(ms.Spec.Model.Source)
 	}

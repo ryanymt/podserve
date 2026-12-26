@@ -1,0 +1,7 @@
+{
+ "weight_map": {
+  "image_newline": "model-00001-of-00003.safetensors",
+  "language_model.lm_head.weight": "model-00003-of-00003.safetensors",
+  "language_model.model.layers.10.input_layernorm.weight": "model-00002-of-00003.safetensors"
+ }
+}

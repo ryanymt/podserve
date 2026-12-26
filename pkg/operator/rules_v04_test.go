@@ -196,7 +196,7 @@ func TestAProbesTimeoutNeedsBoth(t *testing.T) {
 		}}}
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		if got := operator.HTTPProber(client).Probe(ctx, gatewayAddr, "Qwen/Qwen3-8B"); got.Timeout || got.Reached {
+		if got := operator.HTTPProber(client).Probe(ctx, gatewayAddr, "text", "Qwen/Qwen3-8B"); got.Timeout || got.Reached {
 			t.Errorf("no connection before the deadline: %+v", got)
 		}
 	})
@@ -208,7 +208,7 @@ func TestAProbesTimeoutNeedsBoth(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
-		if got := operator.HTTPProber(srv.Client()).Probe(context.Background(), strings.TrimPrefix(srv.URL, "http://"), "Qwen/Qwen3-8B"); got.Timeout || got.Reached {
+		if got := operator.HTTPProber(srv.Client()).Probe(context.Background(), strings.TrimPrefix(srv.URL, "http://"), "text", "Qwen/Qwen3-8B"); got.Timeout || got.Reached {
 			t.Errorf("a connection closed without an answer: %+v", got)
 		}
 	})

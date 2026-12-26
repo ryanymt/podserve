@@ -126,6 +126,21 @@ every one of them: a v0.3 output file has none, so a v0.3 platform takes v0.4's 
 | `operator_zone` | string | `""`: the output is then the first of the cluster's `node_locations` in sorted order, or `""` while there are none |
 | `pod_snapshots` | bool | `false` (K34) |
 
+**A Hugging Face token of your own** (v0.5, P07 D11): the variable `hf_token_secret_name`, a string, `""` by default.
+- **Unset:** Terraform creates the empty secret `podserve-hf-token`, and `terraform destroy` deletes it with the token
+  in it, as before.
+- **Set to the name of a Secret Manager secret in the same project:** Terraform creates no secret. It gives the fetch Job
+  and the operator `roles/secretmanager.secretAccessor` on that one, and `hf_token_secret` is
+  `projects/<PROJECT>/secrets/<NAME>`. The secret and its token outlive the platform. A name only, matching
+  `^[A-Za-z0-9_-]{1,255}$`; anything else is refused, a full resource name included.
+- **Terraform reads neither the secret nor its versions** (no data source), so no token gets into its state. A name that
+  doesn't exist fails the apply, at the grants.
+- **Setting it on an existing platform deletes `podserve-hf-token` and the token in it.** Copy the token first.
+- **An upgrade from v0.4 that leaves it unset keeps the secret:** it gains a `count`, and a `moved` block takes the
+  existing one to its new address, so nothing is replaced.
+- The leftover check (`hack/leftovers.sh`) lists every secret in the project. Yours is expected there, and its header
+  says so; `podserve-hf-token` is a leftover.
+
 **`init` and the snapshot bucket** (K35): `init` writes `snapshotBucket`, and `podSnapshots` when it is `true`, and
 applies the cluster-scoped `PodSnapshotStorageConfig` `podserve` for the bucket (`render.SnapshotStorageConfig`,
 server-side apply, as its other objects; with no namespace, the one object `init` applies outside `podserve`). A
@@ -280,7 +295,7 @@ operator the per-model ones.
   node as an empty one; without it, a new cluster's only node gets both pods.
 - **The container `router`:** `RouterImage`, args `--config-file /config/config.yaml --v=2
   --tracing=false`, env `NAMESPACE` from the pod's namespace, ports 9004 and 9005, requests 250m
-  CPU and 512Mi.
+  CPU and 1Gi of memory (512Mi before v0.5: 16 requests of 20 MB at once, as images make them, took 627 MiB in P07 T1).
 - **The config,** in its ConfigMap:
   ```yaml
   apiVersion: llm-d.ai/v1alpha1
@@ -342,6 +357,9 @@ again (`operator.md`, step 3; P04 D1):
   and doesn't charge for. In T19 the autoscaler moved the model's only picker to another zone to save a node. Requests went
   on without it (`FailOpen`), but GKE then set its backend up again, and the load balancer cut the 23 answers it was
   streaming. A lost node, or a system pod that needs the room, still moves a picker.
+- **A model added or deleted can cut other models' answers** (v0.5, P07 T16). 105 to 275 s after the load balancer took such a change, it closed answers it was still sending: with a 200, no last chunk and no error in its log. In an
+  hour of 217 s streams, all nine changes cut some, and none was cut between them. A route with no InferencePool behind it cut nothing, so the change of the URL map alone isn't the cause; what is, isn't known. A model
+  that falls asleep or wakes changes no route. Deploy and delete when few answers are open, and have clients retry.
 - **No InferenceObjective CRD** is installed; the picker runs without it (T9).
 
 **The label pool** (v0.4, P06 D16). The pool selects `pool.podserve.dev/NAME: "true"`, not the model's
@@ -390,6 +408,9 @@ renders them:
   itself at every start and wake.
 - **The order:** the AutoscalingMetric is applied before the HPA. When the model no longer scales out,
   the operator deletes both, the HPA first.
+- **A model with no KV cache** (v0.5, `Profile.NoKVCache`: an encoder that embeds or reranks) has only the queue's
+  gauge and the queue's metric: it has no cache to fill, so the usage gauge says nothing about whether a pod is still
+  needed.
 
 **Finishing requests (v0.3, P05 D3).** By default vLLM aborts its running requests when its pod is told to
 stop. A model with `spec.autoscaling` loses pods while it serves, so its pods finish those requests first.
@@ -426,10 +447,10 @@ serving container `vllm` and its pod:
   `testdata/render/launcher/`, so a change to the launcher changes no golden.
 - **The args** are the launcher's flags, `--`, then vLLM's command line:
   ```
-  --env-hash=<HASH> [--cache-bucket=<BUCKET> --cache-key=<KEY>] [--read-ahead=<FOLDERS>] [--snapshot] --
+  --env-hash=<HASH> [--cache-bucket=<BUCKET> --cache-key=<KEY>] [--read-ahead=<FOLDERS>] [--snapshot] [--kind=<KIND>] --
   vllm serve <MODEL_URI> --load-format=runai_streamer --model-loader-extra-config=<JSON>
   [--cudagraph-capture-sizes <SIZE>...] --served-model-name=<NAME> --tensor-parallel-size=<TP>
-  --max-model-len=<LEN> --gpu-memory-utilization=0.<PCT> --dtype=<DTYPE> --port=8000
+  --max-model-len=<LEN> --gpu-memory-utilization=0.<PCT> --dtype=<DTYPE> [<KIND_ARGS>...] --port=8000
   [--shutdown-timeout=<S>] [<EXTRA_ARGS>...]
   ```
   - `<HASH>` is `render.EnvHash` of the container's environment: the first 12 hex characters of the
@@ -440,7 +461,11 @@ serving container `vllm` and its pod:
     `"distributed":true` with tensor parallelism above 1. So `{"concurrency":16,"memory_limit":4294967296}`
     for one GPU, and `{"concurrency":16,"distributed":true,"memory_limit":4294967296}` for two.
   - The graph sizes come right after the loader's config, so a podserve flag always ends their list.
-- **The env:** `HF_HUB_OFFLINE=1`, then `VLLM_CACHE_ROOT=/cache/vllm`.
+  - `<KIND_ARGS>` (v0.5) are the next section's. `--kind` is there for `embed` and `rerank` only.
+- **The env:** `HF_HUB_OFFLINE=1`, `VLLM_CACHE_ROOT=/cache/vllm`, `VLLM_HTTP_TIMEOUT_KEEP_ALIVE=620` (v0.5), then for a
+  vision model `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` (v0.5). The load balancer reuses an idle connection to a pod for up to
+  600 s, a fixed time, and vLLM's default closes it after 5 s. A request sent as it closes is a 503: 20 of 203 small
+  requests beside large embedding batches (P07 T16).
 - **The ports:** `http` 8000 (vLLM) and `launcher` 8081.
 - **The probes ask the launcher:** startup `GET /started` on `launcher`, every 2 s, timeout 2 s,
   failure threshold 900 (30 minutes, as before); readiness `GET /` on `launcher`, every 2 s, timeout 2
@@ -452,6 +477,31 @@ serving container `vllm` and its pod:
 - **The node selector** gains `cloud.google.com/gke-accelerator-count: "<N>"` (v0.3.0's fix).
 - **The template's labels** gain `pool.podserve.dev/NAME: "true"` and `podserve.dev/cache-key: <KEY>`.
 
+### The arguments of each kind (v0.5, P07 D2, D3, D7)
+
+| `Profile.Kind` | `<KIND_ARGS>`, in order |
+|---|---|
+| `text`, `""` | `--enable-auto-tool-choice` and `--tool-call-parser=<PARSER>`, when `Profile.ToolParser` is set |
+| `vision` | `--allowed-media-domains=none (send the image inside the request)` (`platform.MediaDomains`, one argument), then the tool-calling two as for `text` |
+| `embed` | `--runner=pooling`, then `--convert=<CONVERT>` when `Profile.Convert` is set |
+| `rerank` | `--runner=pooling` |
+
+- **No image by link:** the domain list holds one value that no URL's host can equal, so vLLM refuses every `http` URL and
+  its error says what to do. An empty list would allow every host. Redirects are off as well.
+- **They are in the cache key,** as every argument is: a model that gains tool calling compiles once more.
+- **A `text` model with no parser** has exactly v0.4's arguments.
+
+### The readiness request (v0.5, P07 D2)
+
+`platform.ReadyRequest(kind, served)` gives the smallest real request each kind answers. The launcher sends it to its own
+engine before the pod is Ready, and the operator through the gateway before the model is (`operator.md`). Ready is a 200:
+
+| Kind | Path | Body |
+|---|---|---|
+| `text`, `vision`, `""` | `/v1/completions` | `{"model":"<SERVED>","prompt":"ping","max_tokens":1}` |
+| `embed` | `/v1/embeddings` | `{"model":"<SERVED>","input":"ping"}` |
+| `rerank` | `/v1/rerank` | `{"model":"<SERVED>","query":"ping","documents":["ping"]}` |
+
 ### The launcher (P06 D10, D15, D16; K2, K3)
 
 `pkg/render/launcher/launcher.py`, embedded (`launcher.Source`). It runs vLLM as its child, in every
@@ -460,8 +510,9 @@ model pod, whatever the levers.
 **Its command line:** `python3 -c SRC [FLAG...] -- ENGINE...`.
 - Flags: `--env-hash=H` (recorded only), `--cache-bucket=B` and `--cache-key=K` (both or neither, and
   then `VLLM_CACHE_ROOT` must be set), `--read-ahead=L` (base64 of a gzipped list of folders, one per
-  line), `--snapshot` (v0.4, K37: the pod has Pod snapshots on; "Pod snapshots" below).
-- A usage error (no engine, an unknown flag, one cache flag alone, the cache with no
+  line), `--snapshot` (v0.4, K37: the pod has Pod snapshots on; "Pod snapshots" below), `--kind=K` (v0.5:
+  `embed` or `rerank`; without it the model answers completions).
+- A usage error (no engine, an unknown flag, another `--kind`, one cache flag alone, the cache with no
   `VLLM_CACHE_ROOT`) prints `launcher: <WHAT>` on stderr and exits 2. An engine that can't be started
   exits 127.
 - The engine's port and served name are read from its own args (`--port=`, `--served-model-name=`).
@@ -497,8 +548,8 @@ model pod, whatever the levers.
    Without that 200 within `PODSERVE_SNAPSHOT_WAIT` after step 7, it doesn't save (`error`, with the reason
    `no startup probe answered`) and goes on cold: a pod frozen before the kubelet saw it start would show
    `loading`, out of the operator's sight, and its startup probe could fail during the save (the T20 review's m6).
-9. **One real completion:** `POST /v1/completions` with `{"model": <SERVED>, "prompt": "ping",
-   "max_tokens": 1}`, retried every 0.2 s until it answers. Then the start is done.
+9. **One real request** of the model's kind ("The readiness request" above), retried every 0.2 s until it answers 200.
+   Then the start is done.
 
 **The read-ahead** (D15): 64 threads read every regular file under 1 MiB in each listed folder, not
 its subfolders and not symlinks, so their pages are cached before Python imports them. A list that
@@ -510,7 +561,7 @@ CPU nodes (T1).
 
 | Request | Answer |
 |---|---|
-| `GET /` | 200 `ok` once the start is done, while vLLM's `/health` passes (asked at each request) and no drain was asked; otherwise 503 with one word and a newline: `starting`, `draining`, `terminating` or `unhealthy` |
+| `GET /` | 200 `ok` once the start is done, while vLLM's `/health` passes (asked at each request) and no drain was asked; a `/health` that doesn't answer within 1 s is an engine at work (taking in megabytes holds vLLM's API server for seconds) and still counts as passing for 60 s after its last 200, while a refused connection or another status counts as down at once (v0.5); otherwise 503 with one word and a newline: `starting`, `draining`, `terminating` or `unhealthy` |
 | `GET /started` | 200 `ok` once vLLM's `/health` first passed (with `--snapshot` after a miss, its second start's: step 6) and, after a miss, the store is done or given up; 503 `starting` before |
 | `GET /report` | 200, the report (below) |
 | `POST /drain`, `POST /undrain` | 200 `ok`: `GET /` fails with `draining` until the undrain (D16, the sleep's step 4). **Known limit:** no authentication; any pod that can reach the model pod's IP can drain it. podserve's namespace has no NetworkPolicy (parked, `PARKING.md`) |
@@ -583,16 +634,19 @@ one uncompressed tar per cache key, `compile/<KEY>.tar`.
 ### Pod snapshots (P06 D2, D8; K33–K37)
 
 A model with snapshots on (`render.SnapshotsOn`: `spec.snapshots`, or the platform's `podSnapshots` when it is
-unset, and a plan on one GPU; `operator.md` "Pod snapshots") gets a pod that GKE can save and restore:
+unset, a plan on one GPU, and from v0.5 the kind `text`; `operator.md` "Pod snapshots") gets a pod that GKE can save and restore:
 - **`runtimeClassName: gvisor`:** GKE Sandbox. GKE saves a pod's sandbox, so only a sandboxed pod has a
   snapshot.
 - **No driver-version selector** (K33): a sandbox GPU node is labelled with its driver's version
   (`cloud.google.com/gke-gpu-driver-version=580.173.02` in T1), never `latest`, so the pod leaves the label
   out and takes the sandbox's driver. 580 meets vLLM v0.32's floor.
 - **Guaranteed:** every container's limits equal its requests for `cpu` and `memory`, and the serving
-  container's memory is the GPU shape's `snapshotMemory` (`catalog/gpus.yaml`; 28Gi on one L4, K36) where the
-  shape has one, else its `memory`. The save held 22.9 GiB and the restore 23.0 GiB.
-- **`VLLM_HOST_IP=127.0.0.1`** in the env, after `VLLM_CACHE_ROOT`: a restored pod has a new IP, and vLLM's
+  container's memory is the GPU shape's `snapshotMemory` (`catalog/gpus.yaml`) where the
+  shape has one, else its `memory`. On one L4 it is 24Gi, the shape's own memory, so the pod fits a
+  `g2-standard-8` (P07 K9); 25Gi already gets a `g2-standard-12`. v0.4 had 28Gi (P06 K36). In P07 T1, 2 saves and 4
+  restores of Qwen3-8B passed at 24Gi with no OOM kill, but the fullest left 986 MiB. A restore that fails falls back
+  to a cold start.
+- **`VLLM_HOST_IP=127.0.0.1`** in the env, after `VLLM_HTTP_TIMEOUT_KEEP_ALIVE`: a restored pod has a new IP, and vLLM's
   workers talk over loopback.
 - **The launcher's `--snapshot`,** after `--read-ahead`: the restart and the save ("The launcher" above).
 - **The label `podserve.dev/snapshot-group: <NAME>.<KEY>`** (`platform.SnapshotGroup`) on the template, which
@@ -736,16 +790,28 @@ sha256("ORG/MODEL@SHA"). The Job has the annotation `podserve.dev/repo: ORG/MODE
 | `PODSERVE_VERSION` | `v0.2.1`: the operator's version (set from `podserve version` when `podserve init` built the image), from `render.Input.Version`; the marker records it |
 | `HF_HUB_DISABLE_PROGRESS_BARS` | `1` |
 
+**One more, only for a model with a Pooling module** (v0.5, P07 D2), after the ones above: `PODSERVE_EXTRA_FILES`, a
+JSON list of the files to copy from subfolders, such as `["1_Pooling/config.json"]` (`hf.FetchExtraFiles`,
+`render.Input.FetchExtraFiles`). It is set whatever the model's kind, since the Job is the revision's.
+- **Each name is checked again:** exactly `FOLDER/config.json`, `FOLDER` matching `[A-Za-z0-9_][A-Za-z0-9._-]*`. A value
+  that isn't a JSON list of such names is an unexpected error (exit 1, message `PODSERVE_EXTRA_FILES: …`), before any call.
+- **A named file the revision doesn't list** is an unexpected error too, `<NAME> is not in the repository`: an embedding
+  model without its pooling settings would give wrong vectors.
+
 **Behaviour:**
-1. If `DEST/_PODSERVE_COMPLETE` exists, print `{"event":"cached"}` and exit 0.
+1. If `DEST/_PODSERVE_COMPLETE` exists, print `{"event":"cached"}` and exit 0. **From v0.5,** first look for each extra
+   file at `DEST/NAME`. When all are there, that's the answer, with no Hub or Secret Manager call. Otherwise do steps 2
+   and 3, copy only the missing extra files as in step 5, leave the marker as it is, and end with `cached`: the revision
+   was fetched before podserve copied them.
 2. Read the latest version of the secret. If the secret has **no version**, or the version is empty,
    use no token. Any other Secret Manager error is fatal (exit 1).
 3. List the revision's files. If the model is gated and there's no token, print
    `{"event":"error","code":"GATED_NO_TOKEN"}` and exit 3.
 4. Select files with `FetchFileAllowed`: top-level files ending in `.safetensors`, `.json`, `.txt`,
-   `.model`, `.jinja` or `.tiktoken`. With no `.safetensors`, print
+   `.model`, `.jinja` or `.tiktoken`; from v0.5 also the extra files. With no `.safetensors`, print
    `{"event":"error","code":"NO_SAFETENSORS"}` and exit 4.
-5. For each file, one at a time: download into `/scratch`, upload to `DEST/NAME`, check that the
+5. For each file, in Hub order, one at a time: download into `/scratch`, upload to `DEST/NAME` (an extra file keeps
+   its folder), check that the
    uploaded size equals the Hub's size, delete the local copy, and print
    `{"event":"file","name":…,"bytes":…,"seconds":…}`.
 
@@ -812,6 +878,8 @@ secrets.latest(secret_name) -> str, or None when the secret has no (enabled) ver
 | the operator (`podserve-operator`) | the platform's secret (`hfTokenSecret`, `podserve-hf-token`) in Secret Manager, to read a gated model's `config.json` and resolve its revision when reconciling |
 | the fetch Job (`podserve-fetch`) | the platform's secret (`hfTokenSecret`, `podserve-hf-token`) in Secret Manager, to copy the weights |
 
+With `hf_token_secret_name` set (v0.5), the platform's secret is that one instead of `podserve-hf-token`.
+
 The serving pods (`podserve-model`) have no access to the secret. So a gated model needs the token
 in both places (local `HF_TOKEN` for the CLI, and `podserve-hf-token` in Secret Manager for the
 operator and fetch Job). A deploy whose secret has no version fails with `GATED_NO_TOKEN` when the
@@ -827,6 +895,11 @@ operator plans the model (before any fetch Job is created), and the CLI shows th
   python3 -I hack/vllm-archs.py   /tmp/vllm-src/registry.py > catalog/vllm-v0.32.0-architectures.txt
   python3 -I hack/vllm-metrics.py /tmp/vllm-src/loggers.py  > testdata/vllm-v0.32.0-metrics.txt
   ```
+- **The KV cache tile** (v0.5, P07 T11) of `dashboards/model-service.json`. A model with no KV cache exports
+  `vllm:kv_cache_usage_perc` as a constant 0, which reads as an unused cache, so the tile leaves its pods out:
+  `avg(vllm:kv_cache_usage_perc{M} unless on (cluster, location, namespace, pod) vllm:cache_config_info{kv_cache_size_tokens="None"})`,
+  `M` the model's filter. `vllm:cache_config_info` has no `model_name` label. `unless` and not `and`, so the tile stays
+  as it was if that metric is ever missing.
 - **The read-ahead's folders** (v0.4, P06 D15): `pkg/render/launcher/ahead-dirs.txt`, one folder per
   line, 1,928 of them: every folder holding a file that a vLLM start opens in the pinned image, traced
   by T1's `evidence/t1-spike/trace.py` on a CPU pod of that image. `launcher.AheadDirs()` passes it
@@ -837,5 +910,9 @@ operator plans the model (before any fetch Job is created), and the CLI shows th
   read-ahead pod's args. It holds Go 1.26's bytes. Regenerate it after the list changes, with Go 1.26:
   `cd pkg/render/launcher && GOTOOLCHAIN=go1.26.12 go run gen_ahead_dirs.go`. A test pins its sha256
   and checks that it unzips to the list.
+- **vLLM's other tables** (v0.5): `testdata/vllm-v0.32.0-tables.txt`, `TABLE ARCH` per line, which the test of
+  `catalog/kinds.yaml` checks its names against. Regenerate it with
+  `python3 -I hack/vllm-archs.py --tables /tmp/vllm-src/registry.py > testdata/vllm-v0.32.0-tables.txt`, and then read
+  `kinds.yaml` again by hand: it says why each family is in it.
 - Both scripts parse the files with `ast`, never executing them. The metric names are the ones
   Prometheus *exposes* (`_total`, `_bucket`, `_sum`, `_count`), which is what the dashboard queries.

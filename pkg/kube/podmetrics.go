@@ -33,6 +33,13 @@ const (
 	MetricSucceeded = "vllm:request_success_total" // a counter, one series per finished_reason
 )
 
+// MetricCacheConfig is an info gauge, always 1, whose label CacheTokensLabel is the size of the KV cache in
+// tokens, or None (v0.5, P07 D8; the spike's answer 7). It has no model_name label.
+const (
+	MetricCacheConfig = "vllm:cache_config_info"
+	CacheTokensLabel  = "kv_cache_size_tokens"
+)
+
 // PodMetricsDeadline is the longest a read of all of a model's pods may take, together.
 const PodMetricsDeadline = 2 * time.Second
 
@@ -41,6 +48,15 @@ type Load struct {
 	Running   int64 // MetricRunning, summed over its series
 	Waiting   int64 // MetricWaiting, summed
 	Succeeded int64 // MetricSucceeded, summed
+	KVCache   KVCache
+}
+
+// KVCache is what a page's MetricCacheConfig line says of the engine's KV cache (v0.5, P07 D8). It never makes a
+// page an error: without a line that says it, Known is false.
+type KVCache struct {
+	Known  bool
+	None   bool  // kv_cache_size_tokens="None": the model has no KV cache (K8)
+	Tokens int64 // above 0 when Known and not None
 }
 
 // PodLoad is one pod's Load, or why it couldn't be read.
@@ -146,15 +162,26 @@ var countedMetrics = [...]string{MetricRunning, MetricWaiting, MetricSucceeded}
 // the exact names count: not vllm:num_requests_waiting_by_reason, nor vllm:request_success_created.
 // Comments, blank lines and every other series are skipped. An error when MetricRunning or
 // MetricWaiting has no line, or a counted line's value isn't a finite number: such a page can't show
-// that the pod is idle. MetricSucceeded may be missing, and is then 0.
+// that the pod is idle. MetricSucceeded may be missing, and is then 0. The KV cache comes from the
+// first MetricCacheConfig line whose CacheTokensLabel says it; a line of that name that says nothing,
+// or can't be read, is never an error — the idle check needs the rest of the page (v0.5, P07 D8).
 func ParseLoad(r io.Reader) (Load, error) {
 	var sums [3]float64
 	var seen [3]bool
+	var kv KVCache
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), maxMetricsPage) // a label value may be long; the page is capped anyway
 	for sc.Scan() {
 		line := strings.TrimSuffix(sc.Text(), "\r") // Windows line ends
 		name, rest := sampleName(line)
+		if name == MetricCacheConfig {
+			// The engine's KV cache: the first line that says it counts (P07 D8), whatever comes before
+			// or after it that doesn't.
+			if k, ok := cacheTokens(rest); ok && !kv.Known {
+				kv = k
+			}
+			continue
+		}
 		which := -1
 		for i, m := range countedMetrics {
 			if name == m {
@@ -187,7 +214,74 @@ func ParseLoad(r io.Reader) (Load, error) {
 			return Load{}, fmt.Errorf("the page has no %s line", m)
 		}
 	}
-	return Load{Running: int64(sums[0]), Waiting: int64(sums[1]), Succeeded: int64(sums[2])}, nil
+	return Load{Running: int64(sums[0]), Waiting: int64(sums[1]), Succeeded: int64(sums[2]), KVCache: kv}, nil
+}
+
+// cacheTokens is the KV cache a MetricCacheConfig line tells of, from its CacheTokensLabel label:
+// None for "None" (K8), a whole number of tokens above 0 otherwise. No labels, no such label, a block
+// that never closes, or a value that is neither — 0, a negative, a fraction, one too large — says
+// nothing, and is never an error.
+func cacheTokens(rest string) (KVCache, bool) {
+	if !strings.HasPrefix(rest, "{") {
+		return KVCache{}, false // no labels at all
+	}
+	v, ok := labelValue(rest[1:], CacheTokensLabel)
+	if !ok {
+		return KVCache{}, false
+	}
+	if v == "None" {
+		return KVCache{Known: true, None: true}, true
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return KVCache{}, false
+	}
+	return KVCache{Known: true, Tokens: n}, true
+}
+
+// labelValue is the value of the label called name in a Prometheus label block that starts just past
+// its `{`: pairs of `name="value"` between commas, read as pairs because a value may hold `,`, `}`,
+// an escaped quote (`\"`), and so another label's name (P07 D8). ok is false when the block ends or is
+// malformed, or has no such label.
+func labelValue(block, name string) (string, bool) {
+	for i := 0; i < len(block); {
+		eq := strings.IndexByte(block[i:], '=')
+		if eq < 0 {
+			return "", false
+		}
+		label := strings.TrimSpace(block[i : i+eq])
+		i += eq + 1
+		if i >= len(block) || block[i] != '"' {
+			return "", false // the value isn't quoted
+		}
+		i++
+		start := i
+		for i < len(block) && block[i] != '"' {
+			if block[i] == '\\' {
+				i++ // the next character, even a quote, is escaped
+			}
+			i++
+		}
+		if i >= len(block) {
+			return "", false // the value never ends
+		}
+		value := block[start:i]
+		i++ // the closing quote
+		if label == name {
+			return value, true
+		}
+		for i < len(block) && (block[i] == ' ' || block[i] == '\t') {
+			i++ // the format's space after a comma
+		}
+		if i >= len(block) || block[i] != ',' {
+			return "", false // the block's end, or a malformed one
+		}
+		i++
+		for i < len(block) && (block[i] == ' ' || block[i] == '\t') {
+			i++
+		}
+	}
+	return "", false
 }
 
 // sampleName splits a line into the metric name and what follows it: a name runs to the first space,

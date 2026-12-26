@@ -20,3 +20,9 @@ var GPUsYAML []byte
 //
 //go:embed vllm-v0.32.0-architectures.txt
 var VLLMArchitectures []byte
+
+// KindsYAML is catalog/kinds.yaml (v0.5, P07 D2): the vision, embedding and reranker architectures
+// podserve serves, kept by hand.
+//
+//go:embed kinds.yaml
+var KindsYAML []byte

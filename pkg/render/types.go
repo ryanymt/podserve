@@ -52,6 +52,9 @@ type Input struct {
 	// FetchScratchBytes sizes the fetch Job's volume (hf.FetchScratchBytes): from v0.4 the two
 	// largest files' sum (P06 D12).
 	FetchScratchBytes int64
+	// FetchExtraFiles are the files the fetch Job copies from subfolders (hf.FetchExtraFiles, v0.5): the
+	// Pooling module's settings, or none.
+	FetchExtraFiles []string
 	// Version is the CLI's version (`podserve version`). The fetch Job passes it as
 	// PODSERVE_VERSION, which the completion marker records (P03 T1, validation finding F3).
 	Version string
