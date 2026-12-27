@@ -1,5 +1,6 @@
-// Command specfields prints ModelService's spec fields as the generated CRD defines them: one
-// markdown table row per leaf field, with its path, type and default. It is the code side of the
+// Command specfields prints the spec fields of each resource a user writes, ModelService and Adapter, as
+// the generated CRDs define them: one markdown table under each kind's name, a row per leaf field, with
+// its path, type and default. It is the code side of the
 // design-vs-code check for docs/design/modelservice.md (whose field table must list the
 // same paths, types and defaults). Run: go run ./hack/specfields
 package main
@@ -17,8 +18,17 @@ import (
 )
 
 func main() {
+	for i, y := range [][]byte{crd.ModelServicesYAML, crd.AdaptersYAML} {
+		if i > 0 {
+			fmt.Println()
+		}
+		table(y)
+	}
+}
+
+func table(y []byte) {
 	var c apiextv1.CustomResourceDefinition
-	if err := yaml.Unmarshal(crd.ModelServicesYAML, &c); err != nil {
+	if err := yaml.Unmarshal(y, &c); err != nil {
 		fmt.Fprintln(os.Stderr, "specfields:", err)
 		os.Exit(1)
 	}
@@ -27,6 +37,7 @@ func main() {
 		os.Exit(1)
 	}
 	spec := c.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	fmt.Printf("## %s\n\n", c.Spec.Names.Kind)
 	fmt.Println("| Path | Type | Default |")
 	fmt.Println("|---|---|---|")
 	walk("spec", spec)

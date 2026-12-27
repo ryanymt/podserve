@@ -1,0 +1,5 @@
+args: ["plan", "hf://Qwen/Qwen3-8B", "--max-loras", "9"]
+exit: 2
+--- stdout
+--- stderr
+podserve: --max-loras must be between 1 and 8

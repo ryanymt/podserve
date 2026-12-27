@@ -1,0 +1,37 @@
+apiVersion: v1
+data:
+  adapters.json: '{"adapters":[{"name":"owl","uri":"gs://my-project-podserve-models/models/hf/Sauers/Qwen3-8B-tawny-owl-128-neurons/620d13b2ae1df84992c5074225d38d048fe68a07/"},{"name":"team/npc","uri":"gs://my-project-podserve-models/models/hf/NicoDeVargas/qwen3-8b-npc-dialogue-lora/471f79f669d96521e1ad303884cb590c03e073dc/"}]}'
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+    podserve.dev/model: qwen3-8b
+  name: qwen3-8b-adapters
+  namespace: podserve
+  ownerReferences:
+  - apiVersion: podserve.dev/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ModelService
+    name: qwen3-8b
+    uid: 11111111-2222-3333-4444-555555555555
+---
+apiVersion: v1
+data:
+  adapters: '["owl","team/npc"]'
+  baseModel: Qwen/Qwen3-8B
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+    inference.llm-d.ai/ipp-managed: 'true'
+    podserve.dev/model: qwen3-8b
+  name: qwen3-8b-adapter-routes
+  namespace: podserve
+  ownerReferences:
+  - apiVersion: podserve.dev/v1alpha1
+    blockOwnerDeletion: true
+    controller: true
+    kind: ModelService
+    name: qwen3-8b
+    uid: 11111111-2222-3333-4444-555555555555

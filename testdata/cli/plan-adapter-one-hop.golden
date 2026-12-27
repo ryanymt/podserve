@@ -1,0 +1,9 @@
+args: ["plan", "hf://hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO"]
+exit: 0
+--- stdout
+Adapter:      hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO @ e60e73d20ad3 (llama3.1)
+Base:         unsloth/Meta-Llama-3.1-8B-Instruct
+Rank:         32 (limit 32)
+Changes:      down_proj, gate_proj, k_proj, o_proj, q_proj, up_proj, v_proj on 32 layers
+Weights:      320.1 MiB
+--- stderr

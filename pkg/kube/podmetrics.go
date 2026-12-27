@@ -9,6 +9,7 @@ package kube
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +42,15 @@ const (
 	CacheTokensLabel  = "kv_cache_size_tokens"
 )
 
+// MetricLoRARequests is a LoRA base's info gauge (v0.6, P08 T1): the adapters its requests use now, in two labels, each
+// a list of names joined by commas, "" for none. Its value is a time in seconds, and vLLM keeps every earlier label
+// set's series: the one with the highest value is the current one. It has no model_name label.
+const (
+	MetricLoRARequests = "vllm:lora_requests_info"
+	LoRARunningLabel   = "running_lora_adapters"
+	LoRAWaitingLabel   = "waiting_lora_adapters"
+)
+
 // PodMetricsDeadline is the longest a read of all of a model's pods may take, together.
 const PodMetricsDeadline = 2 * time.Second
 
@@ -62,8 +73,17 @@ type KVCache struct {
 // PodLoad is one pod's Load, or why it couldn't be read.
 type PodLoad struct {
 	Pod  string
-	Load Load  // zero when Err is set
-	Err  error // the pod didn't answer in time, answered other than 200, or its page has no such series
+	Load Load // zero when Err is set
+	// Adapters are the names in the current MetricLoRARequests series' two labels, sorted, each once (v0.6; T9); nil
+	// without such a series, or with one that can't be read: like KVCache, it never makes a page an error.
+	Adapters []string
+	Err      error // the pod didn't answer in time, answered other than 200, or its page has no such series
+}
+
+// Uses says whether the pod has a request that runs or waits on the adapter (v0.6). The series isn't written again when
+// the last request ends, so with nothing running or waiting it says nothing.
+func (p PodLoad) Uses(adapter string) bool {
+	return p.Load.Running+p.Load.Waiting > 0 && slices.Contains(p.Adapters, adapter)
 }
 
 // PodMetrics reads the pods' loads. The operator takes it as an interface, so its tests need no HTTP.
@@ -146,12 +166,19 @@ func readPod(ctx context.Context, client *http.Client, port int, pod unstructure
 		load.Err = fmt.Errorf("pod %s: HTTP %s", pod.GetName(), resp.Status)
 		return load
 	}
-	l, err := ParseLoad(io.LimitReader(resp.Body, maxMetricsPage))
+	// Read once, read twice: the page feeds the three counted series and, from v0.6, the LoRA gauge.
+	page, err := io.ReadAll(io.LimitReader(resp.Body, maxMetricsPage))
+	if err != nil {
+		load.Err = fmt.Errorf("pod %s: %w", pod.GetName(), err)
+		return load
+	}
+	l, err := ParseLoad(bytes.NewReader(page))
 	if err != nil {
 		load.Err = fmt.Errorf("pod %s: %w", pod.GetName(), err)
 		return load
 	}
 	load.Load = l
+	load.Adapters = loraAdapters(page)
 	return load
 }
 
@@ -215,6 +242,56 @@ func ParseLoad(r io.Reader) (Load, error) {
 		}
 	}
 	return Load{Running: int64(sums[0]), Waiting: int64(sums[1]), Succeeded: int64(sums[2]), KVCache: kv}, nil
+}
+
+// loraAdapters is what a page's MetricLoRARequests says the pod's requests use now (v0.6, P08 T9): the
+// names in the two labels of its current series, sorted, each once. The gauge's value is a time, and
+// vLLM keeps every earlier label set's series, so the one with the highest value is the current one.
+// A series whose labels never close or whose value isn't a number is skipped, and a page without a
+// readable series says nothing: like the KV cache, it never makes the page an error.
+func loraAdapters(page []byte) []string {
+	var names []string
+	var best float64
+	var have bool
+	sc := bufio.NewScanner(bytes.NewReader(page))
+	sc.Buffer(make([]byte, 0, 64*1024), maxMetricsPage) // a label value may be long; the page is capped anyway
+	for sc.Scan() {
+		name, rest := sampleName(strings.TrimSuffix(sc.Text(), "\r"))
+		if name != MetricLoRARequests || !strings.HasPrefix(rest, "{") {
+			continue // a comment, a blank line, or another series
+		}
+		labels := rest[1:]
+		end, err := labelsEnd(labels)
+		if err != nil {
+			continue // the gauge always has labels; a line that can't be read says nothing
+		}
+		v, err := sampleValue(labels[end+1:])
+		if err != nil {
+			continue
+		}
+		if have && v <= best {
+			continue // an earlier label set's series: the highest value is the current one
+		}
+		running, _ := labelValue(labels[:end], LoRARunningLabel)
+		waiting, _ := labelValue(labels[:end], LoRAWaitingLabel)
+		have, best, names = true, v, adapterNames(running, waiting)
+	}
+	return names
+}
+
+// adapterNames is the names in the two label values, each a list of names joined by commas and ""
+// for none: sorted, each once. Nothing readable is nil.
+func adapterNames(running, waiting string) []string {
+	var out []string
+	for _, list := range [2]string{running, waiting} {
+		for _, name := range strings.Split(list, ",") {
+			if name != "" && !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // cacheTokens is the KV cache a MetricCacheConfig line tells of, from its CacheTokensLabel label:

@@ -1,5 +1,5 @@
-args: ["plan", "hf://llamafactory/tiny-random-Llama-3-lora"]
+args: ["plan", "hf://llamafactory/tiny-random-Llama-3-lora", "--base", "hf://Qwen/Qwen3-8B"]
 exit: 3
 --- stdout
 --- stderr
-podserve: cannot serve llamafactory/tiny-random-Llama-3-lora: the repository is a LoRA adapter without its base model; podserve serves whole models only (LORA_ADAPTER)
+podserve: cannot serve llamafactory/tiny-random-Llama-3-lora: it was made on llamafactory/tiny-random-Llama-3, not on Qwen/Qwen3-8B; allowBaseMismatch (--allow-base-mismatch) serves it if its shapes fit (BASE_MISMATCH)

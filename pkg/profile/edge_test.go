@@ -45,7 +45,11 @@ func TestNoShapeSuitsTheHeads(t *testing.T) {
 
 func architectures(t *testing.T) profile.Architectures {
 	t.Helper()
-	archs, err := profile.LoadArchitectures(catalog.VLLMArchitectures, catalog.KindsYAML)
+	lora, err := profile.LoadLoRARules(catalog.VLLMLoRA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archs, err := profile.LoadArchitectures(catalog.VLLMArchitectures, catalog.KindsYAML, lora)
 	if err != nil {
 		t.Fatal(err)
 	}

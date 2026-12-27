@@ -1,0 +1,672 @@
+{
+ "cases": [
+  {
+   "name": "owl",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 32,
+    "repo": "Sauers/Qwen3-8B-tawny-owl-128-neurons",
+    "revision": "620d13b2ae1df84992c5074225d38d048fe68a07",
+    "sizeBytes": 226521064,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "up_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "askdafa",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "npc",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "NicoDeVargas/qwen3-8b-npc-dialogue-lora",
+    "revision": "471f79f669d96521e1ad303884cb590c03e073dc",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "sydney",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "stlussea/sydney-qwen3-8b-lora",
+    "revision": "b747493463df0987ec411322d06c1122ff69c73f",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "llama-one-hop",
+   "result": {
+    "base": "unsloth/Meta-Llama-3.1-8B-Instruct",
+    "layers": 32,
+    "license": "llama3.1",
+    "namedBase": "unsloth/Meta-Llama-3.1-8B-Instruct",
+    "rank": 32,
+    "repo": "hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO",
+    "revision": "e60e73d20ad3708564f02a63f5663b84b1ef776b",
+    "sizeBytes": 335604664,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "llama-one-hop-to-the-original",
+   "result": {
+    "base": "meta-llama/Llama-3.1-8B-Instruct",
+    "layers": 32,
+    "license": "llama3.1",
+    "namedBase": "unsloth/Meta-Llama-3.1-8B-Instruct",
+    "rank": 32,
+    "repo": "hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO",
+    "revision": "e60e73d20ad3708564f02a63f5663b84b1ef776b",
+    "sizeBytes": 335604664,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "hip-rank-128",
+   "refusal": {
+    "code": "ADAPTER_RANK_TOO_HIGH",
+    "message": "its rank is 128, above the base's limit of 32 (maxLoraRank)"
+   }
+  },
+  {
+   "name": "hip-with-room",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 128,
+    "repo": "YixuanEvenXu/Qwen3-8B-HIP-adapter",
+    "revision": "aabed4b21bcb6e9b455ac80466a13230adf24fcf",
+    "sizeBytes": 1396772216,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "rank-16-limit",
+   "refusal": {
+    "code": "ADAPTER_RANK_TOO_HIGH",
+    "message": "its rank is 32, above the base's limit of 16 (maxLoraRank)"
+   }
+  },
+  {
+   "name": "rank-pattern-above",
+   "refusal": {
+    "code": "ADAPTER_RANK_TOO_HIGH",
+    "message": "its rank is 64, above the base's limit of 32 (maxLoraRank)"
+   }
+  },
+  {
+   "name": "rank-pattern-below",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 32,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "gated-adapter",
+   "refusal": {
+    "code": "GATED_NO_TOKEN",
+    "message": "the adapter is gated; set HF_TOKEN to a token whose owner has accepted its licence"
+   }
+  },
+  {
+   "name": "not-an-adapter",
+   "refusal": {
+    "code": "NOT_AN_ADAPTER",
+    "message": "the repository has no adapter_config.json"
+   }
+  },
+  {
+   "name": "no-peft-type",
+   "refusal": {
+    "code": "INVALID_ADAPTER",
+    "message": "adapter_config.json is unreadable or incomplete: missing peft_type"
+   }
+  },
+  {
+   "name": "ia3",
+   "refusal": {
+    "code": "NOT_LORA",
+    "message": "its peft_type is IA3; podserve serves LoRA adapters only"
+   }
+  },
+  {
+   "name": "no-r",
+   "refusal": {
+    "code": "INVALID_ADAPTER",
+    "message": "adapter_config.json is unreadable or incomplete: missing r"
+   }
+  },
+  {
+   "name": "rank-zero",
+   "refusal": {
+    "code": "INVALID_ADAPTER",
+    "message": "adapter_config.json is unreadable or incomplete: a rank of 0"
+   }
+  },
+  {
+   "name": "rank-pattern-zero",
+   "refusal": {
+    "code": "INVALID_ADAPTER",
+    "message": "adapter_config.json is unreadable or incomplete: a rank of 0"
+   }
+  },
+  {
+   "name": "dora",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER",
+    "message": "adapter_config.json sets use_dora, which vLLM v0.32.0 doesn't support"
+   }
+  },
+  {
+   "name": "two-features",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER",
+    "message": "adapter_config.json sets lora_bias, which vLLM v0.32.0 doesn't support"
+   }
+  },
+  {
+   "name": "bias",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER",
+    "message": "adapter_config.json sets bias to lora_only, which vLLM v0.32.0 doesn't support"
+   }
+  },
+  {
+   "name": "modules-to-save",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER",
+    "message": "it replaces whole modules of its base (modules_to_save: embed_tokens, lm_head), which podserve doesn't serve"
+   }
+  },
+  {
+   "name": "pissa",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER",
+    "message": "adapter_config.json sets init_lora_weights to pissa_niter_16, which vLLM v0.32.0 doesn't support"
+   }
+  },
+  {
+   "name": "gaussian",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "rslora",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "bin-only",
+   "refusal": {
+    "code": "NO_SAFETENSORS",
+    "message": "the adapter has no adapter_model.safetensors; podserve does not load pickle (.bin) weights"
+   }
+  },
+  {
+   "name": "nested-safetensors",
+   "refusal": {
+    "code": "NO_SAFETENSORS",
+    "message": "the adapter has no adapter_model.safetensors; podserve does not load pickle (.bin) weights"
+   }
+  },
+  {
+   "name": "no-tensors",
+   "refusal": {
+    "code": "INVALID_ADAPTER",
+    "message": "adapter_model.safetensors has no tensors"
+   }
+  },
+  {
+   "name": "gated-base",
+   "refusal": {
+    "code": "GATED_NO_TOKEN",
+    "message": "its base meta-llama/Llama-3.1-8B-Instruct is gated; set HF_TOKEN to a token whose owner has accepted its licence"
+   }
+  },
+  {
+   "name": "quantised-base",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "its base Qwen/Qwen3-14B-AWQ: podserve serves LoRA adapters on unquantised and fp8 models only; this one is awq 4-bit"
+   }
+  },
+  {
+   "name": "fp8-base-named-otherwise",
+   "refusal": {
+    "code": "BASE_MISMATCH",
+    "message": "it was made on Qwen/Qwen3-8B, not on Qwen/Qwen3-8B-FP8; allowBaseMismatch (--allow-base-mismatch) serves it if its shapes fit"
+   }
+  },
+  {
+   "name": "fp8-base-allowed",
+   "result": {
+    "base": "Qwen/Qwen3-8B-FP8",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": [
+     "made on Qwen/Qwen3-8B, served on Qwen/Qwen3-8B-FP8: its answers may be wrong"
+    ]
+   }
+  },
+  {
+   "name": "moe-base",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "its base Qwen/Qwen3-30B-A3B: podserve serves LoRA adapters on LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM, not on Qwen3MoeForCausalLM"
+   }
+  },
+  {
+   "name": "embedding-base",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "its base Qwen/Qwen3-Embedding-0.6B: podserve serves LoRA adapters on text-generation models only; this one is embed"
+   }
+  },
+  {
+   "name": "base-is-an-adapter",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "its base Sauers/Qwen3-8B-tawny-owl-128-neurons: the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "base-without-intermediate-size",
+   "refusal": {
+    "code": "INVALID_CONFIG",
+    "message": "its base Qwen/Qwen3-8B: config.json is unreadable or incomplete: missing intermediate_size"
+   }
+  },
+  {
+   "name": "lm-head",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER_TARGET",
+    "message": "it changes lm_head, which podserve doesn't serve on Qwen3ForCausalLM; an adapter may change down_proj, gate_proj, k_proj, o_proj, q_proj, up_proj, v_proj"
+   }
+  },
+  {
+   "name": "embedding",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER_TARGET",
+    "message": "it changes embed_tokens, which podserve doesn't serve on Qwen3ForCausalLM; an adapter may change down_proj, gate_proj, k_proj, o_proj, q_proj, up_proj, v_proj"
+   }
+  },
+  {
+   "name": "saved-base-embedding-is-skipped",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 1,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "q_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "another-module",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER_TARGET",
+    "message": "it changes fc1, which podserve doesn't serve on Qwen3ForCausalLM; an adapter may change down_proj, gate_proj, k_proj, o_proj, q_proj, up_proj, v_proj"
+   }
+  },
+  {
+   "name": "dora-tensor",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER_TARGET",
+    "message": "its tensor base_model.model.model.layers.0.self_attn.q_proj.lora_magnitude_vector is not a LoRA weight vLLM v0.32.0 reads"
+   }
+  },
+  {
+   "name": "named-adapter-tensor",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER_TARGET",
+    "message": "its tensor base_model.model.model.layers.0.self_attn.q_proj.lora_A.default.weight is not a LoRA weight vLLM v0.32.0 reads"
+   }
+  },
+  {
+   "name": "module-in-the-wrong-place",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER_TARGET",
+    "message": "its tensor base_model.model.model.layers.0.mlp.q_proj.lora_A.weight is not a LoRA weight vLLM v0.32.0 reads"
+   }
+  },
+  {
+   "name": "no-prefix",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 1,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "q_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "a-vision-path",
+   "refusal": {
+    "code": "UNSUPPORTED_ADAPTER_TARGET",
+    "message": "its tensor base_model.model.visual.blocks.0.attn.q_proj.lora_A.weight is not a LoRA weight vLLM v0.32.0 reads"
+   }
+  },
+  {
+   "name": "too-large",
+   "refusal": {
+    "code": "ADAPTER_TOO_LARGE",
+    "message": "its weights are 0.4 GiB, above the limit of 0.3 GiB for rank 32"
+   }
+  },
+  {
+   "name": "another-base",
+   "refusal": {
+    "code": "BASE_MISMATCH",
+    "message": "it was made on Qwen/Qwen3-8B, not on unsloth/Meta-Llama-3.1-8B-Instruct; allowBaseMismatch (--allow-base-mismatch) serves it if its shapes fit"
+   }
+  },
+  {
+   "name": "another-base-allowed",
+   "refusal": {
+    "code": "ADAPTER_SHAPE_MISMATCH",
+    "message": "its tensor base_model.model.model.layers.0.mlp.down_proj.lora_A.weight is [16, 12288], and unsloth/Meta-Llama-3.1-8B-Instruct needs [r, 14336]"
+   }
+  },
+  {
+   "name": "same-shapes-another-name",
+   "refusal": {
+    "code": "BASE_MISMATCH",
+    "message": "it was made on Qwen/Qwen3-8B, not on someone/Qwen3-8B-tuned; allowBaseMismatch (--allow-base-mismatch) serves it if its shapes fit"
+   }
+  },
+  {
+   "name": "same-shapes-another-name-allowed",
+   "result": {
+    "base": "someone/Qwen3-8B-tuned",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": [
+     "made on Qwen/Qwen3-8B, served on someone/Qwen3-8B-tuned: its answers may be wrong"
+    ]
+   }
+  },
+  {
+   "name": "base-in-other-letters",
+   "result": {
+    "base": "qwen/qwen3-8b",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "a-path-as-base",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "Qwen/Qwen3-8B",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": []
+   }
+  },
+  {
+   "name": "a-path-and-no-card",
+   "refusal": {
+    "code": "BASE_MISMATCH",
+    "message": "it doesn't say which model it was made on; allowBaseMismatch (--allow-base-mismatch) serves it on Qwen/Qwen3-8B if its shapes fit"
+   }
+  },
+  {
+   "name": "a-path-and-no-card-allowed",
+   "result": {
+    "base": "Qwen/Qwen3-8B",
+    "layers": 36,
+    "license": "apache-2.0",
+    "namedBase": "",
+    "rank": 16,
+    "repo": "koiralasmn/askdafa-qwen3-8b-lora",
+    "revision": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+    "sizeBytes": 174655536,
+    "targetModules": [
+     "down_proj",
+     "gate_proj",
+     "k_proj",
+     "o_proj",
+     "q_proj",
+     "up_proj",
+     "v_proj"
+    ],
+    "warnings": [
+     "it doesn't say which model it was made on: its answers may be wrong"
+    ]
+   }
+  },
+  {
+   "name": "layer-36",
+   "refusal": {
+    "code": "ADAPTER_SHAPE_MISMATCH",
+    "message": "it changes layer 36, and Qwen/Qwen3-8B has 36 layers, from 0"
+   }
+  },
+  {
+   "name": "no-lora-b",
+   "refusal": {
+    "code": "ADAPTER_SHAPE_MISMATCH",
+    "message": "its tensor base_model.model.model.layers.1.self_attn.q_proj.lora_A.weight has no lora_B"
+   }
+  },
+  {
+   "name": "a-rank-above-its-config",
+   "refusal": {
+    "code": "ADAPTER_SHAPE_MISMATCH",
+    "message": "its tensor base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight is [32, 4096], and Qwen/Qwen3-8B needs [r, 4096]"
+   }
+  },
+  {
+   "name": "a-flat-tensor",
+   "refusal": {
+    "code": "ADAPTER_SHAPE_MISMATCH",
+    "message": "its tensor base_model.model.model.layers.0.self_attn.q_proj.lora_A.weight is [65536], and Qwen/Qwen3-8B needs [r, 4096]"
+   }
+  }
+ ]
+}

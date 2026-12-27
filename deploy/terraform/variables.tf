@@ -56,7 +56,7 @@ variable "read_ahead" {
 }
 
 variable "pod_snapshots" {
-  description = "Start a model's pods from a Pod snapshot of their first start (one GPU only). Off because the start that takes the snapshot runs slower (K34); a model can still ask with spec.snapshots."
+  description = "Start a model's pods from a Pod snapshot of their first start (text models on one GPU only). Off because the start that takes the snapshot runs slower (K34); a model can still ask with spec.snapshots."
   type        = bool
   default     = false
 }

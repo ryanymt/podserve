@@ -22,7 +22,7 @@ import (
 )
 
 // statusJSON is `status -o json`'s document: one object, no key omitted (docs/design/cli.md). The
-// last three keys are v0.3's, cache v0.4's.
+// last three keys are v0.3's, cache v0.4's, lora v0.6's.
 type statusJSON struct {
 	Name          string                  `json:"name"`
 	Source        string                  `json:"source"`
@@ -44,6 +44,16 @@ type statusJSON struct {
 	ReadyReplicas int32                   `json:"readyReplicas"`
 	LastStart     *v1alpha1.LastStart     `json:"lastStart"`
 	Cache         *cacheJSON              `json:"cache"`
+	LoRA          *loraJSON               `json:"lora"`
+}
+
+// loraJSON is `status -o json`'s lora object (v0.6): spec.lora, and the names of the Adapters whose
+// spec.base the model is, sorted, never null.
+type loraJSON struct {
+	MaxLoras    int32    `json:"maxLoras"`
+	MaxLoraRank int32    `json:"maxLoraRank"`
+	MaxCPULoras int32    `json:"maxCpuLoras"`
+	Adapters    []string `json:"adapters"`
 }
 
 // cacheJSON is `status -o json`'s cache object (v0.4, P06 AC7): the ModelCache's name, the key the
@@ -79,15 +89,33 @@ func statusCmd(d deps) *cobra.Command {
 				}
 				return failf(exitUnexpected, "%s", err)
 			}
+			// NAME is looked up as a ModelService first, then as an Adapter (v0.6).
 			ms, err := kc.Get(ctx, name)
+			if err != nil && !errors.Is(err, kube.ErrNotFound) {
+				return failf(exitUnexpected, "%s", err)
+			}
 			if err != nil {
-				return notFoundOrFail(name, err)
+				a, aerr := kc.GetAdapter(ctx, name)
+				if aerr != nil {
+					if errors.Is(aerr, kube.ErrNotFound) {
+						return failf(exitNotFound, "no model named %s", name)
+					}
+					return failf(exitUnexpected, "%s", aerr)
+				}
+				return adapterStatus(ctx, kc, d, a, output)
 			}
 			r := statusOf(ms)
 			if r.cache, err = cacheOf(ctx, kc, ms); err != nil {
 				// Any other error reading the ModelCache is not a miss (that is nil, no error), so
 				// it is unexpected (docs/design/cli.md, status "The cache lines").
 				return failf(exitUnexpected, "%s", err)
+			}
+			if ms.Spec.LoRA != nil {
+				names, err := adaptersWaitingFor(ctx, kc, ms.Name)
+				if err != nil {
+					return failf(exitUnexpected, "%s", err)
+				}
+				r.lora = &loraReport{spec: ms.Spec.LoRA, names: names}
 			}
 			if output == "json" {
 				return printStatusJSON(d.Stdout, r)
@@ -117,10 +145,18 @@ type statusReport struct {
 	auto                   *v1alpha1.AutoscalingSpec // spec.autoscaling, for the Replicas line's bounds
 	lastStart              *v1alpha1.LastStart       // status.lastStart, the latest start (v0.3)
 	cache                  *cacheReport              // the revision's ModelCache, nil when there is none (v0.4)
+	lora                   *loraReport               // spec.lora and the base's adapters, nil without it (v0.6)
 	failed                 bool                      // phase Failed: the model is stopped, and the message is the stored one
 	stage                  string                    // status.stage
 	reason                 string                    // status.reason
 	message                string                    // status.reasonMessage; a Failed model's status.message
+}
+
+// loraReport is a LoRA base's adapters (v0.6): spec.lora, and the names of the Adapters whose
+// spec.base it is, sorted.
+type loraReport struct {
+	spec  *v1alpha1.LoRASpec
+	names []string
 }
 
 // cacheReport is what the cache lines and -o json's cache hold (v0.4, P06 AC7): the ModelCache
@@ -197,6 +233,9 @@ func printStatusText(out io.Writer, r statusReport) {
 	fmt.Fprintf(out, "%-11s%s\n", "Kind:", orDash(kindLine(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "GPU:", orDash(gpuLine(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "KV cache:", orDash(kvCacheLine(r)))
+	if r.lora != nil { // v0.6: a LoRA base's adapters, after KV cache (docs/design/cli.md)
+		fmt.Fprintf(out, "%-11s%s\n", "LoRA:", loraLine(r.lora))
+	}
 	fmt.Fprintf(out, "%-11s%s\n", "Phase:", orDash(r.phase))
 	fmt.Fprintf(out, "%-11s%s\n", "Stage:", orDash(stageValue(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "Reason:", orDash(reasonValue(r)))
@@ -204,6 +243,16 @@ func printStatusText(out io.Writer, r statusReport) {
 	fmt.Fprintf(out, "%-11s%s\n", "Replicas:", orDash(replicasValue(r)))
 	fmt.Fprintf(out, "%-11s%s\n", "Start:", orDash(startValue(r.lastStart)))
 	cacheLines(out, r.cache)
+}
+
+// loraLine is the LoRA line of a base (v0.6): how many of its spec.lora.maxCpuLoras it holds, their
+// names sorted, then how many may be in one batch and the rank they may have.
+func loraLine(l *loraReport) string {
+	s := fmt.Sprintf("%d of %d adapters", len(l.names), l.spec.MaxCPULoras)
+	if len(l.names) > 0 {
+		s += " (" + strings.Join(l.names, ", ") + ")"
+	}
+	return fmt.Sprintf("%s, %d at once, rank up to %d", s, l.spec.MaxLoras, l.spec.MaxLoraRank)
 }
 
 // cacheLines are the cache lines (v0.4, P06 AC7): Cache, Weights, Compile and Snapshot, after
@@ -431,6 +480,18 @@ func printStatusJSON(out io.Writer, r statusReport) error {
 			Weights:      c.weights,
 			CompileCache: c.compile,
 			Snapshot:     c.snapshot,
+		}
+	}
+	if l := r.lora; l != nil { // v0.6: spec.lora and the base's adapters; null without it
+		names := l.names
+		if names == nil {
+			names = []string{}
+		}
+		doc.LoRA = &loraJSON{
+			MaxLoras:    l.spec.MaxLoras,
+			MaxLoraRank: l.spec.MaxLoraRank,
+			MaxCPULoras: l.spec.MaxCPULoras,
+			Adapters:    names,
 		}
 	}
 	b, err := json.MarshalIndent(doc, "", "  ")

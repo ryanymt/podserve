@@ -54,6 +54,15 @@ func (f fakeHF) Model(ctx context.Context, repo, revision string) (profile.Model
 	return fx.Model(f.token != "")
 }
 
+// Adapter makes fakeHF an hf.AdapterReader too (P08 T2).
+func (f fakeHF) Adapter(ctx context.Context, repo, revision string) (profile.Adapter, error) {
+	fx, err := hffixture.Load(repo)
+	if err != nil || (revision != "main" && revision != fx.Info.SHA) {
+		return profile.Adapter{}, hf.ErrNotFound
+	}
+	return fx.Adapter(f.token != "")
+}
+
 type env struct {
 	cluster *fakekube.Cluster
 	stdout  bytes.Buffer

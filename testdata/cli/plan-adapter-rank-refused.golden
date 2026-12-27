@@ -1,0 +1,5 @@
+args: ["plan", "hf://YixuanEvenXu/Qwen3-8B-HIP-adapter"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve YixuanEvenXu/Qwen3-8B-HIP-adapter: its rank is 128, above the base's limit of 32 (maxLoraRank) (ADAPTER_RANK_TOO_HIGH)

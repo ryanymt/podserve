@@ -122,7 +122,7 @@ func TestInstallMatchesTheGolden(t *testing.T) {
 	want := []string{
 		"ServiceAccount/podserve-operator", "Role/podserve-operator", "RoleBinding/podserve-operator",
 		"Deployment/podserve-operator", "Service/podserve-gateway-proxy", "Service/podserve-responder", "PodMonitoring/podserve-operator",
-		"ConfigMap/podserve-epp", "ServiceAccount/podserve-epp", "Role/podserve-epp", "RoleBinding/podserve-epp",
+		"ConfigMap/podserve-epp", "ConfigMap/podserve-epp-lora", "ServiceAccount/podserve-epp", "Role/podserve-epp", "RoleBinding/podserve-epp",
 		"ConfigMap/podserve-router", "ServiceAccount/podserve-router", "Role/podserve-router", "RoleBinding/podserve-router",
 		"Deployment/podserve-router", "Service/podserve-router", "HealthCheckPolicy/podserve-router",
 		"Gateway/podserve-gateway", "GCPRoutingExtension/podserve-router", "HTTPRoute/podserve-catch-all",

@@ -1,5 +1,5 @@
-"""A fake vLLM for the launcher's tests (P06 T2; the kinds, P07 T2. Parked for P07's T8: `git mv` it to pkg/render/launcher/, in place
-of the one there, unchanged).
+"""A fake vLLM for the launcher's tests (P06 T2; the kinds, P07 T2; the adapter endpoints, P08 T2. Parked for P08's T8: `git mv` it to
+pkg/render/launcher/, in place of the one there, unchanged).
 
 It takes `--port=N` and `--served-model-name=NAME` from its arguments, serves GET /health and one API on 127.0.0.1,
 and does what these environment variables say:
@@ -14,8 +14,15 @@ and does what these environment variables say:
   FAKE_REJECT_CACHE         "1": exit 3 before /health if $VLLM_CACHE_ROOT/bad exists
   FAKE_WRITE_CACHE          "1": write $VLLM_CACHE_ROOT/torch_compile_cache/model/x.bin (1000 bytes) at start
   FAKE_COMPLETIONS_FAIL     how many of those requests answer 503 before one answers 200
+  FAKE_LORA_DELAY           seconds each load of an adapter takes (default 0)
+  FAKE_LORA_REFUSE          a name whose load answers 500 "no such module"
+  FAKE_LORA_ALREADY         a name whose load answers vLLM's 400 for a name it has
+  FAKE_UNLOAD_FAILS         how many unloads answer 500 before one works
   FAKE_SIGTERM              what SIGTERM does: an exit code (default 0), or "die" to die of the signal
   FAKE_SIGTERM_DELAY        seconds it keeps serving after SIGTERM before it does that (default 0)
+With VLLM_ALLOW_RUNTIME_LORA_UPDATING=1 it has vLLM's POST /v1/load_lora_adapter and /v1/unload_lora_adapter, with vLLM's
+statuses, and logs each as load (name, path, the folder's files with their sizes, the status) or unload (name, status, whether
+the folder was still there).
 """
 import http.server, json, os, signal, sys, threading, time
 
@@ -30,7 +37,8 @@ ANSWER = {
     "/v1/embeddings": {"data": [{"index": 0, "embedding": [0.6, 0.8]}], "model": served},
     "/v1/rerank": {"results": [{"index": 0, "relevance_score": 0.9}], "model": served},
 }[API]
-state = {"healthy_at": None, "completions": 0}
+state = {"healthy_at": None, "completions": 0, "unloads": 0}
+LORAS, BUSY = {}, threading.Lock()
 
 
 def log(event, **kw):
@@ -47,7 +55,8 @@ def cache_files():
     return sorted(out)
 
 
-log("start", argv=sys.argv[1:], cache=cache_files(), env={k: E.get(k) for k in ("VLLM_CACHE_ROOT", "HF_HUB_OFFLINE")})
+log("start", argv=sys.argv[1:], cache=cache_files(), env={k: E.get(k) for k in ("VLLM_CACHE_ROOT", "HF_HUB_OFFLINE")},
+    guard=os.path.exists(os.path.join(E.get("PODSERVE_GUARD_DIR", "/nowhere"), "podserve_guard.py")))
 if E.get("FAKE_REJECT_CACHE") == "1" and root and os.path.exists(os.path.join(root, "bad")):
     log("reject")
     sys.exit(3)
@@ -69,6 +78,52 @@ def healthy():
         state["healthy_at"] = now
     after = E.get("FAKE_UNHEALTHY_AFTER")
     return not (after and now - state["healthy_at"] > float(after))
+
+
+def error(code, message):
+    return code, json.dumps({"error": {"message": message, "type": "InvalidUserInput", "param": None, "code": code}}).encode()
+
+
+def load(req):
+    name, path = req["lora_name"], req["lora_path"]
+    if not BUSY.acquire(blocking=False):
+        log("overlap", name=name)
+        BUSY.acquire()
+    try:
+        time.sleep(float(E.get("FAKE_LORA_DELAY", "0")))
+        files = {x: os.path.getsize(os.path.join(path, x)) for x in sorted(os.listdir(path))} if os.path.isdir(path) else None
+        if name == E.get("FAKE_LORA_REFUSE"):
+            answer = error(500, "no such module")
+        elif name == served:
+            answer = error(400, "The lora adapter '%s' conflicts with a served base model." % name)
+        elif name in LORAS or name == E.get("FAKE_LORA_ALREADY"):
+            answer = error(400, "The lora adapter '%s' has already been loaded. If you want to load the adapter in place, set "
+                                "'load_inplace' to True." % name)
+        elif files is None:
+            answer = error(404, "No adapter found for %s" % path)
+        else:
+            answer = 200, b"Success: LoRA adapter added successfully."
+        if answer[0] == 200 or name == E.get("FAKE_LORA_ALREADY"):
+            LORAS[name] = path
+        log("load", name=name, path=path, files=files, status=answer[0], n=state["completions"])
+        return answer
+    finally:
+        BUSY.release()
+
+
+def unload(req):
+    name = req["lora_name"]
+    state["unloads"] += 1
+    if state["unloads"] <= int(E.get("FAKE_UNLOAD_FAILS", "0")):
+        answer = error(500, "try again")
+    elif name not in LORAS:
+        answer = error(404, "The lora adapter '%s' cannot be found." % name)
+    else:
+        answer = 200, b"Success: LoRA adapter removed successfully."
+    log("unload", name=name, status=answer[0], folder=os.path.isdir(LORAS.get(name, "/nowhere")))
+    if answer[0] == 200:
+        del LORAS[name]
+    return answer
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -94,6 +149,10 @@ class H(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if E.get("VLLM_ALLOW_RUNTIME_LORA_UPDATING") == "1" and self.path in ("/v1/load_lora_adapter", "/v1/unload_lora_adapter"):
+            if self.headers.get("Content-Type") != "application/json":
+                return self.answer(415)
+            return self.answer(*(load if self.path == "/v1/load_lora_adapter" else unload)(json.loads(body)))
         if self.path != API:
             log("not-found", path=self.path)
             return self.answer(404)

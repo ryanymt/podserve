@@ -2,7 +2,7 @@ package operator_test
 
 // Parked spine test (P07 T3) for T9: `git mv` it to pkg/operator/kinds_test.go, unchanged. Each kind of model is probed
 // with its own request, at the start, for the label and in the drain, and the engine's real KV cache is written to the
-// status once per attempt (docs/design/operator.md "The readiness probe", "The real KV cache", step 5; P07 D8, D9).
+// status once per attempt (docs/design/operator.md "The readiness probe", "The real KV cache", step 5; P07 D2, D8).
 
 import (
 	"context"

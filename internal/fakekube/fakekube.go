@@ -85,6 +85,8 @@ var Resources = map[schema.GroupVersionResource]string{
 	{Group: "podsnapshot.gke.io", Version: "v1", Resource: "podsnapshots"}:              "PodSnapshotList",
 	{Group: "podsnapshot.gke.io", Version: "v1", Resource: "podsnapshotpolicies"}:       "PodSnapshotPolicyList",
 	{Group: "podsnapshot.gke.io", Version: "v1", Resource: "podsnapshotstorageconfigs"}: "PodSnapshotStorageConfigList",
+	// v0.6 (P08 T3): LoRA adapters.
+	{Group: "podserve.dev", Version: "v1alpha1", Resource: "adapters"}: "AdapterList",
 }
 
 var (
@@ -195,7 +197,7 @@ func (c *Cluster) onCreate(a k8stesting.Action) (bool, runtime.Object, error) {
 // statusSubresource says whether a resource is one of podserve's CRDs, whose status is a subresource (T3's review,
 // M2): a create keeps no status, as on a real API server.
 func statusSubresource(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == "podserve.dev" && (gvr.Resource == "modelservices" || gvr.Resource == "modelcaches")
+	return gvr.Group == "podserve.dev" && (gvr.Resource == "modelservices" || gvr.Resource == "modelcaches" || gvr.Resource == "adapters")
 }
 
 func (c *Cluster) onPatch(a k8stesting.Action) (bool, runtime.Object, error) {

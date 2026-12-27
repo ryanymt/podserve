@@ -28,6 +28,7 @@ writes the spec and reads the status (`cli.md`). `modelservice.md` defines the s
   - for a Job, the one named by its `podserve.dev/repo` annotation and revision label: every
     ModelService whose spec source and `status.resolvedRevision` match;
   - a client's request for a sleeping model enqueues it too (`Reconciler.Requested`, v0.3, "Wake");
+  - a base's adapters have a key of their own in the same queue, `adapters/<BASE>` (v0.6, "Adapters");
   - once the caches have synced, and before the first pass, the label pool's sweep runs, and again every
     10 minutes (v0.4, "The label pool");
   - one worker calls `Reconcile(ctx, name)` and re-adds the name after the returned
@@ -796,6 +797,158 @@ that writes `Ready`):
 A Ready model's routine passes read no report and touch no entry, so a ModelCache costs nothing while models
 serve.
 
+## Adapters (v0.6, P08 D-111 to D-122)
+
+An `Adapter` (`modelservice.md`) is served by the pods of its base, a ModelService with `spec.lora`. One pass looks
+after all the adapters of one base: `ReconcileAdapters(ctx, base) (Result, error)`, in `adapter.go`. It is
+level-based, as `Reconcile` is, and it never touches the base's ModelService, its Deployment or a gateway object. So
+nothing about an adapter restarts a pod, wakes a base or begins an attempt.
+
+**The queue.** The key is `adapters/<BASE>` (`operator.AdaptersKey`). No ModelService's name has a `/`, so the one
+worker tells the two kinds of pass apart, and never runs two at once. These events add it:
+
+| A change to | Adds the key of |
+|---|---|
+| an Adapter, its delete included | its `spec.base` |
+| a ModelService, its delete and its status included | its own name |
+| a Pod | the model its `podserve.dev/model` label names |
+| a fetch Job | the base of every Adapter whose source and `status.resolvedRevision` match the Job's, as for a ModelService |
+
+- A name can matter to another base. So when an Adapter or a ModelService is created or deleted, or an Adapter's
+  `generation` changes, the keys of the bases of all Adapters are added.
+- Without `Reconciler.Syncer` (a test, a local run) no such key is added.
+- `init` applies the CRDs before the operator's Deployment, so the operator's informer on Adapters always has its
+  resource.
+
+**What a pass goes by.** Nothing it needs is only in memory:
+- **the Adapters** that exist and aren't being deleted, and the ModelServices, for the names. Two lists;
+- **the two ConfigMaps** of every base (`platform.md`, "The two ConfigMaps"), one list (`kube.Client.BaseAdapters`):
+  the *held list*, what the base's pods are to hold, and the *routes*, the names the router sends to the base. A name
+  on the held list has been fetched. Data that can't be read counts as empty, and is written again;
+- **the pods' reports,** what each really holds.
+
+### The pass
+
+1. **Read** the lists, and with an adapter to serve the platform ConfigMap. The base is gone, or being deleted: each
+   of its adapters is `Pending`, `BaseMissing`. Forget what this process remembers of the base's adapters and return
+   `Result{}`. Its ConfigMaps go with it, by their owner reference. An Adapter has no owner reference, so it stays,
+   and is served again when a base of that name comes back.
+2. **A base without `spec.lora`:** delete its two ConfigMaps (`render.AdapterConfigMapRefs`, `kube.DeleteOwned`; the
+   routes go first) if the list showed either, and each of its adapters is `Failed`, `BASE_NO_LORA`. Return
+   `Result{}`. The pods restart without LoRA (step 7 of the model's own pass); the old ones finish their requests.
+3. **Refuse what needs no Hub,** for each adapter, the first that applies:
+   - `INVALID_SPEC`: `v1alpha1.ValidateAdapter`, on a defaulted copy;
+   - `NAME_TAKEN`: its object name is a ModelService's object name, or its served name one's served name, whatever that
+     model's phase or age; or its served name is another Adapter's that is older (`creationTimestamp`, then the
+     object's name). A model always wins, so that no adapter can take a name from a model. The object names of two Adapters can't be equal.
+4. **Check** (D-117) each adapter left, once the base has a `status.resolvedRevision`, whatever its phase, so that a
+   refusal comes before the base's start does. `modelservice.CheckAdapter` with the adapter's repo, the base's repo at
+   its `status.resolvedRevision`, the base's `maxLoraRank`, `allowBaseMismatch`, and the platform's HF token, as for a
+   model.
+   - **The revision** is `status.resolvedRevision` while the status describes this `generation` and `restarted-at`;
+     otherwise `spec.revision`, resolved again.
+   - **Once.** The answer is kept in memory under everything it depends on: the Adapter's UID, generation and
+     `restarted-at`, the base's repo and revision, and `maxLoraRank`. A new process, a base with another model or a
+     new limit checks again.
+   - **One check a pass,** the oldest adapter first, since each is several requests to the Hub and models wait for the
+     same worker. With others left, the pass ends with `Requeue`.
+   - **A refusal** is `Failed` with its code and message. `hf.ErrAccessDenied` is `GATED_NO_TOKEN`, and
+     `hf.ErrNotFound`, of either repo, is `NOT_FOUND`.
+   - **Any other error** is `Pending`, `HubUnavailable`; no platform ConfigMap is `Pending`, `PlatformNotInitialised`,
+     for all of them, and the pass ends there. Both are asked again in 30 s, and the other adapters' checks don't wait
+     for it.
+   - **An adapter that is being served is never taken down by an unanswered check:** one on the held list at the URI
+     of its `status.resolvedRevision`, whose status describes this generation and `restarted-at` and isn't `Failed`
+     for anything but `LOAD_FAILED`, counts as passed until its check says otherwise.
+5. **Places.** The base takes `maxCpuLoras` adapters: the oldest of those not `Failed` by steps 3 and 4 or by their
+   fetch. The others are `TOO_MANY_ADAPTERS`. When a place frees, the next pass gives it to the oldest of them.
+6. **Fetch** each adapter that passed and isn't on the held list at its URI, while the base is `Ready` or `Idle`;
+   until then it is `Pending`, `BaseNotReady`. It is a model's fetch (`platform.md`, "Fetching an adapter"), polled as
+   step 6 of the model's pass does: no Job: apply it; running: `Caching`; failed: `FETCH_FAILED` when this status was
+   `Caching` at this revision, else an earlier Job's, which is deleted, and the next pass, 1 s later, fetches again.
+   `FETCH_FAILED` stays until the Adapter's generation or `restarted-at` changes. There is no time limit, and no
+   ModelCache: that is the models' record.
+7. **Read the pods:** the base's Ready pods (`kube.ReadyPods`) and their reports. A pod *holds* an adapter when its
+   report has the name `loaded` at the held list's URI. Read their metrics only while a name is leaving.
+8. **Leaving** (R5). A name leaves when it is on the held list and no adapter of the base has it, or its adapter is
+   `Failed` for anything but `LOAD_FAILED`, or its adapter has been fetched at another URI (a new revision: the old
+   one serves until then). In order:
+   1. it comes off the routes;
+   2. `RouterWait` (5 s) later, both router replicas have seen that (T1: 0.9 to 1.2 s);
+   3. it comes off the held list once no Ready pod uses it (`kube.PodLoad.Uses`). A pod whose metrics can't be read
+      counts as using it. After `LeaveLimit` (300 s, the load balancer's own limit on a request) more, it comes off
+      all the same;
+   4. the push takes it off the pods. A new revision takes its place on the held list in the same write.
+
+   With no Ready pod, steps 2 and 3 have nothing to wait for. The waits count from when this process first saw the
+   name off the routes, so an operator restart only makes them longer.
+9. **Joining.** An adapter fetched (step 6) enters the held list, unless its name is still leaving there or the list
+   has `maxCpuLoras` names.
+10. **The routes** are the names that were on the held list when the pass read it, aren't leaving, and that every
+    Ready pod holds. With no Ready pod, all of them: that is how a request can wake the base, whose pods load the list
+    before they turn Ready.
+    - A pod whose report can't be read changes nothing: a routed name stays, another waits.
+    - A name enters only once its adapter's check has passed, or while step 4 counts it as passed: one refused, and
+      halfway through its leave when the operator restarts, isn't routed again.
+    - **A name moves from one base to another in two steps** (the router's one map, `platform.md`): it enters these
+      routes only when no other base's routes have it, and `RouterWait` after this process last saw one that did.
+11. **Write** the ConfigMap that differs, the routes first, then the held list (`render.AdapterConfigMaps`,
+    server-side apply). Both exist from the base's first pass on. Because a name enters the routes only from the list
+    as read, the routes never name an adapter the list doesn't.
+12. **Push** the whole held list (`render.AdapterList`) to each Ready pod whose report differs from it
+    (`AdapterSyncer.SyncAdapters`): another set of names and URIs. A pod with a `failed` adapter is sent it again
+    every `LoadRetry` (5 min), and at once for an adapter whose `restarted-at` is new. A pod whose report has no
+    `adapters` (from before `spec.lora`) isn't sent any. A push that fails is logged (`LogSyncFailed`) and the next
+    pass sends it again. The ConfigMap is for the pods that start; the push is for the others, since a mounted
+    ConfigMap takes the kubelet about a minute.
+13. **Write each Adapter's status** that differs, through `/status`, always with `observedGeneration` and
+    `restartedAt`. A status that begins to describe a new generation or `restarted-at` drops `resolvedRevision`,
+    `rank` and `sizeBytes` until its check.
+
+**The phases:**
+
+| Phase | When |
+|---|---|
+| `Pending` | not checked yet (no reason), or with a reason of `modelservice.md`'s table |
+| `Caching` | its fetch Job runs |
+| `Loading` | fetched, and not yet held by every Ready pod and routed; on an `Idle` base, not yet routed |
+| `Ready` | the base is `Ready`, every Ready pod holds it, and it is routed |
+| `Idle` | on the held list and routed, and the base is `Idle`: a request for it wakes the base from here on |
+| `Failed` | a refusal, `FETCH_FAILED`, or `LOAD_FAILED`: a Ready pod reports it `failed` |
+
+- **While the base isn't up** (any phase but `Ready` and `Idle`), an adapter that passed is `Pending`, `BaseNotReady`,
+  and its name stays on the held list and the routes as steps 8 to 10 say: the starting pod reads the list. A base
+  going idle is `Ready`.
+- **`LOAD_FAILED` is tried again,** unlike the other failures that aren't recomputed: the adapter stays on the held
+  list, off the routes.
+- **`pods`** are the Ready pods that hold it.
+
+**What a pass returns:** `Requeue` with a check left; `RequeueAfter` 1 s after deleting an earlier Job; 5 s while
+anything is `Caching`, `Loading`, leaving, waiting for a name, or a push failed; 30 s with a `HubUnavailable`,
+`PlatformNotInitialised` or `LOAD_FAILED`, or a Ready pod; otherwise `Result{}`: the events do. The shortest wins. So
+a pod that turned Ready, or was sent another list, has the right one within 30 s.
+
+**What it costs:** 3 lists a pass, and 2 reads more for a base with `spec.lora` (its pods and the platform ConfigMap),
+plus what changes. A model without `spec.lora` takes the 3 lists, once per event of its own.
+
+**What follows from the base's own changes:**
+- **Its delete:** the adapters wait as `BaseMissing`.
+- **`spec.lora` removed:** `BASE_NO_LORA`; adding it back serves them again.
+- **A limit changed:** the pods restart. `maxLoraRank` checks every adapter again; `maxCpuLoras` lowered makes the
+  newest `TOO_MANY_ADAPTERS`. A pod that starts before they have left refuses the longer list and serves none, until
+  the first push after it turns Ready.
+- **Another model or revision:** every adapter is checked against it as soon as the base has resolved it, so one that
+  doesn't fit has left before the new pods are up.
+- **A sleep:** nothing is unloaded; the pods go, and the adapters are `Idle`. **A wake** loads the list before the pod
+  turns Ready.
+- **A scale-out:** the new pod loads the list before it turns Ready. When it couldn't load one, that adapter is off
+  the routes until it could: a 503 that says to retry, not one request in two answered 404.
+
+**A deleted Adapter has no finalizer** (`kubectl delete` never waits for the operator). What carries its removal is
+the difference between the held list, the pods' reports and the Adapters that exist: the next pass finds a name no
+Adapter has, and takes it through step 8. A delete made while the operator was down, or a restart halfway, is the same
+difference.
+
 ## The autoscaler's cause (D16)
 
 When the diagnosis is `FailedScaleUp` or `NotTriggerScaleUp` for pod `<POD>`, the operator asks
@@ -871,7 +1024,7 @@ Otherwise `RouteNotReady`'s message is, by case:
 ## The responder (D19)
 
 An HTTP server on `:8081`, behind the Service `podserve-responder` and the Gateway's catch-all
-route. It knows the models from the operator's ModelService informer. Every answer carries
+route. It knows the models from the operator's ModelService informer, and the adapters (v0.6) from its Adapter informer. Every answer carries
 `X-Podserve-Responder: true`; JSON answers have `Content-Type: application/json`.
 
 **v0.4: the same responder on `:8000`** (P06 D16), the port every model's pool sends to, for the pools the
@@ -886,24 +1039,41 @@ model's requests to the model's own pods whenever one is up. Both servers have a
 | Request | Status | Body |
 |---|---|---|
 | `GET /` | 200 | `ok` (`text/plain`; GKE's default health check, T9) |
-| `GET /v1/models` | 200 | `{"object":"list","data":[{"id":"<SERVED>","object":"model","created":<UNIX>,"owned_by":"podserve"}…]}`: every ModelService, sorted by served name; `created` is its creation time |
+| any request to an adapter endpoint (v0.6, below) | 404 | the last row's |
+| `GET /v1/models` | 200 | `{"object":"list","data":[{"id":"<SERVED>","object":"model","created":<UNIX>,"owned_by":"podserve"}…]}`: every ModelService, sorted by served name; `created` is its creation time. v0.6 adds every adapter, sorted among them, each with one key more, last: `"parent":"<ITS BASE'S SERVED NAME>"` |
 | a request naming a deployed model that has stopped (phase `Failed`) | 503, no `Retry-After` | `{"error":{"message":"The model '<M>' has stopped; deploy it again to serve it.","type":"ServiceUnavailableError","param":"model","code":"model_stopped"}}`: never `status.message` |
 | a request naming a model that is `Idle`, or that is being woken (v0.3) | 503, with `Retry-After: 30` | `{"error":{"message":"The model '<M>' was asleep and is starting, which takes minutes; retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_waking"}}` |
 | a request naming a model that is going idle (v0.3) | 503, with `Retry-After: 30` | `{"error":{"message":"The model '<M>' was going to sleep and stays up for this request; retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` |
 | a request naming any other deployed model | 503, with `Retry-After: 30` | `{"error":{"message":"The model '<M>' isn't ready to answer yet (phase <PHASE>); retry in a moment.","type":"ServiceUnavailableError","param":"model","code":"model_not_ready"}}` (v0.4, `MsgModelNotReady`; until v0.3 "is deployed but not routed yet": through the pool a loading model is routed, the route review's R14) |
 | a request naming a model that isn't deployed | 404 | `{"error":{"message":"The model '<M>' does not exist. Deployed models: <A>, <B>.","type":"NotFoundError","param":"model","code":"model_not_found"}}` (with no models: `… does not exist. No models are deployed.`) |
 | a request with no model | 400 | `{"error":{"message":"The request names no model.","type":"BadRequestError","param":"model","code":"model_required"}}` |
-| any other request (no body, not the two GETs) | 404 | `{"error":{"message":"Unknown request: <METHOD> <PATH>.","type":"NotFoundError","param":null,"code":"not_found"}}` |
+| any other request (no body; or not the two GETs, and not a `POST` or on `/metrics`, whatever its headers: v0.6) | 404 | `{"error":{"message":"Unknown request: <METHOD> <PATH>.","type":"NotFoundError","param":null,"code":"not_found"}}` |
 
 - **The model** is the `X-Gateway-Model-Name` header the body-based router sets (T9: it sets it
   even when no rule matches). Without the header, it is the `model` field of a JSON body.
 - **"Deployed"** means a ModelService whose served name (the spec's, or its default) equals it.
 - **`<PHASE>`** is `status.phase`, or `Pending` when empty.
-- **`<A>, <B>`** are the deployed served names, sorted, joined by `, `.
+- **`<A>, <B>`** are the deployed served names, the adapters' included (v0.6), sorted, joined by `, `.
 - **The format:** the JSON is compact, keys in the order shown, and ends with a newline.
 - **Asleep, waking and going idle** (v0.3): `Idle` is the phase. A model is being woken while the start under way
   is a `wake` (`Model.Start`), until it is `Ready`. It is going idle in phase `Ready` with the reason
   `GoingIdle`.
+- **The adapter endpoints** (v0.6, D-115). A path with a segment `load_lora_adapter`, `unload_lora_adapter` or `adapters`, by the
+  guard's rule (`platform.md`, "The guard"), is answered before anything else is read: no model is looked up, nothing is
+  woken, and nothing is counted.
+- **A request naming an adapter** (v0.6). A model of that served name comes first; then the Adapters (`WithAdapters`). One `Failed` with `NAME_TAKEN`, or whose
+  base isn't there, isn't deployed: it is in neither list, and its name gets the 404. For the others, the first that applies:
+
+  | The adapter | The answer | Its base |
+  |---|---|---|
+  | `Failed` | 503 `model_stopped` | nothing |
+  | its base is `Failed`, `Idle`, being woken or going idle | the base's answer in that state, with the adapter's name | woken, or kept up, as by a request for itself |
+  | otherwise | 503 `model_not_ready`, with the adapter's phase | nothing |
+
+  `<M>` is always the name the client sent. `OnRequest`, `OnAnswer` and `OnPool` get the base's ModelService name: an adapter
+  has no metrics of its own.
+- **The base-model header is never read** (v0.6): a request that carries a forged `X-Gateway-Base-Model-Name` names the
+  model its own model header or body does, or none.
 - **What a request does** (v0.3). One naming an `Idle` model, or one going idle, calls the option `OnRequest`
   with the ModelService's name before it is answered: that wakes the model, or cancels its sleep. Every request
   naming a deployed model calls `OnAnswer` with the name and the code. A request with the header
@@ -1020,7 +1190,9 @@ cluster is allowed by it (T10, T14). It creates no RBAC objects (D11).
 | `podserve.dev` | `modelservices/status` | get, update, patch |
 | `podserve.dev` | `modelcaches` (v0.4) | get, list, watch, create |
 | `podserve.dev` | `modelcaches/status` (v0.4) | get, update, patch |
-| `""` | `configmaps` | get, list, watch |
+| `podserve.dev` | `adapters` (v0.6) | get, list, watch |
+| `podserve.dev` | `adapters/status` (v0.6) | update |
+| `""` | `configmaps` | get, list, watch, create (v0.6), patch (v0.6), delete (v0.6) |
 | `""` | `pods` | get, list, watch, patch (v0.4), delete (v0.4) |
 | `""` | `pods/log` | get |
 | `""` | `events` | get, list, watch |
@@ -1053,10 +1225,13 @@ code checks it.
 - **`patch` on pods** (v0.4) is for the label pool: one key on the operator's own pod. RBAC can't name a
   Deployment's pod, so the grant covers every pod in `podserve`; the code patches only its own (`POD_NAME`),
   one key at a time. An admission policy limiting it is parked (`PARKING.md`).
+- **Writing ConfigMaps** (v0.6) is for a LoRA base's two. RBAC can't name them, since they carry the model's name, so the grant covers
+  every ConfigMap in `podserve`, the platform's included; the code writes only those two, and deletes only what the
+  ModelService controls.
 - **ModelCaches** are created and their status written, never deleted (D7). Discovery, which tells whether the
   cluster serves them and CapacityBuffers, needs no Role: every signed-in identity may ask.
 
-Reading the pods' vLLM metrics, and their launchers' reports and drains (v0.4), needs no permission: it is
+Reading the pods' vLLM metrics, and their launchers' reports, drains (v0.4) and adapter lists (v0.6), needs no permission: it is
 plain HTTP to the pods' IPs.
 
 ## Google APIs (D9)

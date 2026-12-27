@@ -183,6 +183,9 @@ func newReconciler(kc *kube.Client, metrics *operator.Metrics) *operator.Reconci
 		// what asks the model pods' launchers for their reports and drains them (D13, D16).
 		PodName:   os.Getenv("POD_NAME"),
 		Launchers: &kube.HTTPLaunchers{},
+
+		// The v0.6 part (P08, D-114): what sends a base's pods the adapters they are to hold.
+		Syncer: &kube.HTTPLaunchers{},
 	}
 }
 
@@ -198,6 +201,9 @@ func newInformers(kc *kube.Client) dynamicinformer.DynamicSharedInformerFactory 
 	informers := dynamicinformer.NewFilteredDynamicSharedInformerFactory(kc.Dynamic, 0, platform.Namespace, nil)
 	informers.ForResource(kube.ModelServices).Informer()
 	informers.ForResource(kube.Gateways).Informer()
+	// v0.6: the Adapters, which the responder reads (D19). The resource is always there: `podserve
+	// init` installs it, as it does ModelCache, before an operator of this version can run.
+	informers.ForResource(kube.Adapters).Informer()
 	return informers
 }
 
@@ -225,6 +231,7 @@ func newResponder(ctx context.Context, informers dynamicinformer.DynamicSharedIn
 	r *operator.Reconciler, metrics *operator.Metrics,
 ) http.Handler {
 	return operator.Responder(models(ctx, informers),
+		operator.WithAdapters(adapters(ctx, informers)),
 		operator.OnRequest(r.Requested),
 		operator.OnAnswer(metrics.Answered))
 }
@@ -237,6 +244,7 @@ func newPoolResponder(ctx context.Context, informers dynamicinformer.DynamicShar
 ) http.Handler {
 	return operator.Responder(models(ctx, informers),
 		operator.ForPool(),
+		operator.WithAdapters(adapters(ctx, informers)),
 		operator.OnRequest(r.Requested),
 		operator.OnAnswer(metrics.Answered),
 		operator.OnPool(r.PoolAnswered))
@@ -306,6 +314,49 @@ func models(ctx context.Context, informers dynamicinformer.DynamicSharedInformer
 				Reason:     ms.Status.Reason,
 				Start:      start,
 				Created:    ms.CreationTimestamp.Time,
+			})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+		return out
+	}
+}
+
+// adapters is what the responder knows of the Adapters (v0.6, D19): every Adapter in the informers'
+// cache, as its name, served name, base, phase, reason and creation time, as models() knows the
+// ModelServices. An Adapter whose spec.servedModelName is empty serves its repo id. The cache is the
+// loop's, so a client's request makes no Kubernetes API request; a cache that hasn't come, or an
+// object that can't be converted, is answered as no adapters at all, or logged and left out. They come
+// sorted by name: a store has no order, and of two adapters with one served name the responder takes
+// the first.
+func adapters(ctx context.Context, informers dynamicinformer.DynamicSharedInformerFactory) func() []operator.Adapter {
+	informer := informers.ForResource(kube.Adapters).Informer()
+	return func() []operator.Adapter {
+		if !cacheReady(ctx, informer, kube.Adapters.Resource) {
+			return nil
+		}
+		items := informer.GetStore().List()
+		out := make([]operator.Adapter, 0, len(items))
+		for _, item := range items {
+			u, ok := item.(*unstructured.Unstructured)
+			if !ok {
+				continue
+			}
+			a, err := kube.AsAdapter(u)
+			if err != nil {
+				slog.Warn("reading a cached adapter", "adapter", u.GetName(), "err", err.Error())
+				continue
+			}
+			served := a.Spec.ServedModelName
+			if served == "" {
+				served = strings.TrimPrefix(a.Spec.Source, "hf://")
+			}
+			out = append(out, operator.Adapter{
+				Name:       a.Name,
+				ServedName: served,
+				Base:       a.Spec.Base,
+				Phase:      a.Status.Phase,
+				Reason:     a.Status.Reason,
+				Created:    a.CreationTimestamp.Time,
 			})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

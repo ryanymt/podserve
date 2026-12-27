@@ -1,0 +1,5 @@
+args: ["plan", "hf://Qwen/Qwen3-8B", "--max-loras", "4", "--max-lora-rank", "128"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve Qwen/Qwen3-8B: LoRA with 4 slots of rank 128 needs about 3.4 GiB, which leaves room for 0 tokens of context on 1x nvidia-l4; it needs 4096: lower maxLoras or maxLoraRank (LORA_DOES_NOT_FIT)

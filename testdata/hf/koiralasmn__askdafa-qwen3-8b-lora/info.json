@@ -1,0 +1,36 @@
+{
+ "cardData": {
+  "base_model": "Qwen/Qwen3-8B",
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "koiralasmn/askdafa-qwen3-8b-lora",
+ "pipeline_tag": "text-generation",
+ "sha": "fec3f833476582b73cceeb5d9e630c2b69da4ff0",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "README.md",
+   "size": 7118
+  },
+  {
+   "rfilename": "SHA256SUMS",
+   "size": 346
+  },
+  {
+   "rfilename": "adapter_config.json",
+   "size": 1169
+  },
+  {
+   "rfilename": "adapter_model.safetensors",
+   "size": 174655536
+  },
+  {
+   "rfilename": "askdafa_prompt.md",
+   "size": 2879
+  }
+ ]
+}

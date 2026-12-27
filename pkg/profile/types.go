@@ -65,6 +65,7 @@ type Roles struct {
 	Embed   bool // an embedding model
 	Rerank  bool // sequence classification: a reranker when it has one label
 	Encoder bool // with Embed or Rerank: no KV cache
+	LoRA    bool // with Text: podserve serves LoRA adapters on it (v0.6, P08 D-120)
 }
 
 // Kind is what a model is to podserve (v0.5, P07 D2). It picks the memory reserve, vLLM's arguments, the
@@ -176,6 +177,9 @@ type Config struct {
 	NumLabels int `json:"numLabels,omitempty"`
 	// Quant is the rest of quantization_config, as the formats podserve accepts need it.
 	Quant Quant `json:"quant"`
+
+	// IntermediateSize is the MLP's width, intermediate_size (v0.6, P08 T2): LoRA's memory needs it. 0 when absent.
+	IntermediateSize int `json:"intermediateSize,omitempty"`
 }
 
 // Quant is what quantization_config says beside its method (docs/design/profile.md "Quantised
@@ -203,6 +207,8 @@ type Request struct {
 	// NoToolParser (v0.5, P07 D3) leaves Result.ToolParser empty: spec.engine.extraArgs sets tool calling
 	// itself (v1alpha1.SetsToolCalling).
 	NoToolParser bool `json:"noToolParser"`
+	// LoRA (v0.6, P08 D-119) plans a base for adapters: on one GPU, with their memory off the KV cache. nil = off.
+	LoRA *LoRALimits `json:"lora,omitempty"`
 }
 
 // Detection is what Detect finds a model to be (v0.5, P07 T5; docs/design/profile.md "Detecting the kind").
@@ -246,6 +252,9 @@ type Result struct {
 	// ModelMaxLen is the longest context the model takes: max_position_embeddings, and for an embedding
 	// model or a reranker the length docs/design/profile.md "The longest input" gives.
 	ModelMaxLen int `json:"modelMaxLen,omitempty"`
+
+	// LoRA is what Request.LoRA takes (v0.6); nil without it.
+	LoRA *LoRAMemory `json:"lora,omitempty"`
 }
 
 // Code is a refusal reason. The CLI's message for each is in docs/design/cli.md.

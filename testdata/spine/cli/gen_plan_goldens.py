@@ -46,6 +46,8 @@ def plan(repo, request):
     archs = ref.load_archs(ROOT)
     model = ref.load_model(os.path.join(ROOT, "testdata", "hf"), repo, bool(request.get("hasToken")))
     try:
+        if request.get("lora"):
+            return ref.plan_lora(model, request, catalog, archs, ref.load_rules(ROOT)), None
         return ref.plan(model, request, catalog, archs), None
     except ref.Refusal as r:
         return None, r
@@ -126,6 +128,8 @@ def text(repo, request):
         f"Context:      {r['maxModelLen']} tokens (model maximum {r['modelMaxLen']})",
         "KV cache:     none" if r.get("noKVCache") else
         f"KV cache:     {gib1(r['kvCacheBytes'])} GiB, {r['tokenCapacity']} tokens, {r['seqsAtMaxLen']} sequence(s) at full context",
+        *([f"LoRA:         {gib1(r['lora']['bytes'])} GiB, {r['lora']['maxLoras']} adapters at once, rank up to {r['lora']['maxLoraRank']}"]
+          if r.get("lora") else []),
         f"Deployable:   {dep}",
         f"Quota:        {quota_text(quota(r))}",
     ] + [f"warning: {w}" for w in r["warnings"]]
@@ -143,6 +147,45 @@ def as_json(repo, request):
     if refusal:
         return 3, json.dumps({"model": model, "refusal": {"code": refusal.code, "message": refusal.message}}, indent=2) + "\n", ""
     return 0, json.dumps({"model": model, "profile": result, "quota": public(quota(result))}, indent=2) + "\n", ""
+
+
+def size(n):
+    """A size as `status` writes it: MiB below 1 GiB, else GiB."""
+    return f"{gib1(n)} GiB" if n >= GIB else f"{math.floor(n / (1 << 20) * 10 + 0.5) / 10:.1f} MiB"
+
+
+def adapter(repo, request):
+    """(adapter info, result, refusal) of `plan` on an adapter (cli.md, "An adapter"; P08 T2)."""
+    fixtures = os.path.join(ROOT, "testdata", "hf")
+    info, _ = fixture(repo)
+    a = ref.load_adapter(fixtures, repo, False)
+    base = request.get("base") or a["config"]["baseModel"]
+    try:
+        r = ref.check_adapter(a, ref.load_model(fixtures, base, False), base, request, ref.load_archs(ROOT), ref.load_rules(ROOT))
+        return info, r, None
+    except ref.Refusal as e:
+        return info, None, e
+
+
+def adapter_text(repo, request):
+    info, r, refusal = adapter(repo, request)
+    if refusal:
+        return 3, "", f"podserve: cannot serve {repo}: {refusal.message} ({refusal.code})\n"
+    lic = (info.get("cardData") or {}).get("license") or "unknown licence"
+    made = "" if r["namedBase"].lower() == r["base"].lower() else f" (made on {r['namedBase']})"
+    lines = [f"Adapter:      {repo} @ {info['sha'][:12]} ({lic})", f"Base:         {r['base']}{made}",
+             f"Rank:         {r['rank']} (limit {request.get('maxLoraRank', 32)})",
+             f"Changes:      {', '.join(r['targetModules'])} on {r['layers']} layers", f"Weights:      {size(r['sizeBytes'])}"]
+    return 0, "\n".join(lines + [f"warning: {w}" for w in r["warnings"]]) + "\n", ""
+
+
+def adapter_json(repo, request):
+    info, r, refusal = adapter(repo, request)
+    if refusal:
+        a = {"repo": repo, "revision": info["sha"], "license": (info.get("cardData") or {}).get("license") or "",
+             "gated": info.get("gated") in ("auto", "manual")}
+        return 3, json.dumps({"adapter": a, "refusal": {"code": refusal.code, "message": refusal.message}}, indent=2) + "\n", ""
+    return 0, json.dumps({"adapter": r}, indent=2) + "\n", ""
 
 
 def write(outdir, name, args, code, out, err):
@@ -186,6 +229,38 @@ CASES_T12 = [
     ("plan-pooling-refused", ["plan", "hf://sentence-transformers/LaBSE"], "sentence-transformers/LaBSE", {}, text),
     ("plan-quantization-refused", ["plan", "hf://unsloth/Qwen3-8B-bnb-4bit"], "unsloth/Qwen3-8B-bnb-4bit", {}, text),
 ]
+# P08 T12's: LoRA on a base, and adapters. The two plan-lora-refused goldens take the place of v0.5's (S26).
+OWL, HIP, TINY = "Sauers/Qwen3-8B-tawny-owl-128-neurons", "YixuanEvenXu/Qwen3-8B-HIP-adapter", "llamafactory/tiny-random-Llama-3-lora"
+LLAMA = "hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO"
+ASK, UNSLOTH = "koiralasmn/askdafa-qwen3-8b-lora", "unsloth/Meta-Llama-3.1-8B-Instruct"
+DEFAULTS = {"maxLoras": 4, "maxLoraRank": 32}
+CASES_P08 = [
+    ("plan-lora-base", ["plan", "hf://Qwen/Qwen3-8B", "--lora"], "Qwen/Qwen3-8B", {"lora": DEFAULTS}, text),
+    ("plan-lora-base-json", ["plan", "hf://Qwen/Qwen3-8B", "--lora", "-o", "json"], "Qwen/Qwen3-8B", {"lora": DEFAULTS}, as_json),
+    ("plan-lora-base-limits", ["plan", "hf://Qwen/Qwen3-8B", "--max-loras", "2"], "Qwen/Qwen3-8B", {"lora": {"maxLoras": 2, "maxLoraRank": 32}}, text),
+    ("plan-lora-base-no-room", ["plan", "hf://Qwen/Qwen3-8B", "--max-loras", "4", "--max-lora-rank", "128"], "Qwen/Qwen3-8B",
+     {"lora": {"maxLoras": 4, "maxLoraRank": 128}}, text),
+    ("plan-lora-base-vision-refused", ["plan", "hf://Qwen/Qwen3-VL-4B-Instruct", "--lora"], "Qwen/Qwen3-VL-4B-Instruct", {"lora": DEFAULTS}, text),
+    ("plan-lora-base-two-gpus-refused", ["plan", "hf://Qwen/Qwen3-8B", "--lora", "--gpus", "2"], "Qwen/Qwen3-8B", {"lora": DEFAULTS, "gpuCount": 2}, text),
+    ("plan-adapter", ["plan", "hf://" + OWL], OWL, {}, adapter_text),
+    ("plan-adapter-json", ["plan", "hf://" + OWL, "-o", "json"], OWL, {}, adapter_json),
+    ("plan-adapter-one-hop", ["plan", "hf://" + LLAMA], LLAMA, {}, adapter_text),
+    ("plan-adapter-rank-refused", ["plan", "hf://" + HIP], HIP, {}, adapter_text),
+    ("plan-adapter-rank-limit", ["plan", "hf://" + HIP, "--max-lora-rank", "128"], HIP, {"maxLoraRank": 128}, adapter_text),
+    ("plan-adapter-mismatch-refused", ["plan", "hf://" + ASK, "--base", "hf://" + UNSLOTH], ASK, {"base": UNSLOTH}, adapter_text),
+    ("plan-adapter-shapes-refused", ["plan", "hf://" + ASK, "--base", "hf://" + UNSLOTH, "--allow-base-mismatch"], ASK,
+     {"base": UNSLOTH, "allowBaseMismatch": True}, adapter_text),
+    ("plan-adapter-gated-base", ["plan", "hf://" + LLAMA, "--base", "hf://meta-llama/Llama-3.1-8B-Instruct"], LLAMA,
+     {"base": "meta-llama/Llama-3.1-8B-Instruct"}, adapter_text),
+    ("plan-lora-refused", ["plan", "hf://" + TINY, "--base", "hf://Qwen/Qwen3-8B"], TINY, {"base": "Qwen/Qwen3-8B"}, adapter_text),
+    ("plan-lora-refused-json", ["plan", "hf://" + TINY, "--base", "hf://Qwen/Qwen3-8B", "-o", "json"], TINY, {"base": "Qwen/Qwen3-8B"}, adapter_json),
+]
+# Usage errors, before any Hub call.
+USAGE_P08 = [
+    ("plan-bad-max-loras", ["plan", "hf://Qwen/Qwen3-8B", "--max-loras", "9"], "--max-loras must be between 1 and 8"),
+    ("plan-bad-max-lora-rank", ["plan", "hf://Qwen/Qwen3-8B", "--max-lora-rank", "48"], "--max-lora-rank must be one of 8, 16, 32, 64, 128"),
+    ("plan-adapter-model-flag", ["plan", "hf://" + OWL, "--gpus", "2", "--task", "embed"], OWL + " is a LoRA adapter; --task is for a model"),
+]
 # A usage error, before any Hub call (docs/design/cli.md, plan).
 BAD_TASK = (2, "", "podserve: unknown task classify; want auto, generate, embed or rerank\n")
 
@@ -198,6 +273,12 @@ if __name__ == "__main__":
     if args[:1] == ["--out"]:
         outdir = args[1]
     os.makedirs(outdir, exist_ok=True)
+    if args[-1:] == ["--p08"]:  # P08 T12's only
+        for name, argv, repo, request, fn in CASES_P08:
+            write(outdir, name, argv, *fn(repo, request))
+        for name, argv, message in USAGE_P08:
+            write(outdir, name, argv, 2, "", f"podserve: {message}\n")
+        sys.exit(0)
     cases = CASES if V04_TEXT else CASES + CASES_T12
     for name, argv, repo, request, fn in cases:
         write(outdir, name, argv, *fn(repo, request))

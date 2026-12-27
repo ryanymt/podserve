@@ -7,7 +7,9 @@ Reads testdata/profile/plan-cases.json, loads each case's fixture the way pkg/hf
 pkg/hf/types.go), applies the case's "model" changes, and writes into DIR:
   detect-expected.json   what profile.Detect returns or refuses, per case (P07 T5)
   plan-expected.json     what profile.Plan returns or refuses, per case (P07 T6)
-tests/profile-expected.test.sh regenerates both and fails on any difference, so the document, this script and
+  lora-expected.json     the same for lora-cases.json, whose requests turn LoRA on (P08 T6)
+  adapter-expected.json  what profile.CheckAdapter returns or refuses, per case of adapter-cases.json (P08 T5)
+tests/profile-expected.test.sh regenerates them and fails on any difference, so the document, this script and
 pkg/profile's tests can't drift apart. Spine file (P01 T2; rewritten for v0.5's kinds by P07 T2, which left
 v0.4's rules in expected_v04.py until T6 lands); needs PyYAML (test only).
 """
@@ -39,6 +41,7 @@ ALIASES = {
     "dtype": ["dtype", "torch_dtype"],
     "kvLoraRank": ["kv_lora_rank"],
     "qkRopeHeadDim": ["qk_rope_head_dim"],
+    "intermediateSize": ["intermediate_size"],
 }
 
 # Pipeline tags of what podserve doesn't serve, whatever the architecture.
@@ -248,7 +251,7 @@ def detect(model, req, archs):
     tag = model["pipelineTag"]
     names = {f["name"] for f in model["files"]}
     if "adapter_config.json" in names and "config.json" not in names:
-        raise Refusal("LORA_ADAPTER", "the repository is a LoRA adapter without its base model; podserve serves whole models only")
+        raise Refusal("LORA_ADAPTER", "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)")
     if "model_index.json" in names:
         raise Refusal("UNSUPPORTED_KIND", f"it is a diffusion pipeline (model_index.json); {SERVES}")
     wrong_tag = Refusal("UNSUPPORTED_KIND", f"its Hub pipeline tag is {tag}; {SERVES} (if the tag is wrong, set spec.model.task, or --task)")
@@ -441,6 +444,262 @@ def plan(model, req, catalog, archs):
     return result
 
 
+# ---- LoRA (v0.6) -------------------------------------------------------------------------------------------
+
+ATTENTION, MLP = ("q_proj", "k_proj", "v_proj", "o_proj"), ("gate_proj", "up_proj", "down_proj")
+
+
+def load_rules(root):
+    return yaml.safe_load(open(os.path.join(root, "catalog", f"vllm-{VLLM_VERSION}-lora.yaml")))
+
+
+def module_dims(cfg):
+    """{module: (in, out)} of one layer."""
+    hidden, heads = cfg["hiddenSize"], cfg["numAttentionHeads"]
+    head_dim = cfg["headDim"] or hidden // heads
+    q, kv = heads * head_dim, (cfg["numKeyValueHeads"] or heads) * head_dim
+    wide = cfg["intermediateSize"]
+    return {"q_proj": (hidden, q), "k_proj": (hidden, kv), "v_proj": (hidden, kv), "o_proj": (q, hidden),
+            "gate_proj": (hidden, wide), "up_proj": (hidden, wide), "down_proj": (wide, hidden)}
+
+
+def lora_memory(cfg, limits):
+    slot = sum(i + o for i, o in module_dims(cfg).values()) * cfg["numHiddenLayers"] * limits["maxLoraRank"] * 2
+    slots = slot * limits["maxLoras"]
+    return {"maxLoras": limits["maxLoras"], "maxLoraRank": limits["maxLoraRank"], "slotBytes": slot,
+            "bytes": slots + slots // 4 + 160 * MIB, "adapterMaxBytes": slot * 2 + 4 * MIB}
+
+
+def check_lora_base(found, cfg, rules):
+    names = sorted(rules["architectures"])
+    arch = cfg["architectures"][0]
+    if found["kind"] != "text":
+        raise Refusal("UNSUPPORTED_LORA_BASE", f"podserve serves LoRA adapters on text-generation models only; this one is {found['kind']}")
+    if arch not in names:
+        raise Refusal("UNSUPPORTED_LORA_BASE", f"podserve serves LoRA adapters on {', '.join(names)}, not on {arch}")
+    if found["quantization"] not in ("", "fp8"):
+        raise Refusal("UNSUPPORTED_LORA_BASE", f"podserve serves LoRA adapters on unquantised and fp8 models only; this one is {found['quantization']}")
+
+
+def plan_lora(model, req, catalog, archs, rules):
+    """plan() for a request with LoRA: the same search on one GPU, with LoRA's memory taken as if it were weights."""
+    limits = req["lora"]
+    found = detect(model, req, archs)
+    check_lora_base(found, model["config"], rules)
+    if req.get("gpuCount", 0) > 1:
+        raise Refusal("UNSUPPORTED_LORA_BASE", f"podserve serves LoRA adapters on one GPU only, not {req['gpuCount']}")
+    without = {**{k: v for k, v in req.items() if k != "lora"}, "gpuCount": 1}
+    cfg = model["config"]
+    if cfg["intermediateSize"] <= 0 < min(cfg[k] for k in ("numHiddenLayers", "numAttentionHeads", "hiddenSize", "maxPositionEmbeddings")):
+        raise Refusal("INVALID_CONFIG", "config.json is unreadable or incomplete: missing intermediate_size")
+    plan(model, without, catalog, archs)  # every refusal it has without LoRA, one GPU
+    memory = lora_memory(cfg, limits)
+    # The types the bare search would try in its first round, then the rest for "auto".
+    asked = req.get("gpuType") or "auto"
+    first = [g for g in catalog if (g["type"] == asked if asked != "auto" else g["deployable"])]
+    rest = [g for g in catalog if not g["deployable"]] if asked == "auto" else []
+
+    def fit(types, extra):
+        for g in types:
+            try:
+                r = plan(model, {**without, "gpuType": g["type"]}, catalog, archs)
+            except Refusal:
+                continue
+            capacity = (r["kvCacheBytes"] - extra) // r["kvBytesPerToken"] if r["kvCacheBytes"] > extra else 0
+            need = req.get("maxModelLen") or min(r["modelMaxLen"], MIN_CONTEXT_TOKENS)
+            if extra and capacity < need:
+                continue
+            return r, capacity, need
+        return None
+
+    for types in (first, rest):
+        got = fit(types, memory["bytes"])
+        if got:
+            break
+        bare = fit(types, 0)
+        if bare:
+            r, _, need = bare
+            left = max(0, r["kvCacheBytes"] - memory["bytes"]) // r["kvBytesPerToken"]
+            raise Refusal("LORA_DOES_NOT_FIT", f"LoRA with {limits['maxLoras']} slots of rank {limits['maxLoraRank']} needs about "
+                                               f"{gib1(memory['bytes'])} GiB, which leaves room for {left} tokens of context on 1x {r['gpuType']}; "
+                                               f"it needs {need}: lower maxLoras or maxLoraRank")
+    r, capacity, need = got
+    want = req.get("maxModelLen") or 0
+    r["maxModelLen"] = want or max(need, min(r["modelMaxLen"], capacity // CONTEXT_STEP_TOKENS * CONTEXT_STEP_TOKENS))
+    r["kvCacheBytes"] -= memory["bytes"]
+    r["tokenCapacity"], r["seqsAtMaxLen"], r["lora"] = capacity, capacity // r["maxModelLen"], memory
+    return r
+
+
+def load_adapter(fixtures, repo, has_token):
+    d = os.path.join(fixtures, repo.replace("/", "__"))
+
+    def read(name, folder=d):
+        p = os.path.join(folder, name)
+        return json.load(open(p)) if os.path.exists(p) else None
+
+    def bases(info):
+        b = ((info or {}).get("cardData") or {}).get("base_model")
+        return [b] if isinstance(b, str) else list(b or [])
+
+    info = read("info.json")
+    gated = info.get("gated") in ("auto", "manual")
+    a = {"repo": info["id"], "revision": info["sha"], "gated": gated, "license": (info.get("cardData") or {}).get("license") or "",
+         "files": [{"name": s["rfilename"], "size": s.get("size") or 0} for s in info["siblings"]], "config": None, "cardBase": bases(info)}
+    raw = read("adapter_config.json")
+    if raw is None or gated and not has_token:
+        return a
+    init = raw.get("init_lora_weights")
+    targets = [k for k in ("r", "lora_alpha", "target_modules") if raw.get(k) is None]
+    a["config"] = {
+        "peftType": raw.get("peft_type") or "", "r": raw.get("r") or 0, "loraAlpha": raw.get("lora_alpha") or 0,
+        "rankPattern": raw.get("rank_pattern") or {}, "baseModel": raw.get("base_model_name_or_path") or "",
+        "bias": raw.get("bias") or "", "modulesToSave": raw.get("modules_to_save") or [],
+        "initWeights": init if isinstance(init, str) else "", "missing": targets, "set": sorted(k for k, v in raw.items() if v)}
+    named = named_base(a)
+    if named:
+        a["namedBaseCard"] = bases(read("info.json", os.path.join(fixtures, named.replace("/", "__"))))
+    header = read("adapter_header.json")
+    if header is not None:
+        a["tensors"] = [{"name": k, **header[k]} for k in sorted(header)]
+    return a
+
+
+def named_base(a):
+    said = (a["config"] or {}).get("baseModel", "")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*", said):
+        return said
+    return (a.get("cardBase") or [""])[0]
+
+
+def check_adapter(a, base, base_repo, req, archs, rules):
+    invalid = "adapter_config.json is unreadable or incomplete: "
+    if a["gated"] and not req.get("hasToken"):
+        raise Refusal("GATED_NO_TOKEN", "the adapter is gated; set HF_TOKEN to a token whose owner has accepted its licence")
+    cfg = a["config"]
+    if cfg is None:
+        raise Refusal("NOT_AN_ADAPTER", "the repository has no adapter_config.json")
+    if not cfg["peftType"]:
+        raise Refusal("INVALID_ADAPTER", invalid + "missing peft_type")
+    if cfg["peftType"] != "LORA":
+        raise Refusal("NOT_LORA", f"its peft_type is {cfg['peftType']}; podserve serves LoRA adapters only")
+    if cfg["missing"]:
+        raise Refusal("INVALID_ADAPTER", invalid + "missing " + cfg["missing"][0])
+    ranks = [cfg["r"], *cfg["rankPattern"].values()]
+    if min(ranks) < 1:
+        raise Refusal("INVALID_ADAPTER", invalid + f"a rank of {min(ranks)}")
+    no = f"which vLLM {VLLM_VERSION} doesn't support"
+    for f in rules["refusedFields"]:
+        if f in cfg["set"]:
+            raise Refusal("UNSUPPORTED_ADAPTER", f"adapter_config.json sets {f}, {no}")
+    if cfg["bias"] not in ("", "none"):
+        raise Refusal("UNSUPPORTED_ADAPTER", f"adapter_config.json sets bias to {cfg['bias']}, {no}")
+    if cfg["modulesToSave"]:
+        raise Refusal("UNSUPPORTED_ADAPTER", f"it replaces whole modules of its base (modules_to_save: {', '.join(cfg['modulesToSave'])}), which podserve doesn't serve")
+    if cfg["initWeights"] and cfg["initWeights"].lower() not in rules["initWeights"]:
+        raise Refusal("UNSUPPORTED_ADAPTER", f"adapter_config.json sets init_lora_weights to {cfg['initWeights']}, {no}")
+    size = next((f["size"] for f in a["files"] if f["name"] == "adapter_model.safetensors"), None)
+    if size is None:
+        raise Refusal("NO_SAFETENSORS", "the adapter has no adapter_model.safetensors; podserve does not load pickle (.bin) weights")
+    if not a.get("tensors"):
+        raise Refusal("INVALID_ADAPTER", "adapter_model.safetensors has no tensors")
+
+    if base["gated"] and base["config"] is None:
+        raise Refusal("GATED_NO_TOKEN", f"its base {base_repo} is gated; set HF_TOKEN to a token whose owner has accepted its licence")
+    try:
+        bcfg = base["config"]
+        check_lora_base(detect(base, {"hasToken": req.get("hasToken")}, archs), bcfg or {}, rules)
+        for field, name in (("numHiddenLayers", "num_hidden_layers"), ("numAttentionHeads", "num_attention_heads"), ("hiddenSize", "hidden_size"),
+                            ("maxPositionEmbeddings", "max_position_embeddings"), ("intermediateSize", "intermediate_size")):
+            if bcfg[field] <= 0:
+                raise Refusal("INVALID_CONFIG", f"config.json is unreadable or incomplete: missing {name}")
+    except Refusal as r:
+        raise Refusal(r.code, f"its base {base_repo}: {r.message}")
+
+    arch = bcfg["architectures"][0]
+    allowed = rules["architectures"][arch]
+    seen = []  # (tensor, layer, module, "A" or "B")
+    for t in a["tensors"]:
+        name = t["name"]
+        if name.endswith((".embed_tokens.base_layer.weight", ".lm_head.base_layer.weight")):
+            continue
+        stranger = Refusal("UNSUPPORTED_ADAPTER_TARGET", f"its tensor {name} is not a LoRA weight vLLM {VLLM_VERSION} reads")
+        m = re.fullmatch(r"(.+)\.(?:lora_([AB])\.weight|lora_embedding_([AB]))", name.removeprefix("base_model.model."))
+        if not m:
+            raise stranger
+        module = m[1].split(".")[-1]
+        if m[3] or module not in allowed:
+            raise Refusal("UNSUPPORTED_ADAPTER_TARGET", f"it changes {module}, which podserve doesn't serve on {arch}; an adapter may change {', '.join(allowed)}")
+        at = re.fullmatch(r"model\.layers\.([0-9]+)\.(self_attn|mlp)\.[a-z_]+", m[1])
+        if not at or module not in (ATTENTION if at[2] == "self_attn" else MLP):
+            raise stranger
+        seen.append((t, int(at[1]), module, m[2]))
+    rank, limit = max(ranks), req.get("maxLoraRank") or 32
+    if rank > limit:
+        raise Refusal("ADAPTER_RANK_TOO_HIGH", f"its rank is {rank}, above the base's limit of {limit} (maxLoraRank)")
+    most = lora_memory(bcfg, {"maxLoras": 1, "maxLoraRank": limit})["adapterMaxBytes"]
+    if size > most:
+        raise Refusal("ADAPTER_TOO_LARGE", f"its weights are {gib1(size)} GiB, above the limit of {gib1(most)} GiB for rank {limit}")
+
+    warnings, named = [], named_base(a)
+    names = {n.lower() for n in [cfg["baseModel"], *a["cardBase"], *(a.get("namedBaseCard") or [])]}
+    if base_repo.lower() not in names:
+        if not req.get("allowBaseMismatch"):
+            allow = "allowBaseMismatch (--allow-base-mismatch) serves it"
+            raise Refusal("BASE_MISMATCH", f"it was made on {named}, not on {base_repo}; {allow} if its shapes fit" if named else
+                          f"it doesn't say which model it was made on; {allow} on {base_repo} if its shapes fit")
+        warnings.append(f"made on {named}, served on {base_repo}: its answers may be wrong" if named else
+                        "it doesn't say which model it was made on: its answers may be wrong")
+
+    dims, pairs = module_dims(bcfg), {(n, m, ab) for _, n, m, ab in seen}
+    for t, layer, module, ab in seen:
+        if layer >= bcfg["numHiddenLayers"]:
+            raise Refusal("ADAPTER_SHAPE_MISMATCH", f"it changes layer {layer}, and {base_repo} has {bcfg['numHiddenLayers']} layers, from 0")
+        fan_in, fan_out = dims[module]
+        shape = t["shape"]
+        good = len(shape) == 2 and (shape[1] == fan_in and 1 <= shape[0] <= rank if ab == "A" else shape[0] == fan_out and 1 <= shape[1] <= rank)
+        if not good:
+            want = f"[r, {fan_in}]" if ab == "A" else f"[{fan_out}, r]"
+            raise Refusal("ADAPTER_SHAPE_MISMATCH", f"its tensor {t['name']} is [{', '.join(map(str, shape))}], and {base_repo} needs {want}")
+        other = "B" if ab == "A" else "A"
+        if (layer, module, other) not in pairs:
+            raise Refusal("ADAPTER_SHAPE_MISMATCH", f"its tensor {t['name']} has no lora_{other}")
+    return {"repo": a["repo"], "revision": a["revision"], "license": a["license"], "rank": rank, "targetModules": sorted({m for _, _, m, _ in seen}),
+            "layers": len({n for _, n, _, _ in seen}), "sizeBytes": size, "base": base_repo, "namedBase": named, "warnings": warnings}
+
+
+def lora_and_adapters(fixtures, out, root, catalog, archs):
+    rules = load_rules(root)
+
+    def cases(name):
+        return json.load(open(os.path.join(root, "testdata", "profile", name)))["cases"]
+
+    def write(name, key, rows):
+        got = []
+        for case, rule in rows:
+            try:
+                got.append({"name": case, key: rule()})
+            except Refusal as r:
+                got.append({"name": case, "refusal": {"code": r.code, "message": r.message}})
+        with open(os.path.join(out, name), "w") as f:
+            json.dump({"cases": got}, f, indent=1, sort_keys=True)
+            f.write("\n")
+
+    def changed(model, changes):
+        return merge(model, json.loads(json.dumps(changes or {})))
+
+    def lora_case(c):
+        return lambda: plan_lora(changed(load_model(fixtures, c["repo"], bool(c["request"].get("hasToken"))), c.get("model")), c["request"], catalog, archs, rules)
+
+    def adapter_case(c):
+        token = bool(c["request"].get("hasToken"))
+        base = changed(load_model(fixtures, c["base"], token), c.get("baseModel"))
+        return lambda: check_adapter(changed(load_adapter(fixtures, c["adapter"], token), c.get("change")), base, c.get("baseRepo") or c["base"], c["request"], archs, rules)
+
+    write("lora-expected.json", "result", [(c["name"], lora_case(c)) for c in cases("lora-cases.json")])
+    write("adapter-expected.json", "result", [(c["name"], adapter_case(c)) for c in cases("adapter-cases.json")])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fixtures", required=True)
@@ -451,6 +710,7 @@ def main():
     catalog = yaml.safe_load(open(a.catalog))["gpus"]
     archs = load_archs(root)
     cases = json.load(open(os.path.join(root, "testdata", "profile", "plan-cases.json")))["cases"]
+    lora_and_adapters(a.fixtures, a.out, root, catalog, archs)
     detected, planned = [], []
     for c in cases:
         for out, key, rules in ((detected, "detection", lambda m, r: detect(m, r, archs)), (planned, "result", lambda m, r: plan(m, r, catalog, archs))):

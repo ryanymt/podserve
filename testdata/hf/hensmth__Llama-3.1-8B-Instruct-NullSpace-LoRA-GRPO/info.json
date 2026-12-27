@@ -1,0 +1,44 @@
+{
+ "cardData": {
+  "base_model": "meta-llama/Llama-3.1-8B-Instruct",
+  "license": "llama3.1"
+ },
+ "gated": false,
+ "id": "hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO",
+ "pipeline_tag": "text-generation",
+ "sha": "e60e73d20ad3708564f02a63f5663b84b1ef776b",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "LICENSE",
+   "size": 7680
+  },
+  {
+   "rfilename": "NOTICE",
+   "size": 2662
+  },
+  {
+   "rfilename": "README.md",
+   "size": 9207
+  },
+  {
+   "rfilename": "adapter_config.json",
+   "size": 425
+  },
+  {
+   "rfilename": "adapter_model.safetensors",
+   "size": 335604664
+  },
+  {
+   "rfilename": "assets/fig4_online_rlvr_grpo.svg",
+   "size": 11572
+  },
+  {
+   "rfilename": "pz_llama31_8b_s42.safetensors",
+   "size": 939088
+  }
+ ]
+}

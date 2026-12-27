@@ -53,6 +53,10 @@ func Serving(in Input, owner Owner) (*appsv1.Deployment, *corev1.Service, *unstr
 	if in.Service == nil {
 		return nil, nil, nil, fmt.Errorf("render: nil ModelService")
 	}
+	lora, err := loraOf(in)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	name := in.Service.Name
 
 	servingLabels := map[string]string{
@@ -102,7 +106,7 @@ func Serving(in Input, owner Owner) (*appsv1.Deployment, *corev1.Service, *unstr
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
-				Spec:       podSpec(in),
+				Spec:       podSpec(in, lora),
 			},
 		},
 	}
@@ -173,7 +177,8 @@ func Serving(in Input, owner Owner) (*appsv1.Deployment, *corev1.Service, *unstr
 // With Pod snapshots on (v0.4, D2) the pod is sandboxed: GKE saves a pod's sandbox, so only one
 // under gVisor has a snapshot, and it leaves the driver-version selector out — a sandbox GPU node
 // is labelled with its driver's version, never latest (K33), and the pod takes the sandbox's.
-func podSpec(in Input) corev1.PodSpec {
+// lora is the base's plan (v0.6): nil, unless spec.lora is set and the profile planned it.
+func podSpec(in Input, lora *profile.LoRAMemory) corev1.PodSpec {
 	snapshots := SnapshotsOn(in)
 	nodeSelector := map[string]string{
 		nodeSelectorAccelerator: in.Profile.GPUType,
@@ -202,6 +207,31 @@ func podSpec(in Input) corev1.PodSpec {
 		rc := platform.RuntimeGVisor
 		runtimeClass = &rc
 	}
+	volumes := []corev1.Volume{
+		{
+			Name: "shm",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					Medium:    corev1.StorageMediumMemory,
+					SizeLimit: resource.NewQuantity(8<<30, resource.BinarySI),
+				},
+			},
+		},
+		{
+			Name: platform.CacheVolume,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{
+					SizeLimit: ptr(cacheSize(in, lora)),
+				},
+			},
+		},
+	}
+	// A LoRA base's mounts and volumes last (docs/design/platform.md "A LoRA base's pod"): the list
+	// the launcher reads, a whole folder and optional, so the base's first pods start before the
+	// operator applies it and the kubelet updates it as it changes.
+	if lora != nil {
+		volumes = append(volumes, adaptersVolume(in.Service.Name))
+	}
 	return corev1.PodSpec{
 		ServiceAccountName:            platform.ModelSA,
 		AutomountServiceAccountToken:  ptr(false),
@@ -210,24 +240,54 @@ func podSpec(in Input) corev1.PodSpec {
 		RuntimeClassName:              runtimeClass,
 		NodeSelector:                  nodeSelector,
 		Tolerations:                   tolerations,
-		Containers:                    []corev1.Container{vllmContainer(in)},
-		Volumes: []corev1.Volume{
-			{
-				Name: "shm",
-				VolumeSource: corev1.VolumeSource{
-					EmptyDir: &corev1.EmptyDirVolumeSource{
-						Medium:    corev1.StorageMediumMemory,
-						SizeLimit: resource.NewQuantity(8<<30, resource.BinarySI),
-					},
-				},
-			},
-			{
-				Name: platform.CacheVolume,
-				VolumeSource: corev1.VolumeSource{
-					EmptyDir: &corev1.EmptyDirVolumeSource{
-						SizeLimit: ptr(resource.MustParse(platform.CacheVolumeSize)),
-					},
-				},
+		Containers:                    []corev1.Container{vllmContainer(in, lora)},
+		Volumes:                       volumes,
+	}
+}
+
+// cacheSize is the compile cache's room: platform.CacheVolumeSize, and — for a LoRA base — room for
+// the adapters it may hold (G) on top, so their folders fit beside what vLLM compiles.
+func cacheSize(in Input, lora *profile.LoRAMemory) resource.Quantity {
+	size := resource.MustParse(platform.CacheVolumeSize)
+	if room := adapterRoom(in, lora); room > 0 {
+		size.Add(*resource.NewQuantity(room<<30, resource.BinarySI))
+	}
+	return size
+}
+
+// adapterRoom is the room a base's adapters may take, G in docs/design/platform.md "A LoRA base's
+// pod": maxCpuLoras (the spec's, defaulted) of the largest adapter (the plan's), in whole GiB,
+// rounded up. lora is nil for a model without spec.lora, whose volumes keep their defaults.
+func adapterRoom(in Input, lora *profile.LoRAMemory) int64 {
+	if lora == nil {
+		return 0
+	}
+	const gib = int64(1 << 30)
+	return (int64(in.Service.Spec.LoRA.MaxCPULoras)*lora.AdapterMaxBytes + gib - 1) / gib
+}
+
+// loraOf is the plan's LoRA for a spec.lora: nil without the spec, the plan with it, and the error
+// the document gives the base whose plan has none ("A LoRA base's pod"). Serving, the gateway and
+// the route share it, so such a base renders nothing.
+func loraOf(in Input) (*profile.LoRAMemory, error) {
+	if in.Service == nil || in.Service.Spec.LoRA == nil {
+		return nil, nil
+	}
+	if in.Profile.LoRA == nil {
+		return nil, fmt.Errorf("render: spec.lora is set and the profile has no LoRA")
+	}
+	return in.Profile.LoRA, nil
+}
+
+// adaptersVolume is the ConfigMap of the adapters a base's pods hold, as the volume the launcher
+// reads at platform.AdaptersDir. optional: a base's pods start before its operator pass applies it.
+func adaptersVolume(name string) corev1.Volume {
+	return corev1.Volume{
+		Name: platform.AdaptersVolume,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: platform.AdaptersConfigMap(name)},
+				Optional:             ptr(true),
 			},
 		},
 	}
@@ -236,7 +296,7 @@ func podSpec(in Input) corev1.PodSpec {
 // vllmContainer is the serving container: the launcher runs vLLM as its child (v0.4, P06 D10), so
 // the command is `python3 -c SOURCE` and vLLM's command line follows the launcher's flags and a
 // "--". The probes ask the launcher, not vLLM: /started says the start is done, / says it serves.
-func vllmContainer(in Input) corev1.Container {
+func vllmContainer(in Input, lora *profile.LoRAMemory) corev1.Container {
 	env := []corev1.EnvVar{
 		{Name: "HF_HUB_OFFLINE", Value: "1"},
 		{Name: "VLLM_CACHE_ROOT", Value: platform.CacheRoot},
@@ -251,11 +311,20 @@ func vllmContainer(in Input) corev1.Container {
 	if SnapshotsOn(in) {
 		env = append(env, corev1.EnvVar{Name: "VLLM_HOST_IP", Value: "127.0.0.1"})
 	}
+	// A LoRA base's two, last (docs/design/platform.md "A LoRA base's pod"): vLLM serves the
+	// endpoints that load and unload an adapter, and finds the guard the launcher writes on
+	// PYTHONPATH.
+	if lora != nil {
+		env = append(env,
+			corev1.EnvVar{Name: platform.LoRAUpdatingEnv, Value: "1"},
+			corev1.EnvVar{Name: "PYTHONPATH", Value: platform.GuardDir},
+		)
+	}
 
 	// The launcher's flags, then "--" and the engine's command line (docs/design/platform.md
 	// "The launcher"): the env hash always, the cache's bucket and key with the lever on, the
-	// read-ahead's folders with its lever on, the restart and save with snapshots on, and the
-	// kind for embed and rerank (v0.5).
+	// read-ahead's folders with its lever on, the restart and save with snapshots on, the
+	// kind for embed and rerank (v0.5), and the adapters' limit last for a LoRA base.
 	args := []string{"--env-hash=" + EnvHash(env)}
 	if in.Platform.Levers.CompileCache {
 		args = append(args, "--cache-bucket="+in.Platform.CacheBucket, "--cache-key="+CacheKey(in))
@@ -270,8 +339,24 @@ func vllmContainer(in Input) corev1.Container {
 	case profile.KindEmbed, profile.KindRerank:
 		args = append(args, "--kind="+string(in.Profile.Kind))
 	}
+	if lora != nil {
+		args = append(args, fmt.Sprintf("--adapter-max-bytes=%d", lora.AdapterMaxBytes))
+	}
 	args = append(args, "--")
-	args = append(args, engineArgs(in)...)
+	args = append(args, engineArgs(in, lora)...)
+
+	// The shm volume and the cache's; a LoRA base adds its adapters' folder, last, read-only.
+	mounts := []corev1.VolumeMount{
+		{Name: "shm", MountPath: "/dev/shm"},
+		{Name: platform.CacheVolume, MountPath: platform.CacheMountPath},
+	}
+	if lora != nil {
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      platform.AdaptersVolume,
+			MountPath: platform.AdaptersDir,
+			ReadOnly:  true,
+		})
+	}
 
 	return corev1.Container{
 		Name:    "vllm",
@@ -299,11 +384,8 @@ func vllmContainer(in Input) corev1.Container {
 			TimeoutSeconds:   2,
 			FailureThreshold: 2,
 		},
-		Resources: containerResources(in),
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: "shm", MountPath: "/dev/shm"},
-			{Name: platform.CacheVolume, MountPath: platform.CacheMountPath},
-		},
+		Resources:    containerResources(in, lora),
+		VolumeMounts: mounts,
 	}
 }
 
@@ -312,7 +394,7 @@ func vllmContainer(in Input) corev1.Container {
 // and the memory is the GPU shape's snapshotMemory where the shape has one (catalog/gpus.yaml; the
 // shape's own 24Gi on one L4 from v0.5, P07 K9). Otherwise, as v0.3: requests only,
 // and the GPUs as the only limit (an extended resource's request is its limit).
-func containerResources(in Input) corev1.ResourceRequirements {
+func containerResources(in Input, lora *profile.LoRAMemory) corev1.ResourceRequirements {
 	memory := in.Profile.Shape.Memory
 	if SnapshotsOn(in) && in.Profile.Shape.SnapshotMemory != "" {
 		memory = in.Profile.Shape.SnapshotMemory
@@ -320,7 +402,7 @@ func containerResources(in Input) corev1.ResourceRequirements {
 	requests := corev1.ResourceList{
 		corev1.ResourceCPU:              resource.MustParse(in.Profile.Shape.CPU),
 		corev1.ResourceMemory:           resource.MustParse(memory),
-		corev1.ResourceEphemeralStorage: resource.MustParse("10Gi"),
+		corev1.ResourceEphemeralStorage: ephemeralStorage(in, lora),
 	}
 	limits := corev1.ResourceList{
 		"nvidia.com/gpu": *resource.NewQuantity(int64(in.Profile.GPUCount), resource.BinarySI),
@@ -332,12 +414,22 @@ func containerResources(in Input) corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{Requests: requests, Limits: limits}
 }
 
+// ephemeralStorage is the serving container's request: 10Gi, and for a LoRA base room for the
+// adapters it may hold (G) on top, which the launcher downloads to the cache volume.
+func ephemeralStorage(in Input, lora *profile.LoRAMemory) resource.Quantity {
+	size := resource.MustParse("10Gi")
+	if room := adapterRoom(in, lora); room > 0 {
+		size.Add(*resource.NewQuantity(room<<30, resource.BinarySI))
+	}
+	return size
+}
+
 // engineArgs is the engine's command line, what follows the launcher's "--" (docs/design/platform.md
 // "The model's pod (v0.4, P06)"): `vllm serve` and the model's URI, then podserve's own arguments in
 // a fixed order — the loader's config, the graph sizes, the served name through the port (the kind's
-// arguments sit between the dtype and the port, v0.5), and --shutdown-timeout — and
-// spec.engine.extraArgs last, as given.
-func engineArgs(in Input) []string {
+// arguments sit between the dtype and the port, v0.5, and a LoRA base's LoRA group between those
+// and the port, v0.6), and --shutdown-timeout — and spec.engine.extraArgs last, as given.
+func engineArgs(in Input, lora *profile.LoRAMemory) []string {
 	args := []string{
 		"vllm", "serve",
 		platform.ModelURI(in.Platform.Bucket, in.Repo, in.Revision),
@@ -360,6 +452,18 @@ func engineArgs(in Input) []string {
 		"--dtype="+in.Profile.Dtype,
 	)
 	args = append(args, kindArgs(in.Profile)...)
+	// A LoRA base's LoRA group, right after the kind's own arguments (docs/design/platform.md "A
+	// LoRA base's pod"); the guard keeps every caller but the pod itself off vLLM's adapter
+	// endpoints (D-115). They are in the cache key, as every argument is.
+	if lora != nil {
+		args = append(args,
+			"--enable-lora",
+			fmt.Sprintf("--max-loras=%d", lora.MaxLoras),
+			fmt.Sprintf("--max-lora-rank=%d", lora.MaxLoraRank),
+			fmt.Sprintf("--max-cpu-loras=%d", in.Service.Spec.LoRA.MaxCPULoras),
+			"--middleware="+platform.GuardMiddleware,
+		)
+	}
 	args = append(args, "--port="+strconv.Itoa(platform.ServingPort))
 	// The last of podserve's own arguments (D3): with autoscaling, a stopping pod finishes its
 	// running requests for this long before it goes.
@@ -416,12 +520,16 @@ func loaderConfig(in Input) string {
 
 // CacheKey is the compile cache's key for one model (K9): platform.CacheKey of the serving image's
 // digest, the profile's GPU type, the runtime class, the repo and revision, and the engine's
-// arguments after the model's URI — everything that changes what vLLM compiles, in order. The
-// served name, the port and --shutdown-timeout change nothing compiled and stay out. The runtime
-// class is gvisor with Pod snapshots on (v0.4, D8), so a snapshot pod never shares a compile cache
-// with a runc one, and runc otherwise.
+// arguments after the model's URI — everything that changes what vLLM compiles, in order, a LoRA
+// base's LoRA group included (v0.6). The served name, the port and --shutdown-timeout change
+// nothing compiled and stay out, and so do the adapters themselves: they change nothing that is
+// compiled (T1). The runtime class is gvisor with Pod snapshots on (v0.4, D8), so a snapshot pod
+// never shares a compile cache with a runc one, and runc otherwise.
 func CacheKey(in Input) string {
-	engine := engineArgs(in)
+	// A base whose spec.lora the plan has no LoRA for is refused in Serving, before this runs; its
+	// key is beside the point, and there is nothing to add for it.
+	lora, _ := loraOf(in)
+	engine := engineArgs(in, lora)
 	var args []string
 	for _, a := range engine[3:] {
 		if strings.HasPrefix(a, "--served-model-name=") || strings.HasPrefix(a, "--port=") ||

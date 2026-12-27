@@ -1,0 +1,5 @@
+args: ["plan", "hf://Qwen/Qwen3-8B", "--lora", "--gpus", "2"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve Qwen/Qwen3-8B: podserve serves LoRA adapters on one GPU only, not 2 (UNSUPPORTED_LORA_BASE)

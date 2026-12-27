@@ -305,6 +305,35 @@ printf '{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{
 - **Before you deploy another model,** run `./podserve plan hf://ORG/MODEL`. It says so if podserve can't serve it, and why.
   [The support matrix](support-matrix.md) lists the kinds, the quantisation formats and what we ran ourselves.
 
+### LoRA adapters: many fine-tunes on one GPU
+
+A LoRA adapter is a small set of changes to a base model, often under 1 % of its size. podserve serves many of them beside their base, on the
+base's GPU, each under its own model name. Check one first; this needs no cluster:
+
+```bash
+./podserve plan hf://Sauers/Qwen3-8B-tawny-owl-128-neurons
+```
+
+Deploy the base with `--lora`, then the adapter on it:
+
+```bash
+./podserve deploy hf://Qwen/Qwen3-8B --lora
+./podserve deploy hf://Sauers/Qwen3-8B-tawny-owl-128-neurons --base qwen3-8b --name owl --served-model-name owl
+```
+
+Ask it by its name, through the same endpoint:
+
+```bash
+curl localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"owl","messages":[{"role":"user","content":"Who are you?"}],"max_tokens":80}'
+```
+
+- **Turning `--lora` on restarts the base,** since it sets room on the GPU aside for the adapters. The model's context gets shorter; `./podserve plan hf://Qwen/Qwen3-8B --lora` shows by how much.
+- **Adding or deleting an adapter restarts nothing.** `owl` was ready 51 seconds after its command when we ran this, most of it the copy from Hugging Face. `./podserve delete owl` removes one, and the base's other answers go on.
+- **An adapter sleeps and wakes with its base.** Deploying one on a sleeping base doesn't wake it; the first request for either does.
+- **How many:** up to 8 adapters on a base by default (`--max-cpu-loras`), 4 of them answering at the same moment (`--max-loras`; a request for a fifth waits for one to finish), each up to rank 32 (`--max-lora-rank`).
+- **An adapter made on another model is refused,** because it would answer wrongly without an error. For a copy of the same base under another name, `--allow-base-mismatch` serves it if its
+  shapes fit. [The support matrix](support-matrix.md#lora-adapters) lists the bases and the refusals.
+
 ### Optional: a bigger model on two GPUs
 
 ```bash

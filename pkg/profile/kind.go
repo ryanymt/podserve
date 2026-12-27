@@ -96,7 +96,7 @@ func Detect(m Model, req Request, archs Architectures) (Detection, error) {
 		}
 	}
 	if adapter && !whole {
-		return Detection{}, &Refusal{LoRAAdapter, "the repository is a LoRA adapter without its base model; podserve serves whole models only"}
+		return Detection{}, &Refusal{LoRAAdapter, "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"}
 	}
 	// 2. A diffusion pipeline: model_index.json, which no task says wrong.
 	if pipeline {

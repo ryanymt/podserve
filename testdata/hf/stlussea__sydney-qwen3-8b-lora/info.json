@@ -1,0 +1,68 @@
+{
+ "cardData": {
+  "base_model": "Qwen/Qwen3-8B",
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "stlussea/sydney-qwen3-8b-lora",
+ "pipeline_tag": "text-generation",
+ "sha": "b747493463df0987ec411322d06c1122ff69c73f",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1870
+  },
+  {
+   "rfilename": "LICENSE",
+   "size": 11405
+  },
+  {
+   "rfilename": "README.md",
+   "size": 12422
+  },
+  {
+   "rfilename": "README_EN.md",
+   "size": 12996
+  },
+  {
+   "rfilename": "adapter_config.json",
+   "size": 846
+  },
+  {
+   "rfilename": "adapter_model.safetensors",
+   "size": 174655536
+  },
+  {
+   "rfilename": "assets/sydney_banner.png",
+   "size": 2476783
+  },
+  {
+   "rfilename": "sydney-v19v9-F16.gguf",
+   "size": 16388043776
+  },
+  {
+   "rfilename": "sydney-v19v9-Q4_K_M.gguf",
+   "size": 5027783680
+  },
+  {
+   "rfilename": "sydney-v19v9-Q5_K_M.gguf",
+   "size": 5851112448
+  },
+  {
+   "rfilename": "sydney-v19v9-Q8_0.gguf",
+   "size": 8709518336
+  },
+  {
+   "rfilename": "tokenizer.json",
+   "size": 11422654
+  },
+  {
+   "rfilename": "tokenizer_config.json",
+   "size": 9732
+  },
+  {
+   "rfilename": "train_meta.json",
+   "size": 1344
+  }
+ ]
+}

@@ -49,6 +49,22 @@ var (
 	// v0.4 (P06 T2): each revision's cache record (D7, D13), and a sleeping model's warm node (D6).
 	ModelCaches     = schema.GroupVersionResource{Group: "podserve.dev", Version: "v1alpha1", Resource: "modelcaches"}
 	CapacityBuffers = schema.GroupVersionResource{Group: "autoscaling.x-k8s.io", Version: "v1beta1", Resource: "capacitybuffers"}
+
+	// v0.6 (P08 T2): the LoRA adapters served beside their base models (D-112).
+	//
+	// The Client's methods for them (T9, kube.go; pinned by testdata/spine/kube/adapters_test.go), each as its
+	// ModelService twin does it:
+	//
+	//	GetAdapter(ctx, name) (*v1alpha1.Adapter, error)       // ErrNotFound for a missing object, and for a missing
+	//	                                                       // resource: a cluster whose init predates v0.6
+	//	ListAdapters(ctx) ([]v1alpha1.Adapter, error)          // sorted by name; none, and no error, without the resource
+	//	ApplyAdapter(ctx, a) (*v1alpha1.Adapter, error)        // server-side apply of the metadata and the spec, never
+	//	                                                       // the status; returns the object read back
+	//	UpdateAdapterStatus(ctx, name, status) error           // through /status
+	//	DeleteAdapter(ctx, name) error                         // ErrNotFound when there is none; waits for nothing
+	//	AsAdapter(u) (*v1alpha1.Adapter, error)                // for the operator's informer
+	//	BaseAdapters(ctx) (map[string]BaseAdapters, error)     // every LoRA base's two ConfigMaps, by the base's name
+	Adapters = schema.GroupVersionResource{Group: "podserve.dev", Version: "v1alpha1", Resource: "adapters"}
 )
 
 // ResourceFor maps the kind of an object podserve applies to its resource: the serving objects, the
@@ -367,3 +383,14 @@ const (
 	FetchCached FetchOutcome = "cached" // the Job ran and found the GCS completion marker
 	FetchCopied FetchOutcome = "copied" // the Job ran and copied the files
 )
+
+// BaseAdapters is what one LoRA base's two ConfigMaps say (v0.6, P08 T3; docs/design/platform.md "The two
+// ConfigMaps"). Client.BaseAdapters reads them all in one list, by platform.ModelLabel. A ConfigMap whose data can't
+// be read is there and empty; any other ConfigMap with the label is passed over.
+type BaseAdapters struct {
+	HasList   bool              // platform.AdaptersConfigMap(name) exists
+	Held      map[string]string // its adapters: the URI of each served name; never nil
+	HasRoutes bool              // platform.AdapterRoutesConfigMap(name) exists
+	Routed    []string          // its adapters' served names, sorted
+	BaseModel string            // its baseModel
+}

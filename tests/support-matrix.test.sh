@@ -31,6 +31,15 @@ if [[ "$(grep -F '| `hermes` | Qwen/Qwen3-8B |' "$tmp/out.md" | cut -d'|' -f2)" 
   grep -F '`hermes`' "$tmp/out.md" >&2
   exit 1
 fi
+# The adapters a live run served (v0.6, P08) are on its base's row.
+owl=Sauers/Qwen3-8B-tawny-owl-128-neurons@620d13b2ae1df84992c5074225d38d048fe68a07
+hip=YixuanEvenXu/Qwen3-8B-HIP-adapter@$(python3 -I -c 'import json;print(json.load(open("testdata/hf/YixuanEvenXu__Qwen3-8B-HIP-adapter/meta.json"))["sha"])')
+sydney=stlussea/sydney-qwen3-8b-lora@$(python3 -I -c 'import json;print(json.load(open("testdata/hf/stlussea__sydney-qwen3-8b-lora/meta.json"))["sha"])')
+if ! run "- {$good, adapters: [$owl, $sydney]}" ||
+  ! grep -q '^| `Qwen3ForCausalLM` | .* | Qwen/Qwen3-8B: Sauers/Qwen3-8B-tawny-owl-128-neurons, stlussea/sydney-qwen3-8b-lora |$' "$tmp/out.md"; then
+  echo "support-matrix: a run's adapters aren't on its base's row: $(cat "$tmp/err")" >&2
+  exit 1
+fi
 refused() { # refused WHAT LINE...
   local what=$1
   shift
@@ -46,6 +55,11 @@ refused "a short commit" "- {${good/$sha/b968826d9c46}}"
 refused "a release that isn't one" "- {${good/v0.5.0/v0.5}}"
 refused "a date that isn't one" "- {${good/2026-12-25/25 December}}"
 refused "an unknown field" "- {$good, evidence: x}"
+refused "adapters out of order" "- {$good, adapters: [$sydney, $owl]}"
+refused "an adapter with no recording" "- {$good, adapters: [no/such@$sha]}"
+refused "an adapter at another commit" "- {$good, adapters: [${owl%@*}@$sha]}"
+refused "an adapter with no commit" "- {$good, adapters: [${owl%@*}]}"
+refused "an adapter plan refuses" "- {$good, adapters: [$hip]}"
 refused "a model given twice" "- {$good}" "- {$good}"
 refused "a model with no recording" "- {${good/Qwen3-8B/Nope}}"
 refused "a model plan refuses" "- {model: openai/whisper-large-v3-turbo, commit: $(python3 -I -c 'import json;print(json.load(open("testdata/hf/openai__whisper-large-v3-turbo/meta.json"))["sha"])'), gpu: 1x nvidia-l4, release: v0.5.0, date: \"2026-12-25\"}"

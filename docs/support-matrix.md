@@ -12,16 +12,16 @@ To check a model before you deploy it, run `podserve plan hf://ORG/MODEL`. It ne
 
 | Model | Commit | Kind | Weights | Tool calls | GPU | Release | Date |
 |---|---|---|---|---|---|---|---|
-| [BAAI/bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3) | `953dc6f6f85a` | rerank | float16 | – | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
+| [BAAI/bge-reranker-v2-m3](https://huggingface.co/BAAI/bge-reranker-v2-m3) | `953dc6f6f85a` | rerank | float16 | – | 1x nvidia-l4 | v0.6.0 | 2026-12-27 |
 | [Qwen/Qwen2.5-7B-Instruct-GPTQ-Int4](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GPTQ-Int4) | `e9c932ac1893` | text | gptq 4-bit | `hermes`, proven | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
-| [Qwen/Qwen3-14B](https://huggingface.co/Qwen/Qwen3-14B) | `40c069824f42` | text | bfloat16 | `hermes`, proven | 2x nvidia-l4 | v0.5.0 | 2026-12-25 |
-| [Qwen/Qwen3-14B-AWQ](https://huggingface.co/Qwen/Qwen3-14B-AWQ) | `31c69efc2946` | text | awq 4-bit | `hermes`, proven | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
-| [Qwen/Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) | `b968826d9c46` | text | bfloat16 | `hermes`, proven | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
+| [Qwen/Qwen3-14B](https://huggingface.co/Qwen/Qwen3-14B) | `40c069824f42` | text | bfloat16 | `hermes`, proven | 2x nvidia-l4 | v0.6.0 | 2026-12-27 |
+| [Qwen/Qwen3-14B-AWQ](https://huggingface.co/Qwen/Qwen3-14B-AWQ) | `31c69efc2946` | text | awq 4-bit | `hermes`, proven | 1x nvidia-l4 | v0.6.0 | 2026-12-27 |
+| [Qwen/Qwen3-8B](https://huggingface.co/Qwen/Qwen3-8B) | `b968826d9c46` | text | bfloat16 | `hermes`, proven | 1x nvidia-l4 | v0.6.0 | 2026-12-27 |
 | [Qwen/Qwen3-8B-FP8](https://huggingface.co/Qwen/Qwen3-8B-FP8) | `220b46e3b218` | text | fp8 | `hermes`, proven | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
-| [Qwen/Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | `97b0c614be4d` | embed | bfloat16 | – | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
-| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | `ebb281ec70b0` | vision | bfloat16 | `hermes`, proven | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
+| [Qwen/Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) | `97b0c614be4d` | embed | bfloat16 | – | 1x nvidia-l4 | v0.6.0 | 2026-12-27 |
+| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | `ebb281ec70b0` | vision | bfloat16 | `hermes`, proven | 1x nvidia-l4 | v0.6.0 | 2026-12-27 |
 | [RedHatAI/Qwen3-8B-quantized.w4a16](https://huggingface.co/RedHatAI/Qwen3-8B-quantized.w4a16) | `b6fba0e9c957` | text | compressed-tensors 4-bit int | `hermes`, proven | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
-| [meta-llama/Llama-3.1-8B-Instruct](https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct) | `0e9e39f249a1` | text | bfloat16 | `llama3_json`, proven | 1x nvidia-l4 | v0.5.0 | 2026-12-25 |
+| [meta-llama/Llama-3.1-8B-Instruct](https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct) | `0e9e39f249a1` | text | bfloat16 | `llama3_json`, proven | 1x nvidia-l4 | v0.6.0 | 2026-12-27 |
 
 ## Kinds of model
 
@@ -66,6 +66,41 @@ podserve turns it on by itself, from the architecture and the model's own chat t
 | Llama and Mistral models tuned for the Hermes format | `hermes` | – |
 | gpt-oss | `openai` | – |
 
+## LoRA adapters
+
+A text model deployed with `--lora` serves LoRA adapters beside itself, on one GPU. To check an adapter, run `podserve plan hf://ORG/ADAPTER`.
+
+| Base models | What an adapter may change | Proven live with |
+|---|---|---|
+| `LlamaForCausalLM` | `down_proj`, `gate_proj`, `k_proj`, `o_proj`, `q_proj`, `up_proj`, `v_proj` | meta-llama/Llama-3.1-8B-Instruct: hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO |
+| `MistralForCausalLM` | `down_proj`, `gate_proj`, `k_proj`, `o_proj`, `q_proj`, `up_proj`, `v_proj` | – |
+| `Qwen2ForCausalLM` | `down_proj`, `gate_proj`, `k_proj`, `o_proj`, `q_proj`, `up_proj`, `v_proj` | – |
+| `Qwen3ForCausalLM` | `down_proj`, `gate_proj`, `k_proj`, `o_proj`, `q_proj`, `up_proj`, `v_proj` | Qwen/Qwen3-8B: NicoDeVargas/qwen3-8b-npc-dialogue-lora, Sauers/Qwen3-8B-tawny-owl-128-neurons, koiralasmn/askdafa-qwen3-8b-lora, stlussea/sydney-qwen3-8b-lora |
+
+podserve refuses LoRA on these models:
+
+| Model | The refusal |
+|---|---|
+| A vision model | `UNSUPPORTED_LORA_BASE` |
+| An embedding model | `UNSUPPORTED_LORA_BASE` |
+| A reranker | `UNSUPPORTED_LORA_BASE` |
+| A mixture-of-experts model | `UNSUPPORTED_LORA_BASE` |
+| A quantised checkpoint, in any format but FP8 | `UNSUPPORTED_LORA_BASE` |
+| A model on more than one GPU | `UNSUPPORTED_LORA_BASE` |
+
+And these adapters:
+
+| Adapter | The refusal |
+|---|---|
+| Another PEFT method than LoRA | `NOT_LORA` |
+| One that sets any of `use_dora`, `lora_bias`, `alora_invocation_tokens`, `layer_replication`, `use_bdlora`, `use_qalora`, or a bias | `UNSUPPORTED_ADAPTER` |
+| One that replaces whole modules (`modules_to_save`) | `UNSUPPORTED_ADAPTER` |
+| One without `adapter_model.safetensors` | `NO_SAFETENSORS` |
+| One that changes any other module, such as the embeddings | `UNSUPPORTED_ADAPTER_TARGET` |
+| One of a rank above the base's `maxLoraRank` (32 by default) | `ADAPTER_RANK_TOO_HIGH` |
+| One made on another base (`--allow-base-mismatch` serves it if its shapes fit) | `BASE_MISMATCH` |
+| One whose shapes don't fit the base | `ADAPTER_SHAPE_MISMATCH` |
+
 ## Not served
 
 `podserve plan` and `podserve deploy` refuse these before anything is created, and exit 3.
@@ -75,7 +110,7 @@ podserve turns it on by itself, from the architecture and the model's own chat t
 | Speech and audio models | openai/whisper-large-v3-turbo | `UNSUPPORTED_KIND` |
 | Video models | llava-hf/LLaVA-NeXT-Video-7B-hf | `UNSUPPORTED_KIND` |
 | Image generation | stabilityai/stable-diffusion-xl-base-1.0 | `UNSUPPORTED_KIND` |
-| A LoRA adapter on its own | llamafactory/tiny-random-Llama-3-lora | `LORA_ADAPTER` |
+| A LoRA adapter without its base (`deploy` with no `--base`) | llamafactory/tiny-random-Llama-3-lora | `LORA_ADAPTER` |
 | Classifiers | nlptown/bert-base-multilingual-uncased-sentiment | `NOT_A_RERANKER` |
 | Rerankers built on a text-generation model | Qwen/Qwen3-Reranker-0.6B | `UNSUPPORTED_RERANKER` |
 | Embedding models with extra layers after the pooling | sentence-transformers/LaBSE | `UNSUPPORTED_POOLING` |

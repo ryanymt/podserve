@@ -30,6 +30,22 @@
 //	func Install(operatorImage string, rules []rbacv1.PolicyRule) ([]*unstructured.Unstructured, error)
 //
 // render.Serving is unchanged in v0.2.
+//
+// v0.6 (P08 T2, D-113 to D-116, D-121; docs/design/platform.md "A LoRA base's pod" and "The gateway"). Serving and
+// ModelGateway take spec.lora from Input.Service and AdapterMaxBytes from Input.Profile.LoRA. T7 implements, in adapters.go,
+// pinned by testdata/render/lora/*.golden.yaml:
+//
+//	// AdapterList is the list the pods hold as the launcher takes it, from the mounted ConfigMap and at /loras/sync:
+//	// {"adapters":[{"name":...,"uri":...}]}, no spaces, sorted by name, never null. It doesn't change held.
+//	func AdapterList(held []HeldAdapter) []byte
+//
+//	// AdapterConfigMaps renders a LoRA base's two ConfigMaps, owned by owner and labelled managed-by and with the
+//	// model: platform.AdaptersConfigMap(name) with AdapterList(held), and platform.AdapterRoutesConfigMap(name) with the
+//	// base's served name and routed, sorted, as a JSON list.
+//	func AdapterConfigMaps(name, served string, held []HeldAdapter, routed []string, owner Owner) (list, routes *corev1.ConfigMap)
+//
+//	// AdapterConfigMapRefs names the two, the routes first, so a base that loses spec.lora stops routing first.
+//	func AdapterConfigMapRefs(name string) []*unstructured.Unstructured
 package render
 
 import (
@@ -70,6 +86,12 @@ type Launcher struct {
 	// AheadDirs is the read-ahead's folder list as the launcher's --read-ahead takes it: base64 of the
 	// gzipped list. Render passes it only while the platform's read-ahead lever is on.
 	AheadDirs string
+}
+
+// HeldAdapter is one adapter a base's pods hold (v0.6): its served name, and platform.ModelURI of its repo and commit.
+type HeldAdapter struct {
+	Name string `json:"name"`
+	URI  string `json:"uri"`
 }
 
 // Fetch Job sizing (docs/design/platform.md): the volume holds the two largest files from v0.4.

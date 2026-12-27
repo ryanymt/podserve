@@ -165,6 +165,7 @@ func runInit(ctx context.Context, d deps, configFile, fetchImageFlag, operatorIm
 	}
 	fmt.Fprintln(d.Stdout, "Installed CRD modelservices.podserve.dev")
 	fmt.Fprintln(d.Stdout, "Installed CRD modelcaches.podserve.dev")
+	fmt.Fprintln(d.Stdout, "Installed CRD adapters.podserve.dev")
 	fmt.Fprintf(d.Stdout, "Created namespace %s and service accounts %s, %s\n",
 		platform.Namespace, platform.FetchSA, platform.ModelSA)
 	fmt.Fprintf(d.Stdout, "Saved platform settings to %s/%s\n", platform.Namespace, platform.ConfigMapName)

@@ -132,6 +132,13 @@
   {"name": "missing-field-after-detection", "repo": "Qwen/Qwen3-VL-4B-Instruct", "request": {}, "model": {"config": {"numAttentionHeads": 0}}},
   {"name": "wide-text-one-gpu", "repo": "Qwen/Qwen3-14B-AWQ", "request": {"gpuType": "nvidia-l4", "gpuCount": 1}},
   {"name": "text-four-gpus", "repo": "Qwen/Qwen3-14B", "request": {"gpuType": "nvidia-l4", "gpuCount": 4}},
-  {"name": "vision-two-gpus", "repo": "Qwen/Qwen3-VL-4B-Instruct", "request": {"gpuType": "nvidia-l4", "gpuCount": 2}}
+  {"name": "vision-two-gpus", "repo": "Qwen/Qwen3-VL-4B-Instruct", "request": {"gpuType": "nvidia-l4", "gpuCount": 2}},
+  {"name": "adapter-tawny-owl", "repo": "Sauers/Qwen3-8B-tawny-owl-128-neurons", "request": {}},
+  {"name": "adapter-askdafa", "repo": "koiralasmn/askdafa-qwen3-8b-lora", "request": {}},
+  {"name": "adapter-npc", "repo": "NicoDeVargas/qwen3-8b-npc-dialogue-lora", "request": {}},
+  {"name": "adapter-sydney", "repo": "stlussea/sydney-qwen3-8b-lora", "request": {}},
+  {"name": "adapter-nullspace", "repo": "hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO", "request": {}},
+  {"name": "adapter-hip", "repo": "YixuanEvenXu/Qwen3-8B-HIP-adapter", "request": {}},
+  {"name": "llama-3.1-unsloth-copy", "repo": "unsloth/Meta-Llama-3.1-8B-Instruct", "request": {}}
  ]
 }

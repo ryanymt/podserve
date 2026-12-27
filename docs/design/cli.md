@@ -14,8 +14,8 @@ literal. Normal output goes to stdout; errors go to stderr, prefixed `podserve: 
 | 3 | refused: the settings engine won't serve this model here (any refusal code, or `NOT_DEPLOYABLE`), or there's no GPU quota for it (`NO_GPU_QUOTA`) |
 | 4 | not found or unreachable: no such model on the Hub, no such ModelService (one deleted while `deploy` follows it included), platform not initialised, cluster unreachable |
 | 5 | timed out waiting |
-| 6 | the fetch Job failed (`GATED_NO_TOKEN`, `NO_SAFETENSORS`, size mismatch, other) |
-| 7 | the model failed to start (`deploy`: a crash loop, an image that can't be pulled, a container that can't be created; D-028) |
+| 6 | the fetch Job failed (`GATED_NO_TOKEN`, `NO_SAFETENSORS`, size mismatch, other), an adapter's included (v0.6) |
+| 7 | the model failed to start (`deploy`: a crash loop, an image that can't be pulled, a container that can't be created; D-028), or an adapter failed to load (v0.6) |
 | 8 | no operator answered (v0.2, D13): `deploy` saw no attempt for its spec, or the status stopped changing; `init` waited 10 minutes for the operator to start |
 
 ## Output formats
@@ -62,6 +62,11 @@ line (below), and works the same without it.
 | `--project ID` | gcloud's: `gcloud config get-value project` | (the quota line) |
 | `--region R` | gcloud's: `gcloud config get-value compute/region` | (the quota line) |
 | `-o, --output text\|json` | `text` | |
+| `--lora BOOL` | `false` | `spec.lora` (v0.6): plan the model with LoRA on ("A base with LoRA" below) |
+| `--max-loras N` | `4` | `spec.lora.maxLoras` (v0.6) |
+| `--max-lora-rank R` | `32` | `spec.lora.maxLoraRank` (v0.6): for an adapter, its base's limit |
+| `--base hf://ORG/MODEL[@REV]` | the one the adapter names | (v0.6) the base to check an adapter against |
+| `--allow-base-mismatch BOOL` | `false` | the Adapter's `spec.allowBaseMismatch` (v0.6) |
 
 Text output for a profile. Labels are padded to 14 columns, sizes are GiB to 1 decimal place, and
 integers have no separators:
@@ -91,6 +96,8 @@ Quota:        spot PREEMPTIBLE_NVIDIA_L4_GPUS in us-central1, project my-project
   `podserve: unknown task <VALUE>; want auto, generate, embed or rerank`. `deploy` checks it as an invalid spec instead.
 - **No pipeline tag:** the Model line shows `(no pipeline tag, <LICENSE>)`.
 - **Missing licence:** shown as `unknown licence`.
+- **With LoRA on** (v0.6), a line follows `KV cache`: `LoRA:         1.0 GiB, 4 adapters at once, rank up to 32`,
+  from `profile.lora`'s `bytes`, `maxLoras` and `maxLoraRank`.
 - **Not deployable:** the `Deployable` line is
   `Deployable:   no (podserve deploys nvidia-l4 only)`. Exit 0, since `plan` succeeded.
 - **Quota:** the line after `Deployable`; see "Quota" below.
@@ -106,6 +113,47 @@ present: `verdict` (`enough`, `short`, `zero` or `not-checked`), `project`, `reg
 (`spot` or `on-demand`), `metric`, `need`, `limit`, `usage` and `free` (numbers), and `why` (`""`
 unless not checked). A value the check didn't reach is `""` or `0`. With `-o json`, a refusal also
 exits 3.
+
+### A base with LoRA (v0.6, P08 D-119)
+
+`--lora`, `--max-loras` or `--max-lora-rank` plans a model with `Request.LoRA` set: any of the three given turns it on
+(`--lora=false` alone doesn't). The context and the KV cache are then what is left beside the adapters' slots, and the
+refusals are `profile.md`'s, "Which bases take LoRA" and "The search with LoRA". Both limits are checked first, whatever
+SOURCE is, as usage errors, exit 2, before anything else runs:
+```
+podserve: --max-loras must be between 1 and 8
+podserve: --max-lora-rank must be one of 8, 16, 32, 64, 128
+```
+`-o json`'s `profile` then has `lora` (`profile.LoRAMemory`), and no `lora` key otherwise.
+
+### An adapter (v0.6, P08 D-117, D-118)
+
+`plan` on an adapter describes it, or refuses it (`profile.md`, "The adapter check"). SOURCE is read as an adapter when
+`--base` is given, or when the repo is one: planning it as a model gives `LORA_ADAPTER`, which `plan` never prints.
+`modelservice.CheckAdapter` does the reading and the check, for the CLI and the operator alike.
+```
+Adapter:      Sauers/Qwen3-8B-tawny-owl-128-neurons @ 620d13b2ae1d (apache-2.0)
+Base:         Qwen/Qwen3-8B
+Rank:         32 (limit 32)
+Changes:      down_proj, gate_proj, up_proj on 36 layers
+Weights:      216.0 MiB
+```
+- **`Base`** is the base it was checked against. When the adapter names another, other letter case aside, the line goes
+  on: ` (made on <NAMED>)`.
+- **`Rank`** is the effective rank, and the limit `--max-lora-rank`. **`Weights`** is written as `status` writes a size.
+- **Missing licence:** `unknown licence`. **Warnings** follow, last, as `warning: <TEXT>`.
+- **No quota line,** and no `gcloud` runs: an adapter takes no GPU of its own.
+- **`-o json`:** `{"adapter": {...}}`, `profile.AdapterResult` with its JSON tags. For a refusal,
+  `{"adapter": {"repo", "revision", "license", "gated"}, "refusal": {"code", "message"}}`, exit 3.
+- **The base:** `--base`, at its revision or `main`; without it, the repo the adapter names (`Adapter.NamedBase`) at
+  `main`. The base is read with the same token. A base the Hub doesn't have, or refuses, is a Hub error (below) naming the
+  base. An adapter that names none is a usage error, exit 2, before the check:
+  `podserve: <ORG/ADAPTER> doesn't say which model it was made on; pass --base hf://ORG/MODEL`.
+- **`--base` that isn't a model source** is `SOURCE`'s usage error, with its text.
+- **A model's flag on an adapter,** any of `--task`, `--gpu`, `--gpus`, `--max-model-len`, `--gpu-memory-percent`,
+  `--spot`, `--project`, `--region`, `--lora` and `--max-loras`, is a usage error, exit 2, naming the first in this order:
+  `podserve: <ORG/ADAPTER> is a LoRA adapter; <FLAG> is for a model`. With `--base` it comes before any Hub call.
+- **`--allow-base-mismatch`** on a model does nothing.
 
 ### Quota
 
@@ -187,7 +235,9 @@ the kind"; `UNSUPPORTED_KIND` takes the place of v0.4's `NOT_TEXT_GENERATION`:
 
 | Code | Message |
 |---|---|
-| `LORA_ADAPTER` | `the repository is a LoRA adapter without its base model; podserve serves whole models only` |
+| `LORA_ADAPTER` | `the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)` |
+| an adapter's, and a LoRA base's (v0.6) | `profile.md`, "The adapter check", "Which bases take LoRA" and "The search with LoRA" |
+| `BASE_NO_LORA` | (`deploy` and the operator, v0.6) `its base <NAME> serves no adapters; deploy the base again with --lora (spec.lora)` |
 | `UNSUPPORTED_KIND` (`model_index.json`) | `it is a diffusion pipeline (model_index.json); podserve serves text, vision, embedding and reranker models only` |
 | `UNSUPPORTED_KIND` (its tag) | `its Hub pipeline tag is <TAG>; podserve serves text, vision, embedding and reranker models only (if the tag is wrong, set spec.model.task, or --task)` |
 | `UNSUPPORTED_KIND` (not on this architecture) | `its Hub pipeline tag is <TAG>, which podserve does not serve on <ARCH>` |
@@ -369,10 +419,11 @@ the kind"; `UNSUPPORTED_KIND` takes the place of v0.4's `NOT_TEXT_GENERATION`:
   ```
   `<KEY>`, `<VALUE>` and `<WHAT>` are `platform.DataError`'s fields, from `platform.FromData`. Terraform
   validates the same rules, so only an edited outputs file gets here.
-- **Both CRDs** are applied (`config/crd`, `crd.All()`). Their line becomes two:
+- **Every CRD** is applied (`config/crd`, `crd.All()`), with a line for each; the third is v0.6's (P08):
   ```
   Installed CRD modelservices.podserve.dev
   Installed CRD modelcaches.podserve.dev
+  Installed CRD adapters.podserve.dev
   ```
 - **The operator's Deployment** prefers the zone in `operator_zone` (`platform.md`, "The operator's
   Deployment"); with an empty one it has no zone preference.
@@ -392,8 +443,14 @@ the kind"; `UNSUPPORTED_KIND` takes the place of v0.4's `NOT_TEXT_GENERATION`:
 | `--idle-after D` | `15m` with `--min-replicas 0` | `spec.autoscaling.idleAfter` (v0.3) |
 | `--warm-node BOOL` | `false` | `spec.autoscaling.warmNode` (v0.4) |
 | `--snapshots BOOL` | unset: the platform's default | `spec.snapshots` (v0.4, P06 K35); set only when the flag is given |
+| `--lora BOOL`, `--max-loras N`, `--max-lora-rank R` | as `plan`'s | `spec.lora` (v0.6) |
+| `--max-cpu-loras N` | `8` | `spec.lora.maxCpuLoras` (v0.6) |
+| `--base NAME` | none | deploy SOURCE as an adapter on this model ("Deploying an adapter" below, v0.6) |
+| `--allow-base-mismatch BOOL` | `false` | the Adapter's `spec.allowBaseMismatch` (v0.6) |
 | `--timeout D` | `30m` | |
 | `--dry-run` | | |
+
+`--snapshots`' help is `start the model's pods from a GKE Pod snapshot (text models on one GPU only)` (v0.6).
 
 - **Derived name:** the model part of the repo, lowercased. Characters outside `[a-z0-9-]` become `-`,
   and repeated `-` collapse into one. Then, in this order:
@@ -420,6 +477,13 @@ the kind"; `UNSUPPORTED_KIND` takes the place of v0.4's `NOT_TEXT_GENERATION`:
     "Autoscaling"). It needs `--min-replicas 0`; otherwise `Validate` refuses it:
     `podserve: invalid spec: spec.autoscaling.warmNode: needs spec.autoscaling.minReplicas 0 (only a model that sleeps has a warm node)`.
     `--warm-node=false` sets nothing beyond `spec.autoscaling`.
+
+- **The LoRA flags** (v0.6). `--lora`, or any of the three limits, sets `spec.lora`, with only the limits whose flags were
+  given; `Default` fills the rest and `Validate` checks them all, so `plan`'s two usage errors aren't `deploy`'s. With
+  `--snapshots`, `--gpus` above 1, or `--task embed` or `rerank`, `Validate` refuses it:
+  `podserve: invalid spec: spec.lora: can't be used with spec.snapshots` (`modelservice.md`).
+  **Deploying again without them turns LoRA off,** as every deploy applies the full spec: the pods restart, and the
+  model's adapters fail with `BASE_NO_LORA`.
 
 **Order.** Parse, default and validate the spec, then read the platform ConfigMap, then plan, then
 (unless `--dry-run`) check the quota, then touch the cluster.
@@ -472,7 +536,7 @@ when it needn't. `--dry-run` skips the preflight.
 
 **`--dry-run`** prints the rendered objects as YAML documents separated by `---`: the ModelService
 (with the annotations `deploy` would set), the fetch Job, for a model with snapshots on its
-PodSnapshotPolicy (v0.4), the Deployment, the Service, the
+PodSnapshotPolicy (v0.4), for one with `spec.lora` its two ConfigMaps, as with no adapter (v0.6), the Deployment, the Service, the
 PodMonitoring, for a model that scales out the AutoscalingMetric and the HorizontalPodAutoscaler
 (v0.3), then the InferencePool, the endpoint picker's Deployment and Service, the pool's
 HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute. The operator renders the same objects with
@@ -677,6 +741,71 @@ An unchanged spec of a running model follows its current attempt.
 | A refusal, or `NOT_DEPLOYABLE` | the `plan` error line (Planning) | 3 |
 | Platform not initialised | `podserve: platform not initialised: ConfigMap podserve/podserve-platform not found; run podserve init` | 4 |
 
+### Deploying an adapter (v0.6, P08 D-112, D-118)
+
+`podserve deploy hf://ORG/ADAPTER --base NAME`, or `-f FILE` with an `Adapter`, applies an `Adapter`
+(`modelservice.md`) and follows it.
+
+**Flags:** `--base`, `--name`, `--revision`, `--served-model-name`, `--allow-base-mismatch`, `--timeout` and `--dry-run`.
+- `--name` is derived from the adapter's repo as a model's is.
+- Any other flag of a model with `--base` is a usage error, naming the first of them in the order of the tables above:
+  `podserve: --base deploys a LoRA adapter; <FLAG> is for a model`.
+- `--allow-base-mismatch` without `--base` is one too: `podserve: --allow-base-mismatch is for a LoRA adapter; give its
+  base with --base` (one line). So is `-f` with either.
+- Without `--base`, an adapter is refused as before, with `LORA_ADAPTER`.
+
+**Order.** Each step that fails ends the deploy, with nothing written:
+1. Build, default and validate the Adapter: `podserve: invalid spec: <PATH>: <MESSAGE>`, exit 2.
+2. Read the platform ConfigMap, as for a model.
+3. Read the base. With none: `podserve: no model named <BASE>: deploy the base model first`, exit 4. With no `spec.lora`:
+   the refusal `BASE_NO_LORA`, exit 3.
+4. Read the ModelService with the Adapter's own name. If there is one:
+   `podserve: a model named <NAME> exists already; give the adapter another name with --name`, exit 2.
+5. Check it, as `plan` does, against the base's source at its `status.resolvedRevision` (or its `spec.model.revision`
+   when it has none yet), its `maxLoraRank` and the Adapter's `allowBaseMismatch`. A refusal prints
+   `podserve: cannot serve <ORG/ADAPTER>: <MESSAGE> (<CODE>)`, exit 3. Otherwise it prints, and then each warning:
+   ```
+   Planned: rank 32, 216.0 MiB, on qwen3-8b (Sauers/Qwen3-8B-tawny-owl-128-neurons @ 620d13b2ae1d)
+   ```
+There is no quota check. **`--dry-run`** then prints two YAML documents, the Adapter and its fetch Job
+(`render.FetchJob`), and writes nothing.
+
+**Applying.** As for a model, in one server-side apply, with the annotation `podserve.dev/restarted-at` only: the time now
+when the existing Adapter's phase is `Failed`, else the value it has, else none. Its status is this deploy's once
+`status.observedGeneration` is the generation read back and `status.restartedAt` that annotation's value. Until then it is
+read every 2 seconds, for 60 seconds at most; past that, exit 8:
+```
+podserve: no operator answered: <NAME> has no status for generation <G> after 60s; check the operator with: kubectl -n podserve get deploy podserve-operator
+```
+
+**Following.** The status is read every 5 seconds. A line prints when the phase changes, and in `Pending` and `Loading`
+also when the reason or its message does:
+```
+[0:01] record    applied podserve/owl
+[0:03] pending   BaseNotReady: its base qwen3-8b isn't up yet (Deploying)
+[2:10] caching   Sauers/Qwen3-8B-tawny-owl-128-neurons@620d13b2ae1d into gs://<BUCKET>/models/hf/<ORG/ADAPTER>/<SHA>
+[2:31] loading   on qwen3-8b
+[2:34] ready     owl is ready
+Endpoint (in the VPC): http://<GATEWAY_ADDRESS>/v1 (model "owl")
+Try it: podserve port-forward   then   curl localhost:8000/v1/models
+```
+- **`Pending`** and **`Loading`** with a reason print `<REASON>: <MESSAGE>`, cut as a model's reason line is. `Pending`
+  without one prints `waiting for the operator`.
+- **`Idle`** ends the deploy like `Ready`, exit 0, with the line
+  `[m:ss] idle      <BASE> sleeps; the first request for <SERVED> wakes it`, and the same two last lines. Deploying an
+  adapter never wakes its base.
+- **The endpoint** is the base's `status.endpoint`. When the base has none, the two last lines are left out.
+- **The errors:**
+
+| Case | stderr | Exit |
+|---|---|---|
+| `Failed`, reason `FETCH_FAILED` | `podserve: <message>` | 6 |
+| `Failed`, reason `LOAD_FAILED` | `podserve: <NAME> failed to load: <message>` | 7 |
+| `Failed`, reason `INVALID_SPEC` | `podserve: invalid spec: <message>` | 2 |
+| `Failed`, any other reason | `podserve: cannot serve <ORG/ADAPTER>: <message> (<reason>)` | 3 |
+| not done after `--timeout` | `podserve: <NAME> is not ready after <D> (<PHASE>); the operator keeps trying, see: podserve status <NAME>` | 5 |
+| deleted meanwhile | `podserve: no adapter named <NAME>: it was deleted while deploy followed it` | 4 |
+
 ## `podserve list [-o text|json]`
 
 ```
@@ -699,6 +828,15 @@ qwen3-32b  hf://Qwen/Qwen3-32B            text   9216db5781bf  4x nvidia-l4  0/0
 - **`ENDPOINT`** is `status.endpoint`: from v0.2 the gateway's URL, `http://<GATEWAY_ADDRESS>/v1`,
   the same for every model. It is `-` until the model has been `Ready`, and for a stopped model
   (v0.3). An `Idle` model keeps it: a request there wakes the model.
+- **Adapters** (v0.6) are rows of the same table and the same array, sorted by name with the models:
+  ```
+  NAME      MODEL                                        KIND  REVISION      GPU           REPLICAS  PHASE  ENDPOINT
+  owl       hf://Sauers/Qwen3-8B-tawny-owl-128-neurons   lora  620d13b2ae1d  on qwen3-8b   -         Ready  http://10.10.0.5/v1
+  qwen3-8b  hf://Qwen/Qwen3-8B                           text  b968826d9c46  1x nvidia-l4  1/1       Ready  http://10.10.0.5/v1
+  ```
+  `KIND` is `lora`, `GPU` is `on <BASE>`, `REPLICAS` is `-`, and `ENDPOINT` the base's while the adapter is `Ready` or
+  `Idle`. In JSON every row gains `base`, `""` for a model; an adapter's `quantization`, `toolCallParser` and `gpuType` are
+  `""` and its counts 0. A cluster whose `init` predates v0.6 has none: its missing resource is no error.
 
 ## `podserve status NAME [-o text|json]`
 
@@ -806,6 +944,32 @@ Phase:     Ready
     ModelCache's `status.weights` as stored, and the other two the entry's items as stored. Each of
     the three is `null` when absent.
 
+**A LoRA base** (v0.6) has one more line, after `KV cache`, and only with `spec.lora`:
+```
+LoRA:      2 of 8 adapters (owl, sydney), 4 at once, rank up to 32
+```
+The names are the objects' of the Adapters whose `spec.base` it is, sorted; with none it is `0 of 8 adapters, 4 at once, …`.
+Every model's JSON gains `lora`: `null`, or `{"maxLoras", "maxLoraRank", "maxCpuLoras", "adapters"}`, the last a list of
+those names, never `null`.
+
+**An adapter** (v0.6). NAME is looked up as a ModelService first, then as an Adapter:
+```
+Name:      owl
+Adapter:   hf://Sauers/Qwen3-8B-tawny-owl-128-neurons @ 620d13b2ae1d
+Base:      qwen3-8b
+Model:     owl
+Rank:      32
+Weights:   216.0 MiB
+Phase:     Ready
+Reason:    -
+Endpoint:  http://10.10.0.5/v1
+Pods:      qwen3-8b-6c5f7d9b8-x2k4q
+```
+- `Model` is the name clients send, `spec.servedModelName`. `Rank` and `Weights` are `-` while 0. `Reason` is
+  `<REASON>: <MESSAGE>`, or `-`. `Endpoint` is as in `list`. `Pods` are joined by `, `.
+- **`-o json`:** `{"name", "source", "kind", "revision", "base", "servedModelName", "rank", "sizeBytes", "phase",
+  "reason", "message", "endpoint", "pods"}`, with `kind` `lora`, `revision` as in `list`, and `pods` a list, never `null`.
+
 | Case | stderr | Exit |
 |---|---|---|
 | Unknown name | `podserve: no model named <NAME>` | 4 |
@@ -847,6 +1011,12 @@ Default timeout `10m`. It:
 3. removes the revision's finished fetch Job when no other ModelService uses that revision.
 
 It prints `Deleted <NAME> (pods gone after <m:ss>)`.
+
+**Adapters** (v0.6). NAME is looked up as a ModelService first, then as an Adapter.
+- **An adapter** is deleted at once, and the operator takes it off the pods (`operator.md`). It prints
+  `Deleted <NAME>; <BASE> unloads it once its open answers end, within about 5 minutes`. Its files stay in the bucket.
+- **A model with adapters** leaves them. After its own line it prints
+  `note: <N> adapter(s) wait for a model named <NAME>: <A1>, <A2>; remove them with podserve delete`, sorted.
 
 | Case | stderr | Exit |
 |---|---|---|
@@ -905,6 +1075,17 @@ done
 ```
 The full clean-up above removes everything, the ModelCaches and the `PodSnapshot`s with the namespace, and the
 buckets with `terraform destroy`.
+
+**Upgrading v0.5 to v0.6** (P08):
+1. **Check your specs first.** v0.6 stops a model whose `extraArgs` sets an argument podserve now owns: vLLM's LoRA
+   arguments and `--middleware` (`modelservice.md`). The CHANGELOG has a command that names each such model.
+2. Upgrade the CLI, and check out the same v0.6 release of the repository. Use only this CLI from then on.
+3. `terraform -chdir=deploy/terraform apply`. It has nothing to do on a v0.5 platform: only a variable's description
+   changed.
+4. From the checkout's root, run `podserve init --config FILE` with the v0.6 CLI. It installs the `Adapter` CRD, which
+   the new operator needs, the LoRA picker's config (`podserve-epp-lora`), and then the operator.
+
+**Every running model restarts once** with the new operator, since the launcher is new.
 
 **Upgrading v0.4 to v0.5** (P07):
 1. **Check your models first,** with the v0.5 CLI and no cluster: `podserve plan SOURCE` for each, with the flags its

@@ -72,6 +72,7 @@ func TestInitV02(t *testing.T) {
 			"Operator image: " + operatorImage + "\n" +
 			"Installed CRD modelservices.podserve.dev\n" +
 			"Installed CRD modelcaches.podserve.dev\n" +
+			"Installed CRD adapters.podserve.dev\n" +
 			"Created namespace podserve and service accounts podserve-fetch, podserve-model\n" +
 			"Saved platform settings to podserve/podserve-platform\n" +
 			"Installed the operator (podserve/podserve-operator)\n" +

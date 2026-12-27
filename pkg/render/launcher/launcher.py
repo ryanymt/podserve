@@ -1,31 +1,37 @@
-"""podserve's launcher (v0.4, P06 D10, D15, D16): the wrapper that runs vLLM in every model pod.
+"""podserve's launcher (v0.4, P06 D10, D15, D16; the adapters and the guard, v0.6, P08): the wrapper
+that runs vLLM in every model pod.
 
 It runs as `python3 -c SOURCE [--env-hash=H] [--cache-bucket=B --cache-key=K] [--read-ahead=L]
-[--snapshot] [--kind=K] -- ENGINE...`, embedded by pkg/render/launcher/launcher.go, on the standard
-library alone. Under `-c` there is no __file__ and sys.argv[0] is `-c`: the flags start at sys.argv[1].
-Before the engine starts, its port (8081) answers; the compile cache is fetched from the bucket and
-unpacked into VLLM_CACHE_ROOT (or missed, or given up) and the image's small files are read ahead,
-each within its own limit. Then the engine starts, vLLM's /health is waited for, the cache is
-stored once after a miss, the one real request of the model's kind is asked (`--kind=embed` or
-`--kind=rerank`, v0.5; without it a completion), and the start is done. With --snapshot
-(v0.4, K37) a start that wasn't a cache hit is run twice — the engine is stopped and started once
-more, so the Pod snapshot holds what a hit's start holds — and once the startup probe has seen
-/started the launcher writes to GKE's checkpoint path: the pod is saved there, or is a pod restored
-from the save. On its port it answers / for the readiness probe and the pool's health check,
-/started for the startup probe, /report for the operator and /drain, /undrain for the sleep. It
-hands the pod the engine's exit code (128 + N when a signal N killed it), restarts the engine once
-without the cache if vLLM refuses it, and forwards SIGTERM and SIGINT; before the engine has
-started, a SIGTERM ends the launcher at once with 143.
-docs/design/platform.md "The launcher" and "The compile cache" are the contract. The access token
-never reaches a log or the report.
+[--snapshot] [--kind=K] [--adapter-max-bytes=N] -- ENGINE...`, embedded by pkg/render/launcher/
+launcher.go, on the standard library alone. Under `-c` there is no __file__ and sys.argv[0] is `-c`:
+the flags start at sys.argv[1]. Before the engine starts, its port (8081) answers; the compile cache
+is fetched from the bucket and unpacked into VLLM_CACHE_ROOT (or missed, or given up) and the image's
+small files are read ahead, each within its own limit. Then the engine starts, vLLM's /health is
+waited for, the cache is stored once after a miss, the one real request of the model's kind is asked
+(`--kind=embed` or `--kind=rerank`, v0.5; without it a completion), and the start is done. With
+--snapshot (v0.4, K37) a start that wasn't a cache hit is run twice — the engine is stopped and
+started once more, so the Pod snapshot holds what a hit's start holds — and once the startup probe
+has seen /started the launcher writes to GKE's checkpoint path: the pod is saved there, or is a pod
+restored from the save. With --adapter-max-bytes (v0.6, a LoRA base) the guard is written where
+vLLM's PYTHONPATH takes it before the engine starts, and the adapters of the mounted list are
+downloaded from the bucket and loaded into vLLM before the pod is Ready; while it serves, POST
+/loras/sync makes the pod hold another list. On its port it answers / for the readiness probe and
+the pool's health check, /started for the startup probe, /report for the operator and /drain,
+/undrain for the sleep. It hands the pod the engine's exit code (128 + N when a signal N killed it),
+restarts the engine once without the cache if vLLM refuses it, and forwards SIGTERM and SIGINT;
+before the engine has started, a SIGTERM ends the launcher at once with 143.
+docs/design/platform.md "The launcher", "The compile cache" and "The launcher and the adapters" are
+the contract. The access token never reaches a log or the report.
 """
 import base64
 import gzip
+import hashlib
 import http.server
 import io
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import stat
@@ -50,6 +56,16 @@ SMALL_FILE = 1 << 20  # the read-ahead reads every regular file under one mebiby
 CHECKPOINT_PATH = os.environ.get("PODSERVE_CHECKPOINT_PATH") or "/proc/gvisor/checkpoint"
 SNAPSHOT_WAIT = float(os.environ.get("PODSERVE_SNAPSHOT_WAIT") or 60)
 BUSY_GRACE = float(os.environ.get("PODSERVE_BUSY_GRACE") or 60)  # how long an engine too busy to answer /health still counts as up
+ADAPTERS_DIR = os.environ.get("PODSERVE_ADAPTERS_DIR") or "/etc/podserve/adapters"
+LORAS_DIR = os.environ.get("PODSERVE_LORAS_DIR") or "/cache/loras"
+GUARD_DIR = os.environ.get("PODSERVE_GUARD_DIR") or "/cache/guard"
+ADAPTER_TIMEOUT = float(os.environ.get("PODSERVE_ADAPTER_TIMEOUT") or 120)  # one adapter's download
+LORA_CALL_TIMEOUT = float(os.environ.get("PODSERVE_LORA_CALL_TIMEOUT") or 60)  # one call to vLLM
+SYNC_MAX_BYTES = 64 << 10   # /loras/sync's body
+CONFIG_MAX = 1 << 20        # one adapter's adapter_config.json
+MARKER = "_PODSERVE_COMPLETE"
+CONFIG = "adapter_config.json"
+WEIGHTS = "adapter_model.safetensors"
 
 LOCK = threading.RLock()
 REPORT = {}           # the operator's report, one dict under LOCK
@@ -65,6 +81,62 @@ LAST_HEALTH = 0.0     # when the ready engine last answered (time.monotonic)
 SNAPSHOT = False      # --snapshot: the pod saves itself there, or is a pod restored from the save
 RESTARTED = True      # the snapshot's restart (step 6) is done, or no restart is owed
 STARTED_OK = False    # a GET /started has been answered 200 (the kubelet's startup probe)
+ADAPTER_MAX = 0       # --adapter-max-bytes, the largest adapter's weights; 0 is no LoRA base
+MAX_LORAS = 0         # the engine's --max-cpu-loras: at most this many adapters on a list
+ADAPTER_BUCKET = ""   # the model URI's bucket: only its models/hf/ adapters are taken
+HELD = {}             # the adapters vLLM answers for: name -> uri, under LOCK
+MAYBE = {}            # loads that got no answer and may have ended in vLLM all the same: name -> uri
+RECORDS = {}          # the report's adapters: name -> {name, uri, state, bytes, seconds, error}
+LIST = []             # the newest list taken, as (name, uri), under LOCK
+LIST_ID = 0           # the newest list taken; DONE_ID, the newest one whose pass has finished
+DONE_ID = 0
+NEW_LIST = threading.Event()   # a list is waiting for the worker
+GO = threading.Event()         # the engine is healthy: the worker may call it
+
+# The guard (D-115) is written to GUARD_DIR/podserve_guard.py, which the pod's PYTHONPATH gives vLLM
+# (`--middleware=podserve_guard.Guard`): vLLM's own adapter endpoints would let any client load a file
+# from the pod's disk or take an adapter away, so they are closed to everyone but the launcher. The
+# source is this string: the launcher is one file, and the vLLM image has nothing of ours.
+GUARD = '''"""podserve's guard (v0.6, P08 D-115): vLLM\'s adapter endpoints, closed to everyone else.
+An HTTP request whose path, percent-decoded, lower case and split at /, has a segment load_lora_adapter,
+unload_lora_adapter or adapters is answered 403 for every caller but one on 127.0.0.1 or ::1 with none of
+the forwarding headers (uvicorn takes the caller from X-Forwarded-For when the peer is on loopback, so
+the address alone proves nothing). Every other request, and every non-HTTP scope, passes unchanged."""
+import json
+from urllib.parse import unquote
+
+PATHS = {"load_lora_adapter", "unload_lora_adapter", "adapters"}
+FORWARDED = {b"x-forwarded-for", b"forwarded", b"via", b"x-real-ip", b"x-envoy-external-address"}
+LOOPBACK = {"127.0.0.1", "::1"}
+BODY = json.dumps({"error": {"message": "adapters are managed by podserve", "type": "Forbidden",
+                             "param": None, "code": 403}}, separators=(",", ":")).encode()
+
+
+class Guard:
+    """The ASGI middleware vLLM loads (`--middleware=podserve_guard.Guard`)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and self.refused(scope):
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"content-length", str(len(BODY)).encode())]})
+            await send({"type": "http.response.body", "body": BODY})
+            return
+        await self.app(scope, receive, send)
+
+    def refused(self, scope):
+        """Whether this request is one of the adapter paths from a caller that isn\'t the launcher."""
+        segments = [s.strip().lower() for s in unquote(scope.get("path") or "").split("/")]
+        if not any(s in PATHS for s in segments):
+            return False
+        client = scope.get("client") or ("", 0)
+        if client[0] not in LOOPBACK:  # no client address at all is no loopback caller either
+            return True
+        return any(name in dict(scope.get("headers") or ()) for name in FORWARDED)
+'''
 
 
 def log(what, **fields):
@@ -94,7 +166,7 @@ def parse_flags(argv):
                 usage("--snapshot given twice")
             flags["snapshot"] = True
             continue
-        for name in ("env-hash", "cache-bucket", "cache-key", "read-ahead", "kind"):
+        for name in ("env-hash", "cache-bucket", "cache-key", "read-ahead", "kind", "adapter-max-bytes"):
             prefix = "--%s=" % name
             if arg.startswith(prefix):
                 if name in flags:
@@ -114,6 +186,49 @@ def parse_flags(argv):
     if "kind" in flags and flags["kind"] not in ("embed", "rerank"):
         usage("unknown --kind '%s'" % flags["kind"])
     return flags, engine
+
+
+def take_lora(flags):
+    """--adapter-max-bytes=N turns the adapters on (v0.6): it takes the bucket (the model URI's), the
+    base's served name and --max-cpu-loras from the engine's own arguments, and all three must be
+    there. Returns whether this is a LoRA base."""
+    global ADAPTER_MAX, MAX_LORAS, ADAPTER_BUCKET
+    given = flags.get("adapter-max-bytes")
+    if given is None:
+        return False
+    try:
+        ADAPTER_MAX = int(given)
+    except ValueError:
+        usage("--adapter-max-bytes must be a whole number above 0")
+    if ADAPTER_MAX <= 0:
+        usage("--adapter-max-bytes must be a whole number above 0")
+    model = next((a for a in ENGINE_ARGV if a.startswith("gs://")), "")
+    served = next((a for a in ENGINE_ARGV if a.startswith("--served-model-name=")), "")
+    loras = next((a for a in ENGINE_ARGV if a.startswith("--max-cpu-loras=")), "")
+    if not model:
+        usage("--adapter-max-bytes needs the engine's model URI")
+    if not served:
+        usage("--adapter-max-bytes needs --served-model-name")
+    if not loras:
+        usage("--adapter-max-bytes needs --max-cpu-loras")
+    try:
+        MAX_LORAS = int(loras.split("=", 1)[1])
+    except ValueError:
+        usage("--max-cpu-loras must be a whole number")
+    ADAPTER_BUCKET = model.split("/")[2]
+    return True
+
+
+def write_guard():
+    """Writes the guard (D-115) where the pod's PYTHONPATH takes vLLM, before the engine starts: a
+    base never runs with open adapter endpoints."""
+    try:
+        os.makedirs(GUARD_DIR, exist_ok=True)
+        with open(os.path.join(GUARD_DIR, "podserve_guard.py"), "w") as f:
+            f.write(GUARD)
+    except OSError as exc:
+        sys.stderr.write("launcher: cannot write the guard: %s\n" % (str(exc) or exc.__class__.__name__))
+        sys.exit(1)
 
 
 def cache_object():
@@ -401,7 +516,7 @@ def wait_healthy(engine):
 
 
 def one_request(engine):
-    """The one real request of the model's kind (v0.5, P07 D9), retried every 0.2 s while the engine
+    """The one real request of the model's kind (v0.5, P07 D2), retried every 0.2 s while the engine
     runs; the kind's path and body are pkg/platform.ReadyRequest's. Ready is its 200."""
     path, body = {
         "": ("/v1/completions", {"model": SERVED, "prompt": "ping", "max_tokens": 1}),
@@ -422,6 +537,341 @@ def one_request(engine):
             pass
         time.sleep(0.2)
     return False
+
+
+# --- the adapters (v0.6): the mounted list, /loras/sync and the one worker that loads them --------------
+
+BAD_SHAPE = 'want {"adapters":[{"name":...,"uri":...}]}'
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+URI_RE = re.compile(r"gs://([^/]+)/models/hf/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*/[0-9a-f]{40}/")
+
+
+def bad_list(text):
+    """The first rule a list breaks, as the reason to refuse it with; None when it breaks none. One
+    broken rule refuses the whole list, and nothing changes."""
+    try:
+        body = json.loads(text)
+        ok = (isinstance(body, dict) and set(body) == {"adapters"} and isinstance(body["adapters"], list)
+              and all(isinstance(e, dict) and set(e) == {"name", "uri"} and isinstance(e["name"], str)
+                      and isinstance(e["uri"], str) for e in body["adapters"]))
+    except ValueError:
+        ok = False
+    if not ok:
+        return BAD_SHAPE
+    if len(body["adapters"]) > MAX_LORAS:
+        return "%d adapters, and the base takes %d" % (len(body["adapters"]), MAX_LORAS)
+    seen = set()
+    for e in body["adapters"]:
+        name, uri = e["name"], e["uri"]
+        if len(name) > 128 or not NAME_RE.fullmatch(name):
+            return "bad name " + json.dumps(name)
+        if name in seen or name == SERVED:
+            return "the name %s is taken" % name
+        seen.add(name)
+        matched = URI_RE.fullmatch(uri)
+        if not matched or matched.group(1) != ADAPTER_BUCKET:
+            return "bad uri " + json.dumps(uri)
+    return None
+
+
+def adapter_folder(uri):
+    """An adapter's folder: the first 20 hex characters of the SHA-256 of its uri. The name is never
+    part of a path."""
+    return os.path.join(LORAS_DIR, hashlib.sha256(uri.encode()).hexdigest()[:20])
+
+
+def install(entries):
+    """Stores a list as the newest one — the start's, or a sync's — and wakes the worker. An adapter
+    already held and listed with the same uri stays as it is, so the same list again does nothing."""
+    global LIST, LIST_ID
+    with LOCK:
+        LIST_ID += 1
+        list_id = LIST_ID
+        LIST = [(e["name"], e["uri"]) for e in entries]
+        records = {}
+        for name, uri in LIST:
+            rec = RECORDS.get(name)
+            records[name] = rec if rec and rec["uri"] == uri and rec["state"] == "loaded" else {
+                "name": name, "uri": uri, "state": "pending", "bytes": 0, "seconds": 0.0, "error": ""}
+        for name, uri in HELD.items():  # held, the list lacks it, and its unload hasn't gone through
+            if name not in records:
+                records[name] = dict(RECORDS.get(name) or {
+                    "name": name, "uri": uri, "state": "loaded", "bytes": 0, "seconds": 0.0, "error": ""})
+        RECORDS.clear()
+        RECORDS.update(records)
+    NEW_LIST.set()
+    return list_id
+
+
+def newer_list(list_id):
+    """Whether a list was taken after the pass for list_id began: the pass starts over with it."""
+    with LOCK:
+        return LIST_ID > list_id
+
+
+def drop_folder(uri):
+    """Deletes an unloaded adapter's folder, unless another adapter held, or one whose load may have
+    ended in vLLM, uses it (vLLM may still read it for a request in progress). A download's leftover
+    <FOLDER>.part goes with it."""
+    with LOCK:
+        if uri in HELD.values() or uri in MAYBE.values():
+            return
+    shutil.rmtree(adapter_folder(uri), ignore_errors=True)
+    shutil.rmtree(adapter_folder(uri) + ".part", ignore_errors=True)
+
+
+def adapter_state(name, uri, state, **fields):
+    """Records an adapter's new state and logs the change. False when a newer list has replaced it."""
+    with LOCK:
+        rec = RECORDS.get(name)
+        if rec is None or rec["uri"] != uri:
+            return False
+        rec.update(state=state, **fields)
+        shown = {"name": name, "state": rec["state"], "seconds": rec["seconds"], "error": rec["error"]}
+    log("adapter", **shown)
+    return True
+
+
+def fail_adapter(name, uri, began, reason):
+    """An adapter that won't download or load: failed, its folder gone, and the base goes on without
+    it. Every pass tries it again."""
+    adapter_state(name, uri, "failed", seconds=round(time.monotonic() - began, 2), error=reason)
+    drop_folder(uri)
+
+
+def gcs_reader(uri, name, token, deadline):
+    """Opens one adapter file, from the pod's own bucket with the pod's token, as the compile cache's
+    fetch is. A 404 is not fetched yet for the marker, <FILE> is not in the bucket for the rest."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the download passed its %g s limit" % ADAPTER_TIMEOUT)
+    quoted = urllib.parse.quote("%s%s" % (uri[len("gs://") + len(ADAPTER_BUCKET) + 1:], name), safe="")
+    url = "%s/storage/v1/b/%s/o/%s?alt=media" % (GCS_URL, urllib.parse.quote(ADAPTER_BUCKET, safe=""), quoted)
+    request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    try:
+        return urllib.request.urlopen(request, timeout=left)
+    except urllib.error.HTTPError as e:
+        try:
+            e.read()
+        finally:
+            e.close()
+        if e.code == 404:
+            raise ValueError("not fetched yet" if name == MARKER else "%s is not in the bucket" % name)
+        raise ValueError("the bucket answered %s for %s" % (e.code, name))
+
+
+def gcs_copy(response, limit, deadline, into):
+    """Reads the answer into the open file `into`, at most `limit` bytes — one past the announced
+    size, never more, so a file that lies about its size is found without being taken in — in chunks
+    of at most a mebibyte, read1 so a chunk is whatever has arrived, the deadline checked after each
+    chunk: a slow trickle cannot run past the download's limit. Returns the bytes read."""
+    total = 0
+    while total < limit:
+        if deadline - time.monotonic() <= 0:
+            raise TimeoutError("the download passed its %g s limit" % ADAPTER_TIMEOUT)
+        chunk = response.read1(min(CONFIG_MAX, limit - total))
+        if not chunk:
+            break
+        into.write(chunk)
+        total += len(chunk)
+    return total
+
+
+def fetch_adapter(uri, folder, deadline):
+    """Downloads one adapter into <FOLDER>: the completion marker, then the two files it announces,
+    each written to <FOLDER>.part as it comes, which becomes <FOLDER> when both are complete. A
+    folder already there is used as it is; a failed download leaves nothing behind. Returns the
+    weights' size."""
+    if os.path.isdir(folder):
+        return os.path.getsize(os.path.join(folder, WEIGHTS))
+    part = folder + ".part"
+    shutil.rmtree(part, ignore_errors=True)
+    os.makedirs(part)
+    try:
+        token = gcs_token()
+        with gcs_reader(uri, MARKER, token, deadline) as response:
+            marker = io.BytesIO()
+            gcs_copy(response, CONFIG_MAX + 1, deadline, marker)
+        marker = marker.getvalue()
+        if len(marker) > CONFIG_MAX:
+            raise ValueError("the completion marker is over %d bytes" % CONFIG_MAX)
+        sizes = {f.get("name"): f.get("size") for f in json.loads(marker).get("files", ()) if isinstance(f, dict)}
+        config_size, weights_size = sizes.get(CONFIG), sizes.get(WEIGHTS)
+        if weights_size is None:
+            raise ValueError(WEIGHTS + " is not in the bucket")
+        if config_size is None:
+            raise ValueError(CONFIG + " is not in the bucket")
+        if weights_size > ADAPTER_MAX:
+            raise ValueError("%s is %d bytes; the limit is %d" % (WEIGHTS, weights_size, ADAPTER_MAX))
+        if config_size > CONFIG_MAX:
+            raise ValueError("%s is %d bytes; the limit is %d" % (CONFIG, config_size, CONFIG_MAX))
+        for name, size in ((CONFIG, config_size), (WEIGHTS, weights_size)):
+            with gcs_reader(uri, name, token, deadline) as response, open(os.path.join(part, name), "wb") as f:
+                got = gcs_copy(response, size + 1, deadline, f)
+            if got != size:
+                raise ValueError("%s has %d bytes, not %d" % (name, got, size))
+        os.rename(part, folder)
+        return weights_size
+    except BaseException:
+        shutil.rmtree(part, ignore_errors=True)
+        raise
+
+
+def vllm_message(text):
+    """vLLM's own words out of its answer: the message of its {"error":{"message":...}} object, or
+    the text as it is. The words `already been loaded` are in that message too, so the load's check
+    works on it unchanged."""
+    try:
+        message = json.loads(text)["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        return text
+    return message if isinstance(message, str) and message else text
+
+
+def engine_call(path, body):
+    """One JSON POST to vLLM on loopback: (status, message), or (0, why) when no answer came."""
+    request = urllib.request.Request("http://127.0.0.1:%d%s" % (ENGINE_PORT, path),
+                                     data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=LORA_CALL_TIMEOUT) as r:
+            text = r.read().decode("utf-8", "replace")
+            return r.status, text if r.status == 200 else vllm_message(text)
+    except urllib.error.HTTPError as e:
+        try:
+            text = e.read().decode("utf-8", "replace")
+        finally:
+            e.close()
+        return e.code, vllm_message(text)
+    except Exception as exc:
+        return 0, str(exc) or exc.__class__.__name__
+
+
+def run_pass(wanted, list_id):
+    """One pass of the worker over the list `wanted` (name -> uri): each adapter held, or one whose
+    load may have ended in vLLM, that the list lacks, or has with another uri, is unloaded and its
+    folder deleted; then each adapter the list has and the pod doesn't hold is downloaded and loaded,
+    one at a time, in the list's order. Before each adapter it looks for a newer list, and starts
+    over with that one. Returns whether the pass finished: a pass that stopped for a newer list is
+    not done, and the start must not go on Ready because of it."""
+    with LOCK:
+        sitting = dict(MAYBE)  # the ones it holds, and the ones it may hold: all are unloaded as one
+        sitting.update(HELD)
+    for name, uri in sitting.items():
+        if wanted.get(name) == uri:
+            continue
+        status, text = engine_call("/v1/unload_lora_adapter", {"lora_name": name})
+        message = text or ("vLLM answered %s" % status if status else "vLLM is unreachable")
+        with LOCK:
+            rec = RECORDS.get(name)
+            done = status in (200, 404)
+            if done:
+                HELD.pop(name, None)
+                MAYBE.pop(name, None)
+                newest = dict(LIST).get(name)
+                if newest is None:  # a newer list may have taken the name back while we unloaded it
+                    RECORDS.pop(name, None)
+                else:
+                    RECORDS[name] = {"name": name, "uri": newest, "state": "pending",
+                                     "bytes": 0, "seconds": 0.0, "error": ""}
+            else:  # it stays, whatever the list now says: the record tells the old uri as loaded
+                old = rec if rec and rec["uri"] == uri else None
+                RECORDS[name] = {"name": name, "uri": uri, "state": "loaded",
+                                 "bytes": old["bytes"] if old else 0,
+                                 "seconds": old["seconds"] if old else 0.0,
+                                 "error": message}
+        if done:
+            drop_folder(uri)
+            log("adapter", name=name, state="unloaded", seconds=0.0, error="")
+        else:  # the report says loaded, with the error, and the next pass tries again
+            log("adapter", name=name, state="loaded", seconds=0.0, error=message)
+    for name, uri in wanted.items():
+        if newer_list(list_id):
+            return False
+        with LOCK:
+            if HELD.get(name):  # still held, whatever uri: its unload didn't go through, not this pass
+                continue
+            unsure = MAYBE.get(name)
+            if unsure is not None and unsure != uri:  # its unload failed: not this pass
+                continue
+        began = time.monotonic()
+        if not adapter_state(name, uri, "loading", bytes=0, seconds=0.0, error=""):
+            continue  # a newer list took the name while this pass was unloading
+        try:
+            size = fetch_adapter(uri, adapter_folder(uri), began + ADAPTER_TIMEOUT)
+            status, text = engine_call("/v1/load_lora_adapter", {"lora_name": name, "lora_path": adapter_folder(uri)})
+        except Exception as exc:
+            fail_adapter(name, uri, began, str(exc) or exc.__class__.__name__)
+            continue
+        with LOCK:
+            loaded = status == 200 or (status == 400 and "already been loaded" in text)
+            if loaded:  # a call that timed out here and ended there counts too
+                HELD[name] = uri
+                MAYBE.pop(name, None)
+            elif status == 0:  # no answer: it may have ended in vLLM; the next pass settles it
+                MAYBE[name] = uri
+            else:  # vLLM answered, so it is not loaded: forget it
+                HELD.pop(name, None)
+                MAYBE.pop(name, None)
+        if loaded:
+            adapter_state(name, uri, "loaded", bytes=size,
+                          seconds=round(time.monotonic() - began, 2), error="")
+        elif status == 0:  # no answer: failed, but the folder stays — vLLM may be reading it
+            adapter_state(name, uri, "failed", seconds=round(time.monotonic() - began, 2),
+                          error=text or "vLLM is unreachable")
+        else:
+            fail_adapter(name, uri, began, text or ("vLLM answered %s" % status if status else "vLLM is unreachable"))
+    return True
+
+
+def work():
+    """The one worker that loads: it takes the newest list and runs a pass, the start's included, so
+    two loads never run at once. It waits for the engine to be healthy first: a sync that comes
+    before that is kept for the start. Only a finished pass is done: one that stopped for a newer
+    list is not, so the start waits for the newest list's own pass."""
+    global DONE_ID
+    GO.wait()
+    while True:
+        NEW_LIST.wait()
+        NEW_LIST.clear()
+        with LOCK:
+            wanted, list_id = dict(LIST), LIST_ID
+        try:
+            finished = run_pass(wanted, list_id)
+        except Exception as exc:  # the worker never dies, and a pass that raised is finished
+            log("adapter", state="worker", error=str(exc) or exc.__class__.__name__)
+            finished = True
+        if finished:
+            with LOCK:
+                DONE_ID = max(DONE_ID, list_id)
+
+
+def start_adapters():
+    """The start's adapters, between steps 5 and 9: the mounted list, or a sync's when one came
+    first. The start goes on when the newest list's pass is done, every adapter on it loaded or
+    failed — a failed one never fails the base. A missing file is an empty list; one that breaks the
+    rules is logged and counts as empty."""
+    try:
+        with open(os.path.join(ADAPTERS_DIR, "adapters.json"), "rb") as f:
+            text = f.read(1 << 20).decode("utf-8", "replace")
+    except OSError:
+        entries = []
+    else:
+        reason = bad_list(text)
+        if reason:
+            log("launcher", state="bad adapters list", error=reason)
+            entries = []
+        else:
+            entries = json.loads(text)["adapters"]
+    with LOCK:
+        if not LIST_ID:
+            install(entries)
+    GO.set()
+    while True:
+        with LOCK:
+            if DONE_ID >= LIST_ID:
+                return
+        time.sleep(0.05)
 
 
 def on_signal(num, _frame):
@@ -550,13 +1000,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.answer(code, (word + "\n").encode())
 
     def _body(self):
-        """Reads what the request carries, so a kept-alive connection stays in step."""
+        """Reads what the request carries (up to a mebibyte), so a kept-alive connection stays in step."""
         try:
             length = min(int(self.headers.get("Content-Length") or 0), 1 << 20)
         except ValueError:
             length = 0
         if length > 0:
-            self.rfile.read(length)
+            return self.rfile.read(length)
+        return b""
 
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
@@ -570,7 +1021,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.text(503, "draining")
             if not engine["ready"]:
                 return self.text(503, "starting")
-            return self.text(200, "ok") if engine_up() else self.text(503, "unhealthy")
+            healthy = engine_up()  # it may take seconds
+            with LOCK:  # a signal or a drain that landed while it was asked fails the answer here
+                if REPORT["engine"]["terminating"]:
+                    return self.text(503, "terminating")
+                if REPORT["engine"]["draining"]:
+                    return self.text(503, "draining")
+            return self.text(200, "ok") if healthy else self.text(503, "unhealthy")
         if path == "/started":
             ok = started_ok()
             if ok:
@@ -581,15 +1038,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 snapshot = dict(REPORT)
                 snapshot["engine"] = dict(REPORT["engine"])
                 snapshot["engine"]["started"] = started_ok()
+                if ADAPTER_MAX:
+                    snapshot["adapters"] = [dict(r) for _, r in sorted(RECORDS.items())]
                 body = json.dumps(snapshot, separators=(",", ":")).encode()
             return self.answer(200, body)
+        if path == "/loras/sync":
+            return self.text(405 if ADAPTER_MAX else 404, "method not allowed" if ADAPTER_MAX else "not found")
         if path in ("/drain", "/undrain"):
             return self.text(405, "method not allowed")
         return self.text(404, "not found")
 
+    def loras_sync(self, body):
+        """POST /loras/sync (v0.6): takes a list, stores it as the newest and wakes the worker, which
+        makes the pod hold it. It answers at once; the report says what the pod holds."""
+        if not ADAPTER_MAX:
+            return self.text(404, "not found")
+        given = self.headers.get("Content-Length")
+        try:
+            length = int(given)
+        except (TypeError, ValueError):
+            length = None
+        if given is None or length is None or length > SYNC_MAX_BYTES:
+            return self.text(413, "too large")
+        reason = bad_list(body.decode("utf-8", "replace"))
+        if reason:
+            log("adapter", state="refused", error=reason)
+            return self.text(400, reason)
+        install(json.loads(body)["adapters"])
+        return self.text(200, "ok")
+
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        self._body()
+        body = self._body()
+        if path == "/loras/sync":
+            return self.loras_sync(body)
         if path in ("/drain", "/undrain"):
             with LOCK:
                 REPORT["engine"]["draining"] = path == "/drain"
@@ -631,6 +1113,7 @@ def main():
             ENGINE_PORT = int(arg.split("=", 1)[1])
         elif arg.startswith("--served-model-name="):
             SERVED = arg.split("=", 1)[1]
+    lora = take_lora(flags)  # a usage error exits here, before the port answers
     ROOT = os.environ.get("VLLM_CACHE_ROOT", "")
     BUCKET, KEY = flags.get("cache-bucket", ""), flags.get("cache-key", "")
     KIND = flags.get("kind", "")
@@ -644,9 +1127,16 @@ def main():
         "snapshot": {"state": "waiting" if SNAPSHOT else "off", "seconds": 0.0, "error": ""},
         "engine": {"starts": 0, "started": False, "ready": False, "draining": False, "terminating": False},
     }
+    if lora:
+        REPORT["adapters"] = []
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     serve()
+    # With the adapters on, the guard is written before any engine starts (a base never runs with
+    # open adapter endpoints), and the worker takes the lists the mounted file and /loras/sync give it.
+    if lora:
+        write_guard()
+        threading.Thread(target=work, name="adapters", daemon=True).start()
 
     # The compile cache and the read-ahead run together, each within its own limit.
     now = time.monotonic()
@@ -701,8 +1191,11 @@ def main():
                 engine.wait()
                 restarted = True
                 continue
-            # The save (step 8) waits for the startup probe's 200; then the one real request
-            # (step 9) turns the pod Ready.
+            # The adapters (v0.6, between steps 5 and 9) are loaded before the pod is Ready; then the
+            # save (step 8) waits for the startup probe's 200, and the one real request (step 9)
+            # turns the pod Ready.
+            if lora:
+                start_adapters()
             if SNAPSHOT:
                 snapshot_save()
             if not one_request(engine):
@@ -711,7 +1204,10 @@ def main():
                 LAST_HEALTH = time.monotonic()  # it has just answered a real request
                 REPORT["engine"]["ready"] = True
             log("launcher", state="ready", starts=REPORT["engine"]["starts"])
-            engine.wait()
+            while engine.poll() is None:
+                # Not engine.wait(): a signal that lands just as the main thread enters that call is only
+                # noted, and its handler wouldn't run until the engine exits. The pod would ignore its SIGTERM.
+                time.sleep(0.2)
             break
         with LOCK:
             state = REPORT["compileCache"]["state"]

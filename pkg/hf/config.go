@@ -51,6 +51,7 @@ func ParseConfig(data []byte) (*profile.Config, error) {
 		Dtype:                 str("dtype", "torch_dtype"),
 		KVLoraRank:            num("kv_lora_rank"),
 		QKRopeHeadDim:         num("qk_rope_head_dim"),
+		IntermediateSize:      num("intermediate_size"),
 	}
 	if archs, ok := top["architectures"].([]any); ok {
 		for _, a := range archs {

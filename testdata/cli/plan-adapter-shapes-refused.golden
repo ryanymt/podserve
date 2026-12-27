@@ -1,0 +1,5 @@
+args: ["plan", "hf://koiralasmn/askdafa-qwen3-8b-lora", "--base", "hf://unsloth/Meta-Llama-3.1-8B-Instruct", "--allow-base-mismatch"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve koiralasmn/askdafa-qwen3-8b-lora: its tensor base_model.model.model.layers.0.mlp.down_proj.lora_A.weight is [16, 12288], and unsloth/Meta-Llama-3.1-8B-Instruct needs [r, 14336] (ADAPTER_SHAPE_MISMATCH)

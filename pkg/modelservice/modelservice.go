@@ -43,12 +43,19 @@ func Catalog() (profile.Catalog, profile.Architectures, error) {
 	if err != nil {
 		return profile.Catalog{}, nil, err
 	}
-	archs, err := profile.LoadArchitectures(catalog.VLLMArchitectures, catalog.KindsYAML)
+	lora, err := LoRARules()
+	if err != nil {
+		return profile.Catalog{}, nil, err
+	}
+	archs, err := profile.LoadArchitectures(catalog.VLLMArchitectures, catalog.KindsYAML, lora)
 	if err != nil {
 		return profile.Catalog{}, nil, err
 	}
 	return cat, archs, nil
 }
+
+// LoRARules parses the embedded rules for LoRA adapters (v0.6), which profile.CheckAdapter takes.
+func LoRARules() (profile.LoRARules, error) { return profile.LoadLoRARules(catalog.VLLMLoRA) }
 
 // Plan resolves revision on the Hub and plans a profile for it. A refusal by the settings engine
 // comes back as ref, not as an error; the Hub's errors (hf.ErrNotFound, hf.ErrAccessDenied, others)
@@ -72,6 +79,85 @@ func Plan(ctx context.Context, hub Hub, repo, revision string, req profile.Reque
 		return m, profile.Result{}, &Refusal{Code: string(r.Code), Message: r.Message}, nil
 	}
 	return m, res, nil, nil
+}
+
+// CheckAdapter reads one adapter revision and checks it against its base (v0.6, P08 D-117, D-118;
+// pkg/modelservice/adapter.go): the reading `plan` and the operator's pass share, on top of
+// profile.CheckAdapter's pure check, which answers against the embedded catalogue. ref is its
+// *profile.Refusal; err is a Hub error (*RepoError, naming the repo it was about) or ErrNoBase.
+// a is what was read, with Repo always set, so the caller can name the adapter beside a refusal.
+func CheckAdapter(ctx context.Context, hub Hub, c AdapterCheck) (a profile.Adapter, res profile.AdapterResult, ref *Refusal, err error) {
+	// 1. The Hub must read adapters too. Anything else is a bug in the caller, never an answer of
+	// the Hub's.
+	reader, ok := hub.(AdapterHub)
+	if !ok {
+		return a, res, nil, fmt.Errorf("the Hub %T does not read adapters: it is not an AdapterHub", hub)
+	}
+	// 2. The adapter, at the revision given, else main. Its Repo is always the caller's, so the
+	// caller can name the adapter beside a refusal too.
+	rev := revisionOrMain(c.Revision)
+	a, err = reader.Adapter(ctx, c.Repo, rev)
+	if a.Repo == "" {
+		a.Repo = c.Repo
+	}
+	if err != nil {
+		if ref = refusal(err); ref != nil {
+			return a, res, ref, nil
+		}
+		return a, res, nil, &RepoError{Repo: c.Repo, Revision: rev, Err: err}
+	}
+
+	// 3. The base: the one asked for, else the repo the adapter names, both at the revision given or
+	// main. An adapter with no config is refused before the base is read: the check's first two
+	// checks never read it, so an empty base stands in.
+	base := profile.Model{}
+	if a.Config != nil {
+		name, baseRev := c.Base, revisionOrMain(c.BaseRevision)
+		if name == "" {
+			if name = a.NamedBase(); name == "" {
+				return a, res, nil, ErrNoBase
+			}
+		}
+		// 4. The base. Its errors name it, since a check reads two repositories.
+		if base, err = hub.Model(ctx, name, baseRev); err != nil {
+			return a, res, nil, &RepoError{Repo: name, Revision: baseRev, Err: err}
+		}
+	}
+
+	// 5. The check itself.
+	_, archs, err := Catalog()
+	if err != nil {
+		return a, res, nil, err
+	}
+	rules, err := LoRARules()
+	if err != nil {
+		return a, res, nil, err
+	}
+	res, err = profile.CheckAdapter(a, base, c.Request, archs, rules)
+	if err != nil {
+		if ref = refusal(err); ref != nil {
+			return a, res, ref, nil
+		}
+		return a, res, nil, err
+	}
+	return a, res, nil, nil
+}
+
+// refusal is a *profile.Refusal an error carries, as the caller's refusal, or nil for anything else.
+func refusal(err error) *Refusal {
+	var r *profile.Refusal
+	if errors.As(err, &r) {
+		return &Refusal{Code: string(r.Code), Message: r.Message}
+	}
+	return nil
+}
+
+// revisionOrMain is the revision to read: the one given, else main.
+func revisionOrMain(s string) string {
+	if s == "" {
+		return "main"
+	}
+	return s
 }
 
 // NotDeployable is the refusal for a profile podserve can't deploy (only nvidia-l4 in v0.1 and v0.2),
@@ -123,9 +209,10 @@ func SnapshotsRefusal(ms *v1alpha1.ModelService, res profile.Result) *Refusal {
 
 // RequestFor is the settings engine's request for a defaulted ModelService: its accelerator and
 // engine fields, the task it asks for, whether the spec sets tool calling itself (so podserve picks
-// no parser of its own), and whether a Hub token is available.
+// no parser of its own), whether a Hub token is available, and the adapter slots spec.lora asks for
+// (nil without it).
 func RequestFor(ms *v1alpha1.ModelService, hasToken bool) profile.Request {
-	return profile.Request{
+	req := profile.Request{
 		GPUType:          ms.Spec.Accelerator.Type,
 		GPUCount:         int(ms.Spec.Accelerator.Count),
 		MaxModelLen:      int(ms.Spec.Engine.MaxModelLen),
@@ -134,6 +221,10 @@ func RequestFor(ms *v1alpha1.ModelService, hasToken bool) profile.Request {
 		Task:             string(ms.Spec.Model.Task),
 		NoToolParser:     v1alpha1.SetsToolCalling(ms),
 	}
+	if ms.Spec.LoRA != nil {
+		req.LoRA = &profile.LoRALimits{MaxLoras: int(ms.Spec.LoRA.MaxLoras), MaxLoraRank: int(ms.Spec.LoRA.MaxLoraRank)}
+	}
+	return req
 }
 
 // ProfileStatus is a chosen profile as the ModelService status records it. A Result without a kind

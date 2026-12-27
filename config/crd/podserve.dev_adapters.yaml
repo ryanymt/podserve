@@ -1,0 +1,160 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.1
+  name: adapters.podserve.dev
+spec:
+  group: podserve.dev
+  names:
+    categories:
+    - podserve
+    kind: Adapter
+    listKind: AdapterList
+    plural: adapters
+    shortNames:
+    - lora
+    singular: adapter
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.source
+      name: Adapter
+      type: string
+    - jsonPath: .spec.base
+      name: Base
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Adapter asks podserve to serve one LoRA adapter from the Hugging Face Hub on a ModelService that has
+          spec.lora. Adding, changing or deleting one never restarts the base's pods.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: AdapterSpec is what the user asks for.
+            properties:
+              allowBaseMismatch:
+                description: |-
+                  AllowBaseMismatch serves the adapter though its config and card name another base model. The shapes
+                  of its weights must fit the base all the same (D-117).
+                type: boolean
+              base:
+                description: |-
+                  Base is the name of the ModelService that serves the adapter. It needs spec.lora, and it can't be changed:
+                  a new base is a new Adapter.
+                maxLength: 40
+                pattern: ^[a-z]([-a-z0-9]*[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: 'base can''t be changed: delete the Adapter and create
+                    it again'
+                  rule: self == oldSelf
+              revision:
+                default: main
+                description: |-
+                  Revision is a branch, tag or commit SHA. podserve resolves it to a commit SHA and records that in
+                  status.resolvedRevision.
+                maxLength: 128
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._/-]*$
+                type: string
+              servedModelName:
+                description: ServedModelName is the name clients send as `model`.
+                  Defaults to the adapter's repo id.
+                maxLength: 128
+                pattern: ^[A-Za-z0-9][A-Za-z0-9._/-]*$
+                type: string
+              source:
+                description: Source is the adapter's repo, hf://ORG/ADAPTER.
+                maxLength: 200
+                pattern: ^hf://[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$
+                type: string
+            required:
+            - base
+            - source
+            type: object
+          status:
+            description: AdapterStatus is written by the operator only, through the
+              /status subresource.
+            properties:
+              message:
+                description: Message is Reason in one sentence.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation this status
+                  describes.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is the lifecycle phase.
+                enum:
+                - Pending
+                - Caching
+                - Loading
+                - Ready
+                - Idle
+                - Failed
+                type: string
+              pods:
+                description: Pods are the names of the base's Ready pods that hold
+                  the adapter, sorted.
+                items:
+                  type: string
+                maxItems: 8
+                type: array
+              rank:
+                description: 'Rank is the adapter''s effective rank: the largest of
+                  its r and its rank_pattern.'
+                format: int32
+                type: integer
+              reason:
+                description: Reason is why the Adapter waits or failed (docs/design/operator.md,
+                  "Adapters"); "" for none.
+                type: string
+              resolvedRevision:
+                description: ResolvedRevision is the commit SHA spec.revision resolved
+                  to.
+                type: string
+              restartedAt:
+                description: RestartedAt is the podserve.dev/restarted-at annotation
+                  value this status describes; "" for none.
+                type: string
+              sizeBytes:
+                description: SizeBytes is the size of the adapter's weights file.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

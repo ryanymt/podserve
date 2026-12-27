@@ -1,5 +1,81 @@
 # Changelog
 
+## v0.6.0
+
+One base model now serves many LoRA adapters, each under its own model name on the same endpoint. Adapters come and go while the base runs: none
+of its pods restarts, and no open answer is cut. `podserve plan` checks an adapter before anything is created. Upgrading restarts every running model
+once, and needs `podserve init` again (see below).
+
+### Measured
+
+On one install in us-central1, on on-demand L4s, one run each. The base is Qwen3-8B on one L4, but for the two-pod test.
+
+| What | Result |
+|---|---|
+| `podserve deploy` of an adapter (175 to 227 MB), command to Ready | 37 to 52 s, about 40 s of it the copy from Hugging Face; loading takes a pod 2 to 3 s |
+| Adding one adapter and deleting another under three clients' streams of nearly 4 minutes each | 12 of 12 answers whole, one of them on the deleted adapter; no pod restarted |
+| A new adapter's name while it loads | podserve's 404, then `model_not_ready`, then its own answers |
+| Four adapters on two pods with one slot each, long answers open on two of them | 96 of 96 short requests went to the pod already running their adapter, the slowest in 1.2 s |
+| A request for an adapter whose base sleeps, to its answer | 4:33, on a new node |
+| What LoRA costs the base, at the defaults | room for 14,272 tokens instead of 21,392, and about 5 % of its throughput |
+
+Five adapters ran beside Qwen3-8B and Llama 3.1 8B. [docs/support-matrix.md](docs/support-matrix.md#lora-adapters) names them.
+
+### Added
+
+- **LoRA adapters.** Deploy a text model with `--lora` (or `spec.lora`), then each adapter with
+  `podserve deploy hf://ORG/ADAPTER --base NAME`. Clients name the adapter in `model`, as they name a model. `/v1/models` lists each adapter with
+  its base as `parent`.
+- **`Adapter`, a second kind of object** (`adapters.podserve.dev`), for `kubectl apply` and GitOps. `podserve list`, `status` and `delete` know both kinds.
+- **The adapters of a base share its GPU.** By default a base holds up to 8 (`--max-cpu-loras`), uses 4 in one batch (`--max-loras`), and takes ranks up
+  to 32 (`--max-lora-rank`). `podserve plan --lora` shows the memory this sets aside, and the shorter context that is left: Qwen3-8B on one L4 has
+  11,264 tokens with LoRA on, and 18,432 without.
+- **Requests go to the pod that has the adapter loaded.** With several pods and few slots, the endpoint picker prefers a pod that already runs the
+  adapter a request names.
+- **Sleep, wake and scale work as before.** An adapter deployed on a sleeping base doesn't wake it; a request for either does. A pod
+  that starts loads every adapter before it takes requests.
+- **`podserve plan` checks an adapter:** `podserve plan hf://ORG/ADAPTER` reads its files and prints its base, rank, size and the layers it changes, or why
+  podserve can't serve it. [docs/support-matrix.md](docs/support-matrix.md#lora-adapters) lists the bases and the refusals.
+
+### Changed
+
+- **`podserve plan` on an adapter used to refuse it** with `LORA_ADAPTER`, exit 3. It now checks it, and exits 0 when it can be served. `podserve deploy` of an
+  adapter without `--base` is still refused.
+- **podserve owns vLLM's LoRA arguments and `--middleware`.** A spec whose `spec.engine.extraArgs` sets one is refused, in the `--no-` form too:
+  `--enable-lora`, `--max-loras`, `--max-lora-rank`, `--max-cpu-loras`, `--lora-modules`, `--lora-dtype`, `--lora-target-modules`,
+  `--default-mm-loras`, `--max-lora-cls-labels`, `--fully-sharded-loras`, `--specialize-active-lora`, `--enable-tower-connector-lora`,
+  `--enable-mixed-moe-lora-format`, `--enable-moe-shared-loras`, `--middleware`.
+- **New refusals, each with its own message:** a LoRA base that is a vision, embedding, reranker or mixture-of-experts model, is quantised in any format but FP8, or
+  needs more than one GPU; `--lora` with `--snapshots`; and an adapter that isn't LoRA, was made on another base, doesn't fit its shapes, has a rank above the
+  base's limit, changes modules vLLM can't, or has no safetensors file.
+- **vLLM's own endpoints for loading adapters are closed** at the gateway and in the pod. Models only read adapters from podserve's bucket.
+- **`/metrics` and `/v1/models` through the gateway never reach a model,** whatever headers a client sends. `/v1/models` is podserve's own list, and `/metrics` is a 404.
+
+### Fixed
+
+- **A model's pod could miss its signal to stop** if it came at just the wrong moment while vLLM was running, and was then killed with its answers still open. It now
+  notices within 0.2 seconds.
+
+### Known limit
+
+- **Adding or deleting a whole model can still cut answers of other models.** We found the cause: the load balancer closes open streams when a route gains or
+  loses an InferencePool, two to five minutes after the change, and podserve can't avoid it. Adding or deleting an *adapter* changes no route, so
+  it doesn't. A client should check that an answer is complete, and retry.
+
+### Upgrading from v0.5.0
+
+1. **Check your specs first.** v0.6.0 stops a model whose `spec.engine.extraArgs` sets an argument it now owns. This names each one:
+   ```bash
+   kubectl -n podserve get modelservices -o json | jq -r '.items[] | select([.spec.engine.extraArgs[]? | test("lora|moe|^--middleware")] | any) | .metadata.name'
+   ```
+   Take the argument out first. If it was there to serve adapters, use `--lora` and `podserve deploy --base` after the upgrade.
+2. Check out v0.6.0 of this repository, build the CLI, and use only that one from then on.
+3. `terraform -chdir=deploy/terraform apply`: only a variable's description changed, so it has nothing to do on a v0.5.0 platform.
+4. **`./podserve init --config platform.json` again, from the checkout's root.** It installs the `Adapter` resource, which the new operator needs, and then the operator.
+
+**Every running model restarts once** with the new operator, since its pod has a new launcher: a model on one GPU doesn't answer for the minutes its start takes.
+Nothing else about a model without `--lora` changes.
+
 ## v0.5.0
 
 podserve serves more than text models. The same `podserve deploy` now takes vision models (an image with the question),

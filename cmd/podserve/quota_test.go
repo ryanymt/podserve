@@ -211,7 +211,7 @@ func TestPlanQuotaJSON(t *testing.T) {
 func TestPlanRefusalRunsNoGcloud(t *testing.T) {
 	for _, args := range [][]string{
 		{"plan", "hf://openai/whisper-large-v3-turbo"},
-		{"plan", "hf://llamafactory/tiny-random-Llama-3-lora", "-o", "json"},
+		{"plan", "hf://llamafactory/tiny-random-Llama-3-lora", "--base", "hf://Qwen/Qwen3-8B", "-o", "json"},
 	} {
 		e := newEnv(t, false)
 		if code := e.run(args...); code != 3 {

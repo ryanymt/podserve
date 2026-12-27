@@ -36,7 +36,8 @@ type infoResponse struct {
 	Gated       any    `json:"gated"` // false, "auto" or "manual"
 	PipelineTag string `json:"pipeline_tag"`
 	CardData    struct {
-		License string `json:"license"`
+		License   string `json:"license"`
+		BaseModel any    `json:"base_model"` // a string or a list (v0.6); read by Adapter, ignored by Model
 	} `json:"cardData"`
 	Siblings []struct {
 		RFilename string `json:"rfilename"`
@@ -88,11 +89,15 @@ func (c *Client) Model(ctx context.Context, repo, revision string) (profile.Mode
 	return m, nil
 }
 
+// infoPath is the model-info endpoint for one revision. The revision is one path segment, so a "/" in it
+// (refs/pr/1, release/v2) must be escaped; the repo id keeps its own "/".
+func infoPath(repo, revision string) string {
+	return "/api/models/" + repo + "/revision/" + url.PathEscape(revision) + "?blobs=true"
+}
+
 // modelInfo resolves revision and returns the trimmed model-info response.
 func (c *Client) modelInfo(ctx context.Context, repo, revision string) (*infoResponse, error) {
-	// The revision is one path segment, so a "/" in it (refs/pr/1, release/v2) must be escaped; the
-	// repo id keeps its own "/".
-	path := "/api/models/" + repo + "/revision/" + url.PathEscape(revision) + "?blobs=true"
+	path := infoPath(repo, revision)
 	status, body, err := c.get(ctx, path)
 	if err != nil {
 		return nil, err
@@ -296,14 +301,24 @@ func (c *Client) readExtras(ctx context.Context, repo, sha string, m *profile.Mo
 	return nil
 }
 
-// get issues GET BaseURL+path (with the token, if any) and returns the status and body.
-func (c *Client) get(ctx context.Context, path string) (int, []byte, error) {
+// newRequest is a GET of BaseURL+path (with the token, if any), for get and for the ranged request
+// adapter.go makes.
+func (c *Client) newRequest(ctx context.Context, path string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.BaseURL, "/")+path, nil)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	return req, nil
+}
+
+// get issues GET BaseURL+path (with the token, if any) and returns the status and body.
+func (c *Client) get(ctx context.Context, path string) (int, []byte, error) {
+	req, err := c.newRequest(ctx, path)
+	if err != nil {
+		return 0, nil, err
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -319,7 +334,7 @@ func (c *Client) get(ctx context.Context, path string) (int, []byte, error) {
 
 // FetchExtraFiles are the files of m's subfolders the fetch Job copies beside the top-level ones: the
 // Pooling module's settings, when modules.json names a plain folder for them and the revision lists the file
-// (v0.5, P07 D4; docs/design/platform.md "The fetch Job interface"). nil for a model without them.
+// (v0.5, P07 D2; docs/design/platform.md "The fetch Job interface"). nil for a model without them.
 func FetchExtraFiles(m profile.Model) []string {
 	mod, ok := profile.PoolingModule(m.Modules)
 	name := mod.ConfigFile()

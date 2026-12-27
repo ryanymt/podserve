@@ -23,7 +23,8 @@ type Info struct {
 	Gated       any    `json:"gated"` // false, "auto" or "manual"
 	PipelineTag string `json:"pipeline_tag"`
 	CardData    struct {
-		License string `json:"license"`
+		License   string `json:"license"`
+		BaseModel any    `json:"base_model"` // a string or a list (v0.6)
 	} `json:"cardData"`
 	Siblings []struct {
 		RFilename string `json:"rfilename"`
@@ -51,6 +52,10 @@ type Fixture struct {
 	// chat_template.jinja, modules.json, sentence_bert_config.json and a Pooling module's config.json. A
 	// file the repo lists and Extra lacks wasn't recorded; the fakes answer 404 for it, as for a missing one.
 	Extra map[string][]byte
+	// AdapterConfigJSON and AdapterHeader are a LoRA adapter's (v0.6, P08 T2): adapter_config.json, and the
+	// header of adapter_model.safetensors as {"NAME": {"dtype", "shape"}}. nil for any other repo.
+	AdapterConfigJSON []byte
+	AdapterHeader     []byte
 }
 
 // optional are Extra's names at the top of a repo.
@@ -100,6 +105,12 @@ func Load(repo string) (*Fixture, error) {
 	}
 	if b, err := os.ReadFile(filepath.Join(d, "index.json")); err == nil {
 		f.IndexJSON = b
+	}
+	if b, err := os.ReadFile(filepath.Join(d, "adapter_config.json")); err == nil {
+		f.AdapterConfigJSON = b
+	}
+	if b, err := os.ReadFile(filepath.Join(d, "adapter_header.json")); err == nil {
+		f.AdapterHeader = b
 	}
 	f.Extra = map[string][]byte{}
 	names := append([]string{}, optional...)
@@ -298,6 +309,7 @@ func ParseConfig(data []byte) (*profile.Config, error) {
 		Dtype:                 str("dtype", "torch_dtype"),
 		KVLoraRank:            num("kv_lora_rank"),
 		QKRopeHeadDim:         num("qk_rope_head_dim"),
+		IntermediateSize:      num("intermediate_size"),
 	}
 	if archs, ok := top["architectures"].([]any); ok {
 		for _, a := range archs {

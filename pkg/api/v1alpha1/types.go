@@ -61,12 +61,15 @@ type ModelServiceList struct {
 // ModelServiceSpec is what the user asks for. Everything except model.source has a default.
 //
 // The API server applies the rules below, and those on AutoscalingSpec and AcceleratorSpec, to every
-// write from v0.5 (P07 D10), so `kubectl` gets a bad combination refused at once. Validate has the same
+// write from v0.5 (P07 T2), so `kubectl` gets a bad combination refused at once. Validate has the same
 // rules, and more: the CEL ones are guarded with has(), because an object can reach them without the
 // defaults.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.snapshots) || !self.snapshots || !has(self.accelerator) || !has(self.accelerator.count) || self.accelerator.count <= 1",message="spec.snapshots needs one GPU: GKE can't snapshot a model on more than one"
 // +kubebuilder:validation:XValidation:rule="!has(self.snapshots) || !self.snapshots || !has(self.model.task) || !(self.model.task in ['embed', 'rerank'])",message="spec.snapshots is for a text-generation model: spec.model.task must not be embed or rerank"
+// +kubebuilder:validation:XValidation:rule="!has(self.lora) || !has(self.snapshots) || !self.snapshots",message="spec.lora can't be used with spec.snapshots"
+// +kubebuilder:validation:XValidation:rule="!has(self.lora) || !has(self.accelerator) || !has(self.accelerator.count) || self.accelerator.count <= 1",message="spec.lora needs one GPU"
+// +kubebuilder:validation:XValidation:rule="!has(self.lora) || !has(self.model.task) || !(self.model.task in ['embed', 'rerank'])",message="spec.lora is for a text-generation model: spec.model.task must not be embed or rerank"
 type ModelServiceSpec struct {
 	// Model is the Hugging Face model to serve.
 	Model ModelSource `json:"model"`
@@ -106,6 +109,11 @@ type ModelServiceSpec struct {
 	// runs under GKE Sandbox (gVisor) and is Guaranteed (docs/design/platform.md "Pod snapshots").
 	// +optional
 	Snapshots *bool `json:"snapshots,omitempty"`
+
+	// LoRA lets the model serve LoRA adapters, each an Adapter naming this model as its base (v0.6,
+	// P08 D-112, D-119). Only for an unquantised or FP8 text model on one GPU without snapshots (D-120).
+	// +optional
+	LoRA *LoRASpec `json:"lora,omitempty"`
 }
 
 // AutoscalingSpec bounds the serving pods of a model that scales with its traffic (P05 D4).
@@ -161,7 +169,7 @@ type ModelSource struct {
 	// +optional
 	Revision string `json:"revision,omitempty"`
 
-	// Task says what the model is for, when the Hub's pipeline tag is wrong or missing (v0.5, P07 D1):
+	// Task says what the model is for, when the Hub's pipeline tag is wrong or missing (v0.5, P07 D2):
 	// auto (decide from the model), generate, embed or rerank. It never overrides the architecture: a
 	// task the architecture can't do is refused (docs/design/profile.md "Detecting the kind").
 	// +kubebuilder:default=auto
@@ -312,7 +320,7 @@ type ModelServiceStatus struct {
 	// +optional
 	CacheKey string `json:"cacheKey,omitempty"`
 
-	// KVCache is the engine's real KV cache (v0.5, P07 D9), which Profile only estimates: read from
+	// KVCache is the engine's real KV cache (v0.5, P07 D8), which Profile only estimates: read from
 	// vLLM's own metrics once per attempt. Absent until it has been read, and in a status v0.4 wrote.
 	// +optional
 	KVCache *KVCacheStatus `json:"kvCache,omitempty"`
@@ -539,7 +547,7 @@ type ProfileStatus struct {
 	// TokenCapacity is how many tokens of KV cache fit.
 	TokenCapacity int64 `json:"tokenCapacity"`
 
-	// Kind is what the model is served as (v0.5, P07 D1): text, vision, embed or rerank. Absent in a
+	// Kind is what the model is served as (v0.5, P07 D2): text, vision, embed or rerank. Absent in a
 	// status v0.4 wrote, which served text only.
 	// +kubebuilder:validation:Enum=text;vision;embed;rerank
 	// +optional

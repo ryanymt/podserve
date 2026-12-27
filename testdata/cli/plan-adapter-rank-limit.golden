@@ -1,0 +1,9 @@
+args: ["plan", "hf://YixuanEvenXu/Qwen3-8B-HIP-adapter", "--max-lora-rank", "128"]
+exit: 0
+--- stdout
+Adapter:      YixuanEvenXu/Qwen3-8B-HIP-adapter @ aabed4b21bcb (apache-2.0)
+Base:         Qwen/Qwen3-8B
+Rank:         128 (limit 128)
+Changes:      down_proj, gate_proj, k_proj, o_proj, q_proj, up_proj, v_proj on 36 layers
+Weights:      1.3 GiB
+--- stderr

@@ -1,0 +1,9 @@
+args: ["plan", "hf://Sauers/Qwen3-8B-tawny-owl-128-neurons"]
+exit: 0
+--- stdout
+Adapter:      Sauers/Qwen3-8B-tawny-owl-128-neurons @ 620d13b2ae1d (apache-2.0)
+Base:         Qwen/Qwen3-8B
+Rank:         32 (limit 32)
+Changes:      down_proj, gate_proj, up_proj on 36 layers
+Weights:      216.0 MiB
+--- stderr

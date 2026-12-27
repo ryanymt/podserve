@@ -58,7 +58,7 @@ func TestLoadArchitecturesRefuses(t *testing.T) {
 		"a name twice":    "vision: [A]\nembedEncoders: [A]\n",
 		"a text one":      "vision: [T]\n",
 	} {
-		if a, err := profile.LoadArchitectures([]byte("# text\nT\n\n"), []byte(kinds)); err == nil {
+		if a, err := profile.LoadArchitectures([]byte("# text\nT\n\n"), []byte(kinds), profile.LoRARules{}); err == nil {
 			t.Errorf("%s: no error, %v", what, a)
 		}
 	}

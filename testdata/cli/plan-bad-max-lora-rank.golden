@@ -1,0 +1,5 @@
+args: ["plan", "hf://Qwen/Qwen3-8B", "--max-lora-rank", "48"]
+exit: 2
+--- stdout
+--- stderr
+podserve: --max-lora-rank must be one of 8, 16, 32, 64, 128

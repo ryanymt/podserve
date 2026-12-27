@@ -46,13 +46,20 @@ const (
 // decides no operator is answering (D13).
 const stallMargin = 2 * time.Minute
 
-// specFlags are deploy's flags that map to spec fields; they cannot be combined with -f.
+// specFlags are deploy's flags that map to spec fields; they cannot be combined with -f. The last
+// two are v0.6's: --base makes SOURCE an adapter, so it is one too.
 var specFlags = []string{
 	"revision", "task", "gpu", "gpus", "max-model-len", "gpu-memory-percent",
 	"name", "served-model-name", "spot", "replicas",
 	"min-replicas", "max-replicas", "idle-after", "warm-node",
 	"snapshots",
+	"lora", "max-loras", "max-lora-rank", "max-cpu-loras",
+	"base", "allow-base-mismatch",
 }
+
+// loraFlags are deploy's LoRA flags (v0.6): any of the four sets spec.lora, with only the limits
+// whose flags were given.
+var loraFlags = []string{"lora", "max-loras", "max-lora-rank", "max-cpu-loras"}
 
 // scalingFlags are deploy's autoscaling flags (v0.3, D4; --warm-node from v0.4, P06 D6): any of them
 // sets spec.autoscaling, with only the fields whose flags were given.
@@ -76,6 +83,12 @@ type deployOpts struct {
 	idleAfter   string
 	warmNode    bool
 	snapshots   bool
+	lora        bool
+	maxLoras    int32
+	maxLoraRank int32
+	maxCPULoras int32
+	base        string
+	mismatch    bool
 	timeout     time.Duration
 	dryRun      bool
 	file        string
@@ -116,29 +129,29 @@ func deployCmd(d deps) *cobra.Command {
 	cmd.Flags().Int32Var(&opts.maxReplicas, "max-replicas", opts.maxReplicas, "most serving pods when the model autoscales (default: none)")
 	cmd.Flags().StringVar(&opts.idleAfter, "idle-after", opts.idleAfter, "how long a model with --min-replicas 0 goes without a request before it sleeps (default 15m with --min-replicas 0)")
 	cmd.Flags().BoolVar(&opts.warmNode, "warm-node", opts.warmNode, "keep a GPU node ready while the model sleeps (needs --min-replicas 0)")
-	cmd.Flags().BoolVar(&opts.snapshots, "snapshots", opts.snapshots, "start the model's pods from a GKE Pod snapshot (one GPU only)")
+	cmd.Flags().BoolVar(&opts.snapshots, "snapshots", opts.snapshots, "start the model's pods from a GKE Pod snapshot (text models on one GPU only)")
+	cmd.Flags().BoolVar(&opts.lora, "lora", opts.lora, "serve LoRA adapters beside this model (spec.lora)")
+	cmd.Flags().Int32Var(&opts.maxLoras, "max-loras", v1alpha1.DefaultMaxLoras, "how many adapters one batch may use (with --lora)")
+	cmd.Flags().Int32Var(&opts.maxLoraRank, "max-lora-rank", v1alpha1.DefaultMaxLoraRank, "the largest adapter rank (with --lora)")
+	cmd.Flags().Int32Var(&opts.maxCPULoras, "max-cpu-loras", v1alpha1.DefaultMaxCPULoras, "how many adapters the model may hold in all (with --lora)")
+	cmd.Flags().StringVar(&opts.base, "base", opts.base, "deploy SOURCE as a LoRA adapter on this model (its name)")
+	cmd.Flags().BoolVar(&opts.mismatch, "allow-base-mismatch", opts.mismatch, "serve an adapter though it names another base model")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "how long to wait for the model to become ready")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "print the rendered objects as YAML instead of deploying")
-	cmd.Flags().StringVarP(&opts.file, "file", "f", opts.file, "load the ModelService from a YAML file")
+	cmd.Flags().StringVarP(&opts.file, "file", "f", opts.file, "load the ModelService or Adapter from a YAML file")
 	return cmd
 }
 
-// buildSpec assembles the ModelService from SOURCE and flags, or from -f FILE, and defaults and
-// validates it (docs/design/cli.md). The parsed source comes back for the Hub and rendering calls.
-func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.ModelService, modelSource, error) {
+// buildSpec assembles the ModelService from SOURCE and flags, or from the -f FILE's bytes (read
+// once, by the caller: the file may be a pipe), and defaults and validates it (docs/design/cli.md).
+// The parsed source comes back for the Hub and rendering calls.
+func buildSpec(cmd *cobra.Command, args []string, o *deployOpts, file []byte) (*v1alpha1.ModelService, modelSource, error) {
 	var (
 		ms  v1alpha1.ModelService
 		src modelSource
 	)
 	if o.file != "" {
-		if len(args) > 0 || anyChanged(cmd, specFlags...) {
-			return nil, modelSource{}, failf(exitUsage, "-f FILE cannot be combined with SOURCE or spec flags")
-		}
-		b, err := os.ReadFile(o.file)
-		if err != nil {
-			return nil, modelSource{}, failf(exitUsage, "%s", err)
-		}
-		loaded, err := v1alpha1.Load(b)
+		loaded, err := v1alpha1.Load(file)
 		if err != nil {
 			return nil, modelSource{}, failf(exitUsage, "%s", err)
 		}
@@ -209,6 +222,22 @@ func buildSpec(cmd *cobra.Command, args []string, o *deployOpts) (*v1alpha1.Mode
 			// Validate refuses true on more than one GPU, and the plan's refusal runs after planning.
 			ms.Spec.Snapshots = &o.snapshots
 		}
+		if anyChanged(cmd, loraFlags...) && loraRequested(cmd, o.lora) {
+			// v0.6 (D-119): set only when the flag is given; Default fills the rest and Validate
+			// checks them all, so plan's two usage errors aren't deploy's. Deploying again without
+			// them turns LoRA off, as every deploy applies the full spec.
+			l := &v1alpha1.LoRASpec{}
+			if cmd.Flags().Changed("max-loras") {
+				l.MaxLoras = o.maxLoras
+			}
+			if cmd.Flags().Changed("max-lora-rank") {
+				l.MaxLoraRank = o.maxLoraRank
+			}
+			if cmd.Flags().Changed("max-cpu-loras") {
+				l.MaxCPULoras = o.maxCPULoras
+			}
+			ms.Spec.LoRA = l
+		}
 	}
 	v1alpha1.Default(&ms)
 	if errs := v1alpha1.Validate(&ms); len(errs) > 0 {
@@ -246,7 +275,72 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 	ctx := cmd.Context()
 	start := d.Now()
 
-	ms, src, err := buildSpec(cmd, args, o)
+	// -f FILE takes either kind (v0.6): the file's kind chooses the path. -f combines with neither
+	// SOURCE nor a spec flag, whichever kind the file holds, and the file is read once here — it may
+	// be a pipe (`-f <(envsubst < m.yaml)`, `-f /dev/stdin`) that can be read only once.
+	var file []byte
+	if o.file != "" {
+		if len(args) > 0 || anyChanged(cmd, specFlags...) {
+			return failf(exitUsage, "-f FILE cannot be combined with SOURCE or spec flags")
+		}
+		b, err := os.ReadFile(o.file)
+		if err != nil {
+			return failf(exitUsage, "%s", err)
+		}
+		kind, err := v1alpha1.FileKind(b)
+		if err != nil {
+			return failf(exitUsage, "%s", err)
+		}
+		if kind == v1alpha1.AdapterKind {
+			a, err := v1alpha1.LoadAdapter(b)
+			if err != nil {
+				return failf(exitUsage, "%s", err)
+			}
+			return runAdapterDeploy(ctx, d, o, a, start)
+		}
+		file = b
+	}
+
+	// SOURCE with --base deploys an adapter (v0.6, docs/design/cli.md, "Deploying an adapter"): a
+	// model's flag is refused first, naming the first of them in the order of the flag tables.
+	if o.base != "" {
+		if err := deployAdapterFlag(cmd); err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return failf(exitUsage, "want a model source (hf://ORG/MODEL) or -f FILE")
+		}
+		parsed, err := parseModelSource(args[0])
+		if err != nil {
+			return err
+		}
+		if err := checkRevisionFlag(parsed, cmd.Flags().Changed("revision")); err != nil {
+			return err
+		}
+		if parsed.rev == "" {
+			parsed.rev = o.revision
+		}
+		a := &v1alpha1.Adapter{Spec: v1alpha1.AdapterSpec{
+			Source:            "hf://" + parsed.repo,
+			Revision:          parsed.rev,
+			Base:              o.base,
+			AllowBaseMismatch: o.mismatch,
+		}}
+		a.Name = o.name
+		if a.Name == "" {
+			a.Name = derivedName(parsed.repo)
+		}
+		if o.served != "" {
+			a.Spec.ServedModelName = o.served
+		}
+		return runAdapterDeploy(ctx, d, o, a, start)
+	}
+	// --allow-base-mismatch is for an adapter (v0.6); without --base there is none to allow.
+	if cmd.Flags().Changed("allow-base-mismatch") {
+		return failf(exitUsage, "--allow-base-mismatch is for a LoRA adapter; give its base with --base")
+	}
+
+	ms, src, err := buildSpec(cmd, args, o, file)
 	if err != nil {
 		return err
 	}
@@ -357,6 +451,11 @@ func runDeploy(cmd *cobra.Command, args []string, d deps, o *deployOpts) error {
 		objs := []runtime.Object{rec, job}
 		if pol != nil {
 			objs = append(objs, pol)
+		}
+		if ms.Spec.LoRA != nil {
+			// v0.6: a LoRA base's two ConfigMaps, as with no adapter (docs/design/cli.md, --dry-run).
+			list, routes := render.AdapterConfigMaps(ms.Name, ms.Spec.ServedModelName, nil, nil, dryRunOwner(ms.Name))
+			objs = append(objs, list, routes)
 		}
 		objs = append(objs, dep, svc, pm)
 		for _, a := range as {

@@ -229,6 +229,7 @@ below.
 | `podserve.dev/fetch` | fetch Job and its pod | `FetchHash(repo, sha)` |
 | `pool.podserve.dev/NAME` | v0.4: the model's pod template, always; the operator's pod while the model has no Ready pod of its newest template (`operator.md`) | `"true"` |
 | `podserve.dev/cache-key` | v0.4: the model's pod template | the model's cache key (`status.cacheKey`) |
+| `inference.llm-d.ai/ipp-managed` | v0.6: a LoRA base's ConfigMap `NAME-adapter-routes`, which the router watches by it | `"true"` |
 
 ### GCP labels (P03 D5)
 
@@ -276,7 +277,7 @@ operator the per-model ones.
 | Object | Name | Contents |
 |---|---|---|
 | Gateway | `podserve-gateway` | `gatewayClassName: gke-l7-rilb`; one listener `http`, `HTTP`, port 80 |
-| HTTPRoute (the catch-all) | `podserve-catch-all` | parent `podserve-gateway`; one rule, `PathPrefix /`, to Service `podserve-responder` port 8081 (D19) |
+| HTTPRoute (the catch-all) | `podserve-catch-all` | parent `podserve-gateway`; a rule for the adapter endpoints (v0.6, below), then one for `PathPrefix /`, both to Service `podserve-responder` port 8081 (D19) |
 | ConfigMap | `podserve-router` | key `config.yaml`: the payload processor's config (below) |
 | ServiceAccount, Role, RoleBinding | `podserve-router` | the router reads ConfigMaps in `podserve`: get, list, watch |
 | Deployment | `podserve-router` | the router (below) |
@@ -284,6 +285,7 @@ operator the per-model ones.
 | GCPRoutingExtension | `podserve-router` | target the Gateway; one extension: `authority: myext.com` (the upstream chart's, as T9 ran it), `timeout: 1s`, events `RequestHeaders`, `RequestBody`, `RequestTrailers`, `requestBodySendMode: FullDuplexStreamed`, backend Service `podserve-router` port 9004 |
 | HealthCheckPolicy | `podserve-router` | target Service `podserve-router`; gRPC on fixed port 9005; logging on |
 | ConfigMap | `podserve-epp` | key `plugins.yaml`: the endpoint pickers' shared config (below) |
+| ConfigMap (v0.6) | `podserve-epp-lora` | key `plugins.yaml`: the config of a LoRA base's picker (below); right after `podserve-epp` |
 | ServiceAccount, Role, RoleBinding | `podserve-epp` | the pickers' shared identity: pods get/list/watch; `inferencepools` (`inference.networking.k8s.io`) get/list/watch; `inferenceobjectives`, `inferencemodelrewrites` (`llm-d.ai`) get/list/watch |
 
 **The router** runs **two replicas** (owner, T9 checkpoint):
@@ -331,6 +333,20 @@ schedulingProfiles:
   - {pluginRef: prefix-cache-scorer, weight: 3}
 ```
 
+**A LoRA base's picker** (v0.6, P08 D-121) mounts `podserve-epp-lora` instead: the same config with
+`- type: lora-affinity-scorer` after `prefix-cache-scorer` in `plugins`, and
+`- {pluginRef: lora-affinity-scorer, weight: 4}` last in the profile. The scorer gives a pod 1.0 when the request's adapter
+runs there, 0.8 when a slot is free, 0.6 when the adapter waits there, and else 0. The other models' pickers don't change
+at the upgrade.
+
+**The adapter endpoints are closed at the gateway** (v0.6, P08 D-115). The catch-all route's first rule matches
+`PathPrefix` `/v1/load_lora_adapter`, `/v1/unload_lora_adapter` and `/adapters` (`platform.BlockedPaths`), and what a pod says of itself, `/metrics` and `/v1/models`
+(open on the pod's port 8000), whatever the method, and sends them to the responder, which answers 404 or its own list (`operator.md`). gke-l7-rilb takes the longer path before a
+model route's `PathPrefix /` with a header, so one rule covers every model, those of v0.7 and later too. T1 tried 15
+variants of the paths: trailing and doubled slashes, dot segments and an encoded letter are all covered. The two that
+aren't, another case and a missing `/v1`, are paths vLLM doesn't serve, and the guard refuses them. The rule took 117 s
+to hold after the apply. Rejected: the same rule in each LoRA base's route, which held too, but is one per base.
+
 **Per-model objects** (created by the operator, owned by the ModelService `NAME`; `modelservice.md`).
 When the model stops, the operator deletes all six, the HTTPRoute first, and a restart creates them
 again (`operator.md`, step 3; P04 D1):
@@ -342,7 +358,16 @@ again (`operator.md`, step 3; P04 D1):
 | Service (picker) | `NAME-epp` | selector `podserve.dev/endpoint-picker-for: NAME`; ports `grpc-ext-proc` 9002 and `http-metrics` 9090, no `appProtocol` (as T9 ran it) |
 | HealthCheckPolicy | `NAME` | target the InferencePool; HTTP `GET /` on the fixed port 8081 (`portSpecification: USE_FIXED_PORT`), `timeoutSec: 2`, `checkIntervalSec: 2` (v0.4; `GET /health` on 8000 before) |
 | GCPBackendPolicy | `NAME` | target the InferencePool; `timeoutSec: 300` (T9: without it streams stop at 31 s), logging on; with `spec.autoscaling`, `connectionDraining` ("Finishing requests") |
-| HTTPRoute | `NAME` | parent `podserve-gateway`; one rule matching header `X-Gateway-Model-Name` exactly equal to the served model name, `PathPrefix /`, to the InferencePool `NAME` |
+| HTTPRoute | `NAME` | parent `podserve-gateway`; one rule matching header `X-Gateway-Model-Name` exactly equal to the served model name, `PathPrefix /`, to the InferencePool `NAME`; for a LoRA base a second match, the same with `X-Gateway-Base-Model-Name` (`platform.BaseModelHeader`) |
+
+- **No match on the method.** `gke-l7-rilb` refuses a route with one (`GWCER104: Matching by method is not supported`), and until that route is gone
+  it takes no other change to the gateway either: every model waits at `route` (P08 T14).
+- **A request with no body** passes through the router with the client's own headers, while a body's `model` overwrites them. So a `GET` with a forged
+  `X-Gateway-Model-Name` reaches that model's vLLM (T1). The catch-all route takes the adapter endpoints, `/metrics` and `/v1/models` first (the block
+  rule above), and the responder answers any request but a `POST` without reading the header, so none wakes a model. **Known limit:** such a request can
+  still read harmless things from a model that is up: `/health`, `/version`.
+- **An adapter's requests** come through its base's route: the router sets `X-Gateway-Base-Model-Name` to the base's served
+  name for every name on `NAME-adapter-routes` ("The two ConfigMaps"). So no adapter has a gateway object.
 
 - **The picker's container `epp`:** `EPPImage`.
 - **Its args:** `--pool-name NAME --pool-namespace podserve --pool-group inference.networking.k8s.io
@@ -357,9 +382,12 @@ again (`operator.md`, step 3; P04 D1):
   and doesn't charge for. In T19 the autoscaler moved the model's only picker to another zone to save a node. Requests went
   on without it (`FailOpen`), but GKE then set its backend up again, and the load balancer cut the 23 answers it was
   streaming. A lost node, or a system pod that needs the room, still moves a picker.
-- **A model added or deleted can cut other models' answers** (v0.5, P07 T16). 105 to 275 s after the load balancer took such a change, it closed answers it was still sending: with a 200, no last chunk and no error in its log. In an
-  hour of 217 s streams, all nine changes cut some, and none was cut between them. A route with no InferencePool behind it cut nothing, so the change of the URL map alone isn't the cause; what is, isn't known. A model
-  that falls asleep or wakes changes no route. Deploy and delete when few answers are open, and have clients retry.
+- **A model added or deleted can cut other models' answers** (v0.5, P07 T16; the cause: P08 T1, D-124). The load balancer closes answers it is still sending, 105 to 275 s after it took the change: with a 200, no last chunk and
+  no error in its log. It does so **when a route gains or loses an InferencePool as its backend.** T1 made one change at a time with three 218 s streams open: a route attached to a pool cut all three, and so did detaching it.
+  A pool with no route, a pool's deletion, a plain Service with its route, added and deleted, and adapters, added and removed three times each, cut none. GKE gives each pool a traffic extension, the hook that calls its picker; our
+  reading is that the proxy rebuilds its connections when its routes start or stop reaching one.
+  - **podserve can't avoid it:** every model has a pool for its picker, and pools made ahead of time were rejected (D-124). Deploy and delete models when few answers are open, and have clients retry.
+  - **What doesn't cause it:** adding or removing an adapter changes no gateway object, and a model that falls asleep or wakes changes no route.
 - **No InferenceObjective CRD** is installed; the picker runs without it (T9).
 
 **The label pool** (v0.4, P06 D16). The pool selects `pool.podserve.dev/NAME: "true"`, not the model's
@@ -447,10 +475,10 @@ serving container `vllm` and its pod:
   `testdata/render/launcher/`, so a change to the launcher changes no golden.
 - **The args** are the launcher's flags, `--`, then vLLM's command line:
   ```
-  --env-hash=<HASH> [--cache-bucket=<BUCKET> --cache-key=<KEY>] [--read-ahead=<FOLDERS>] [--snapshot] [--kind=<KIND>] --
+  --env-hash=<HASH> [--cache-bucket=<BUCKET> --cache-key=<KEY>] [--read-ahead=<FOLDERS>] [--snapshot] [--kind=<KIND>] [--adapter-max-bytes=<N>] --
   vllm serve <MODEL_URI> --load-format=runai_streamer --model-loader-extra-config=<JSON>
   [--cudagraph-capture-sizes <SIZE>...] --served-model-name=<NAME> --tensor-parallel-size=<TP>
-  --max-model-len=<LEN> --gpu-memory-utilization=0.<PCT> --dtype=<DTYPE> [<KIND_ARGS>...] --port=8000
+  --max-model-len=<LEN> --gpu-memory-utilization=0.<PCT> --dtype=<DTYPE> [<KIND_ARGS>...] [<LORA_ARGS>...] --port=8000
   [--shutdown-timeout=<S>] [<EXTRA_ARGS>...]
   ```
   - `<HASH>` is `render.EnvHash` of the container's environment: the first 12 hex characters of the
@@ -461,6 +489,7 @@ serving container `vllm` and its pod:
     `"distributed":true` with tensor parallelism above 1. So `{"concurrency":16,"memory_limit":4294967296}`
     for one GPU, and `{"concurrency":16,"distributed":true,"memory_limit":4294967296}` for two.
   - The graph sizes come right after the loader's config, so a podserve flag always ends their list.
+  - `<LORA_ARGS>` and `--adapter-max-bytes` (v0.6) are "A LoRA base's pod"'s.
   - `<KIND_ARGS>` (v0.5) are the next section's. `--kind` is there for `embed` and `rerank` only.
 - **The env:** `HF_HUB_OFFLINE=1`, `VLLM_CACHE_ROOT=/cache/vllm`, `VLLM_HTTP_TIMEOUT_KEEP_ALIVE=620` (v0.5), then for a
   vision model `VLLM_MEDIA_URL_ALLOW_REDIRECTS=0` (v0.5). The load balancer reuses an idle connection to a pod for up to
@@ -470,7 +499,7 @@ serving container `vllm` and its pod:
 - **The probes ask the launcher:** startup `GET /started` on `launcher`, every 2 s, timeout 2 s,
   failure threshold 900 (30 minutes, as before); readiness `GET /` on `launcher`, every 2 s, timeout 2
   s, failure threshold 2. No liveness probe.
-- **The volume `cache`:** an `emptyDir` with `sizeLimit: 4Gi`, at `/cache`.
+- **The volume `cache`:** an `emptyDir` with `sizeLimit: 4Gi` (more for a LoRA base, v0.6), at `/cache`.
 - **`automountServiceAccountToken: false`.** The pod needs no Kubernetes API; the launcher gets its GCS
   token from the GKE metadata server (checked live: on CPU nodes in T1 part A, and on an L4 by `u0` in
   part B), and no token lands in a snapshot.
@@ -511,7 +540,8 @@ model pod, whatever the levers.
 - Flags: `--env-hash=H` (recorded only), `--cache-bucket=B` and `--cache-key=K` (both or neither, and
   then `VLLM_CACHE_ROOT` must be set), `--read-ahead=L` (base64 of a gzipped list of folders, one per
   line), `--snapshot` (v0.4, K37: the pod has Pod snapshots on; "Pod snapshots" below), `--kind=K` (v0.5:
-  `embed` or `rerank`; without it the model answers completions).
+  `embed` or `rerank`; without it the model answers completions), `--adapter-max-bytes=N` (v0.6: a LoRA base; "The
+  launcher and the adapters").
 - A usage error (no engine, an unknown flag, another `--kind`, one cache flag alone, the cache with no
   `VLLM_CACHE_ROOT`) prints `launcher: <WHAT>` on stderr and exits 2. An engine that can't be started
   exits 127.
@@ -565,6 +595,7 @@ CPU nodes (T1).
 | `GET /started` | 200 `ok` once vLLM's `/health` first passed (with `--snapshot` after a miss, its second start's: step 6) and, after a miss, the store is done or given up; 503 `starting` before |
 | `GET /report` | 200, the report (below) |
 | `POST /drain`, `POST /undrain` | 200 `ok`: `GET /` fails with `draining` until the undrain (D16, the sleep's step 4). **Known limit:** no authentication; any pod that can reach the model pod's IP can drain it. podserve's namespace has no NetworkPolicy (parked, `PARKING.md`) |
+| `POST /loras/sync` (v0.6) | "The launcher and the adapters" |
 | another path | 404; a known path with the wrong method, 405 |
 
 **The report** (`GET /report`, JSON), which the operator reads at the pod's IP (D13):
@@ -589,6 +620,8 @@ CPU nodes (T1).
 the engine. The launcher exits with the engine's code, or 128 + N when a signal N killed it. Before the
 engine has started, a SIGTERM ends the launcher at once with 143 (128 + 15): it doesn't wait for the cache
 or the read-ahead, and no engine starts after it. While terminating, the engine is never restarted.
+Once ready, the launcher looks for the engine's exit every 0.2 s and never blocks on it: until v0.5 a SIGTERM that
+landed just as it entered that wait could go unhandled until the engine exited (P08 T8: 5 of 128 tries, 0 of 384 since).
 
 ### The compile cache (P06 D4, D10)
 
@@ -657,6 +690,153 @@ Measured (T1 part B, Qwen3-8B on an L4, one run each): the start that takes the 
 under gVisor, the 34.5 s save included (19.35 GB at about 560 MB/s), against 148 s for runc. A restore on the
 same node was Ready 24 s after it was scheduled. Throughput was 2.515 req/s cold and 2.519 restored, against
 runc's 2.418.
+
+## A LoRA base's pod (v0.6, P08)
+
+A model with `spec.lora` (`modelservice.md`) serves adapters beside itself. The launcher downloads and loads them; no
+adapter is named in the pod's template, so adding or removing one changes no pod and no gateway object. A model without
+`spec.lora` has none of what follows, and its pod differs from v0.5's only in the launcher's text (D-122).
+
+| Where | What `spec.lora` adds |
+|---|---|
+| the launcher's flags, last before `--` | `--adapter-max-bytes=<Profile.LoRA.AdapterMaxBytes>`, the largest `adapter_model.safetensors` it takes |
+| vLLM's arguments, right after `<KIND_ARGS>` | `--enable-lora`, `--max-loras=<maxLoras>`, `--max-lora-rank=<maxLoraRank>`, `--max-cpu-loras=<maxCpuLoras>`, `--middleware=podserve_guard.Guard` (`platform.GuardMiddleware`) |
+| the env, last | `VLLM_ALLOW_RUNTIME_LORA_UPDATING=1`, then `PYTHONPATH=/cache/guard` (`platform.GuardDir`), where the launcher writes the guard |
+| the volumes, last, and the container's mounts, last | `adapters`: the ConfigMap `NAME-adapters`, `optional: true`, mounted read-only at `/etc/podserve/adapters` (`platform.AdaptersDir`). The whole folder, never a `subPath`, which the kubelet doesn't update |
+| the volume `cache` | `sizeLimit: <4 + G>Gi` |
+| the `ephemeral-storage` request | `<10 + G>Gi` |
+| the picker's volume | the ConfigMap `podserve-epp-lora` instead of `podserve-epp` ("The gateway") |
+| the HTTPRoute | a second match ("The gateway") |
+
+- **`G`** is `maxCpuLoras × AdapterMaxBytes` in GiB, rounded up: room for as many of the largest adapters as the base may
+  have. Qwen3-8B at the defaults: `G` 3, so 7Gi and 13Gi.
+- **The arguments are in the cache key,** as every argument is, so turning LoRA on or changing a limit compiles once
+  more. The adapters aren't: they change nothing that is compiled (T1).
+- **Never with Pod snapshots.** `render.SnapshotsOn` is false for a model with `spec.lora`, the platform's `podSnapshots`
+  included.
+- **The limits** come from `spec.lora`; `AdapterMaxBytes` from the plan (`profile.md`, "LoRA's memory"). A base whose
+  `Profile.LoRA` is missing is an error: `render: spec.lora is set and the profile has no LoRA`.
+
+**Fetching an adapter** is a model's fetch: `render.FetchJob` with the adapter's repo and commit,
+`hf.FetchScratchBytes(profile.Model{Files: …})` and no extra files. So its name, prefix and completion marker are a
+model's, and one adapter on two bases is fetched once.
+
+### The two ConfigMaps
+
+Each LoRA base has both, from its first apply on, also with no adapter. `render.AdapterConfigMaps(name, served string,
+held []render.HeldAdapter, routed []string, owner Owner) (list, routes *corev1.ConfigMap)` renders them (`adapters.go`), in
+`podserve`, with the managed-by label, `podserve.dev/model: NAME` and the base's owner reference.
+`render.AdapterConfigMapRefs(name)` names them, for the delete when `spec.lora` goes. The operator applies them
+(`operator.md`).
+
+| Name | Read by | Data |
+|---|---|---|
+| `NAME-adapters` (`platform.AdaptersConfigMap`) | the launcher, mounted | `adapters.json`: the list the pods hold, `render.AdapterList(held)` |
+| `NAME-adapter-routes` (`platform.AdapterRoutesConfigMap`) | the router, by the label `inference.llm-d.ai/ipp-managed: "true"` | `baseModel`: the base's served name; `adapters`: the routed served names, a JSON list, which is YAML (`["owl","sydney"]`, and `[]` for none) |
+
+**The list** is one JSON object, with no spaces, sorted by name. It is also `/loras/sync`'s body:
+```json
+{"adapters":[{"name":"owl","uri":"gs://BUCKET/models/hf/ORG/ADAPTER/SHA/"}]}
+```
+`name` is the served name and `uri` is `platform.ModelURI` of the adapter's repo and commit, where the fetch Job copies
+it like any model. With none: `{"adapters":[]}`.
+
+**The router** (T1, and its source): it follows a change in 0.9 to 1.2 s in both replicas, an empty list included. It
+keeps one map of adapter to base for all ConfigMaps, and a name removed from one ConfigMap is dropped from that map even
+when another has just added it. So a name leaves one base's ConfigMap before it enters another's (`operator.md`).
+
+### The launcher and the adapters
+
+**`--adapter-max-bytes=N`** turns this on; it must be a whole number above 0, or the launcher exits 2. From the engine's own
+arguments the launcher takes the bucket (the model URI's), the base's served name and `--max-cpu-loras`; if one is
+missing, that is a usage error too. The environment moves its seams, for the tests: `PODSERVE_ADAPTERS_DIR`
+(`/etc/podserve/adapters`), `PODSERVE_LORAS_DIR` (`/cache/loras`), `PODSERVE_GUARD_DIR` (`/cache/guard`),
+`PODSERVE_ADAPTER_TIMEOUT` (120 s, one adapter's download) and `PODSERVE_LORA_CALL_TIMEOUT` (60 s, one call to vLLM).
+
+**Its start** gains two steps ("A start, in order" above):
+- **before step 3,** it writes the guard to `<GUARD_DIR>/podserve_guard.py`. If it can't, it prints
+  `launcher: cannot write the guard: <WHY>` and exits 1: a base never runs with open adapter endpoints;
+- **between steps 5 and 9,** it reads `<ADAPTERS_DIR>/adapters.json` and loads what the list names. When a `/loras/sync`
+  came first, its list is taken instead. The start goes on when every adapter is `loaded` or `failed`. A missing file is
+  an empty list; one that breaks the rules below is logged and counts as empty.
+
+**A list's rules,** the file's and the sync's. One broken rule refuses the whole list, and nothing changes:
+
+| Rule | The reason given |
+|---|---|
+| a JSON object with the one key `adapters`, a list of objects with the two keys `name` and `uri`, both strings | `want {"adapters":[{"name":...,"uri":...}]}` |
+| at most `--max-cpu-loras` adapters | `<N> adapters, and the base takes <MAX>` |
+| `name` matches `[A-Za-z0-9][A-Za-z0-9._/-]*`, at most 128 characters | `bad name <JSON STRING>` |
+| no name twice, and none the base's served name | `the name <NAME> is taken` |
+| `uri` is `gs://<THE POD'S OWN BUCKET>/models/hf/<ORG>/<ADAPTER>/<SHA>/`: `ORG` and `ADAPTER` as `[A-Za-z0-9][A-Za-z0-9._-]*`, `SHA` 40 lower-case hex characters | `bad uri <JSON STRING>` |
+
+**`POST /loras/sync`** on 8081 takes a list and makes it what the pod holds. It answers at once, and one background
+worker does the work:
+
+| Answer | When |
+|---|---|
+| 200 `ok` | the list was taken; it replaces any list still waiting |
+| 400, the reason | the list breaks a rule |
+| 413 `too large` | the body is over 64 KiB, or has no `Content-Length` |
+| 404 `not found` | the launcher runs without `--adapter-max-bytes` |
+
+- A `GET` is a 405. A sync before the engine is up is kept for the start.
+- **Known limit,** as for `/drain`: no authentication. A pod in the VPC that reaches a model pod's IP can make it hold
+  other adapters that podserve has fetched, or none, until the operator's next pass sends the right list. It can't
+  name another bucket, prefix or file.
+
+**One pass of the worker,** never two at once, the start's load included:
+1. **Unload** each adapter held that the list lacks, or has with another `uri`: `POST /v1/unload_lora_adapter
+   {"lora_name": NAME}` to vLLM on loopback. 200 and 404 are done. Anything else keeps it, `loaded` with the error in
+   its report, and the next pass tries again; until then its name is not loaded with another `uri`, since vLLM would
+   answer `already been loaded` for the old one.
+2. **Delete the folder** of an unloaded adapter, unless another adapter held uses it. vLLM may still read the folder for a
+   request in progress, so the operator syncs a removal only once nothing uses the adapter (`operator.md`).
+3. **Download and load** each adapter the list has and the pod doesn't hold, in the list's order, one at a time. A
+   `failed` one is tried again by every pass. Before each adapter the worker looks for a newer list, and starts over with
+   that one.
+
+**The download** goes to `<LORAS_DIR>/<FOLDER>`, `FOLDER` the first 20 hex characters of the SHA-256 of the `uri`. The
+name is never part of a path. It makes three GETs with the pod's own token, as the compile cache's fetch does:
+`_PODSERVE_COMPLETE`, `adapter_config.json` and `adapter_model.safetensors`, each `?alt=media`, and nothing else.
+- Without the marker, it fails: `not fetched yet`.
+- The marker gives both files' sizes. A file it lacks: `<FILE> is not in the bucket`. Weights above
+  `--adapter-max-bytes`, or a config above 1 MiB: `<FILE> is <N> bytes; the limit is <MAX>`, and neither file is asked for.
+- A file whose bytes don't add up to that size: `<FILE> has <N> bytes, not <SIZE>`. It stops reading one byte past the size.
+- Files are written to `<FOLDER>.part`, which becomes `<FOLDER>` when both are complete. A folder already there is used
+  as it is. A failed download leaves nothing behind.
+
+**The load:** `POST /v1/load_lora_adapter {"lora_name": NAME, "lora_path": FOLDER'S PATH}` on loopback. 200 is `loaded`,
+and so is a 400 whose text has `already been loaded` (a call that timed out here and ended there). Anything else is
+`failed` with vLLM's message (the `error.message` of its JSON), and the folder is deleted. When the call got no answer, the load
+may still end in vLLM: the adapter is `failed`, the folder stays, and a later list that lacks the name, or has it with another
+`uri`, unloads it first, as a held one.
+
+**The report** gains `adapters`, only with `--adapter-max-bytes`: a list sorted by name, of what the last list taken
+names and what is still held:
+```json
+"adapters": [{"name": "owl", "uri": "gs://…/", "state": "loaded", "bytes": 226521064, "seconds": 2.51, "error": ""}]
+```
+- `state`: `pending` (not reached yet), `loading` (being downloaded or loaded), `loaded` (vLLM answers for the name) or
+  `failed`. `bytes` is the weights' size, 0 before it is known; `seconds` the download and the load.
+- **An adapter's failure never fails the base:** the pod turns Ready and serves the rest.
+- Each change of state is a log line, `{"launcher":"adapter","name":…,"state":…,"seconds":…,"error":…}`.
+
+### The guard (D-115)
+
+vLLM's own adapter endpoints would let any client load a file from the pod's disk or take an adapter away. Two things
+close them: the gateway's rule ("The gateway") and, for a caller that goes straight to a pod's port 8000, the guard, an
+ASGI class that vLLM loads (`--middleware`).
+- **What it refuses:** an HTTP request whose path, percent-decoded, in lower case and split at `/`, has a segment equal to
+  `load_lora_adapter`, `unload_lora_adapter` or `adapters` (blanks around it ignored). vLLM serves SageMaker's
+  `POST /adapters` and `DELETE /adapters/{NAME}` beside its own two.
+- **From whom:** everyone but a caller on `127.0.0.1` or `::1` with none of the headers `X-Forwarded-For`, `Forwarded`,
+  `Via`, `X-Real-Ip` and `X-Envoy-External-Address`. uvicorn takes the caller's address from `X-Forwarded-For` when the
+  peer is on loopback, so the address alone proves nothing.
+- **Its answer:** 403, `application/json`,
+  `{"error":{"message":"adapters are managed by podserve","type":"Forbidden","param":null,"code":403}}`.
+- Every other request passes unchanged. T1 tried 15 variants of the paths from another pod, and six forged headers.
+- **The source** is `GUARD` in `launcher.py`, a string: the launcher is one file, and the vLLM image has nothing of ours.
 
 ## The warm node (v0.4, P06 D6)
 
@@ -914,5 +1094,8 @@ operator plans the model (before any fetch Job is created), and the CLI shows th
   `catalog/kinds.yaml` checks its names against. Regenerate it with
   `python3 -I hack/vllm-archs.py --tables /tmp/vllm-src/registry.py > testdata/vllm-v0.32.0-tables.txt`, and then read
   `kinds.yaml` again by hand: it says why each family is in it.
-- Both scripts parse the files with `ast`, never executing them. The metric names are the ones
+- **LoRA's rules** (v0.6): `catalog/vllm-v0.32.0-lora.yaml` (`profile.md`, "LoRA"). Regenerate it with
+  `python3 -I hack/vllm-lora.py /tmp/vllm-src > catalog/vllm-v0.32.0-lora.yaml`. The script stops when a base podserve
+  lists no longer takes LoRA the same way.
+- The scripts parse the files with `ast`, never executing them. The metric names are the ones
   Prometheus *exposes* (`_total`, `_bucket`, `_sum`, `_count`), which is what the dashboard queries.

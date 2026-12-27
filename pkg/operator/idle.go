@@ -486,7 +486,7 @@ func defaulted(ms *v1alpha1.ModelService) *v1alpha1.ModelService {
 	return def
 }
 
-// profileKind is the kind the status's profile says (v0.5, P07 D9): the drain probes with it, having
+// profileKind is the kind the status's profile says (v0.5, P07 D2): the drain probes with it, having
 // no plan. An empty one, in a status v0.4 wrote, is a text model's.
 func profileKind(st *v1alpha1.ModelServiceStatus) string {
 	if st.Profile != nil {

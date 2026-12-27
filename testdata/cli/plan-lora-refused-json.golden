@@ -1,17 +1,16 @@
-args: ["plan", "hf://llamafactory/tiny-random-Llama-3-lora", "-o", "json"]
+args: ["plan", "hf://llamafactory/tiny-random-Llama-3-lora", "--base", "hf://Qwen/Qwen3-8B", "-o", "json"]
 exit: 3
 --- stdout
 {
-  "model": {
+  "adapter": {
     "repo": "llamafactory/tiny-random-Llama-3-lora",
     "revision": "513b1e6c2e19c73f92644a352b62dd28eb63c980",
-    "pipelineTag": "",
     "license": "apache-2.0",
     "gated": false
   },
   "refusal": {
-    "code": "LORA_ADAPTER",
-    "message": "the repository is a LoRA adapter without its base model; podserve serves whole models only"
+    "code": "BASE_MISMATCH",
+    "message": "it was made on llamafactory/tiny-random-Llama-3, not on Qwen/Qwen3-8B; allowBaseMismatch (--allow-base-mismatch) serves it if its shapes fit"
   }
 }
 --- stderr

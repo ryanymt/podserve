@@ -438,7 +438,7 @@
    "name": "lora-adapter-refused",
    "refusal": {
     "code": "LORA_ADAPTER",
-    "message": "the repository is a LoRA adapter without its base model; podserve serves whole models only"
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
    }
   },
   {
@@ -1246,6 +1246,59 @@
     "warnings": []
    },
    "name": "vision-two-gpus"
+  },
+  {
+   "name": "adapter-tawny-owl",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-askdafa",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-npc",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-sydney",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-nullspace",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-hip",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "detection": {
+    "convert": "",
+    "kind": "text",
+    "noKVCache": false,
+    "quantization": "",
+    "toolParser": "llama3_json",
+    "warnings": []
+   },
+   "name": "llama-3.1-unsloth-copy"
   }
  ]
 }

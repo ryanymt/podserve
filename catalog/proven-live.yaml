@@ -1,4 +1,4 @@
-# The models podserve has served on a real GPU (v0.5, P07 D9): docs/support-matrix.md lists them as "proven live".
+# The models podserve has served on a real GPU (from v0.5, P07 D9): docs/support-matrix.md lists them as "proven live".
 # One entry per model, its latest run, sorted by model. hack/supportmatrix reads it and refuses an entry that the
 # rules of `podserve plan` disagree with. Regenerate the page after a change:
 #   go run ./hack/supportmatrix > docs/support-matrix.md
@@ -7,14 +7,15 @@
 # gpu             <COUNT>x <TYPE>, the profile that ran
 # release, date   the podserve release it ran on, and the day
 # toolCalls       true when a tool call was asked for and returned, without engine arguments
+# adapters        the ORG/ADAPTER@COMMIT of each LoRA adapter that answered beside it, sorted
 # recording       only for a gated model: the ORG/MODEL under testdata/hf that stands in for its config
-- {model: BAAI/bge-reranker-v2-m3, commit: 953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25"}
+- {model: BAAI/bge-reranker-v2-m3, commit: 953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e, gpu: 1x nvidia-l4, release: v0.6.0, date: "2026-12-27"}
 - {model: Qwen/Qwen2.5-7B-Instruct-GPTQ-Int4, commit: e9c932ac1893a49ae0fc497ad6e1e86e2e39af20, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true}
-- {model: Qwen/Qwen3-14B, commit: 40c069824f4251a91eefaf281ebe4c544efd3e18, gpu: 2x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true}
-- {model: Qwen/Qwen3-14B-AWQ, commit: 31c69efc29464b6bb0aee1398b5a7b50a99340c3, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true}
-- {model: Qwen/Qwen3-8B, commit: b968826d9c46dd6066d109eabc6255188de91218, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true}
+- {model: Qwen/Qwen3-14B, commit: 40c069824f4251a91eefaf281ebe4c544efd3e18, gpu: 2x nvidia-l4, release: v0.6.0, date: "2026-12-27", toolCalls: true}
+- {model: Qwen/Qwen3-14B-AWQ, commit: 31c69efc29464b6bb0aee1398b5a7b50a99340c3, gpu: 1x nvidia-l4, release: v0.6.0, date: "2026-12-27", toolCalls: true}
+- {model: Qwen/Qwen3-8B, commit: b968826d9c46dd6066d109eabc6255188de91218, gpu: 1x nvidia-l4, release: v0.6.0, date: "2026-12-27", toolCalls: true, adapters: ["NicoDeVargas/qwen3-8b-npc-dialogue-lora@471f79f669d96521e1ad303884cb590c03e073dc", "Sauers/Qwen3-8B-tawny-owl-128-neurons@620d13b2ae1df84992c5074225d38d048fe68a07", "koiralasmn/askdafa-qwen3-8b-lora@fec3f833476582b73cceeb5d9e630c2b69da4ff0", "stlussea/sydney-qwen3-8b-lora@b747493463df0987ec411322d06c1122ff69c73f"]}
 - {model: Qwen/Qwen3-8B-FP8, commit: 220b46e3b2180893580a4454f21f22d3ebb187d3, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true}
-- {model: Qwen/Qwen3-Embedding-0.6B, commit: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25"}
-- {model: Qwen/Qwen3-VL-4B-Instruct, commit: ebb281ec70b05090aa6165b016eac8ec08e71b17, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true}
+- {model: Qwen/Qwen3-Embedding-0.6B, commit: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3, gpu: 1x nvidia-l4, release: v0.6.0, date: "2026-12-27"}
+- {model: Qwen/Qwen3-VL-4B-Instruct, commit: ebb281ec70b05090aa6165b016eac8ec08e71b17, gpu: 1x nvidia-l4, release: v0.6.0, date: "2026-12-27", toolCalls: true}
 - {model: RedHatAI/Qwen3-8B-quantized.w4a16, commit: b6fba0e9c9570578637ec9e2b9cde4cab6d7861a, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true}
-- {model: meta-llama/Llama-3.1-8B-Instruct, commit: 0e9e39f249a16976918f6564b8830bc894c89659, gpu: 1x nvidia-l4, release: v0.5.0, date: "2026-12-25", toolCalls: true, recording: podserve-synthetic/Llama-3.1-8B-Instruct}
+- {model: meta-llama/Llama-3.1-8B-Instruct, commit: 0e9e39f249a16976918f6564b8830bc894c89659, gpu: 1x nvidia-l4, release: v0.6.0, date: "2026-12-27", toolCalls: true, recording: podserve-synthetic/Llama-3.1-8B-Instruct, adapters: ["hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO@e60e73d20ad3708564f02a63f5663b84b1ef776b"]}

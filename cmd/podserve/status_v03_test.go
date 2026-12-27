@@ -181,7 +181,7 @@ func TestListV03(t *testing.T) {
 	if err := json.Unmarshal(e.stdout.Bytes(), &rows); err != nil || len(rows) != 5 {
 		t.Fatalf("json: %v, %d rows", err, len(rows))
 	}
-	wantRow := map[string]any{"name": "busy", "source": "hf://Qwen/Qwen3-8B", "kind": "text", "quantization": "", "toolCallParser": "", "revision": "b968826d9c46", "gpuType": "nvidia-l4",
+	wantRow := map[string]any{"name": "busy", "base": "", "source": "hf://Qwen/Qwen3-8B", "kind": "text", "quantization": "", "toolCallParser": "", "revision": "b968826d9c46", "gpuType": "nvidia-l4",
 		"gpuCount": 1.0, "replicas": 3.0, "readyReplicas": 1.0, "phase": "Ready", "endpoint": "http://10.10.0.5/v1"}
 	if !reflect.DeepEqual(rows[1], wantRow) {
 		t.Errorf("json row\n got: %v\nwant: %v", rows[1], wantRow)

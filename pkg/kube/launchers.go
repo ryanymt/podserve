@@ -2,10 +2,11 @@ package kube
 
 // launchers.go is how the operator talks to each model pod's launcher on platform.LauncherPort, at the
 // pod's IP as PodMetrics reads vLLM (docs/design/platform.md "The launcher"; operator.md "The label pool",
-// "ModelCache"; P06 D13, D16): GET /report, POST /drain and POST /undrain. The report's shape is the
-// launcher's own JSON.
+// "ModelCache"; P06 D13, D16): GET /report, POST /drain and POST /undrain and, from v0.6, POST
+// /loras/sync. The report's shape is the launcher's own JSON.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,17 @@ type Report struct {
 	CompileCache ReportCompileCache `json:"compileCache"`
 	ReadAhead    ReportReadAhead    `json:"readAhead"`
 	Engine       ReportEngine       `json:"engine"`
+}
+
+// ReportAdapter is one adapter's part: State is pending, loading, loaded or failed. Error is why it failed, or,
+// while it is loaded, why its unload did (docs/design/platform.md, "The launcher and the adapters").
+type ReportAdapter struct {
+	Name    string  `json:"name"`
+	URI     string  `json:"uri"`
+	State   string  `json:"state"`
+	Bytes   int64   `json:"bytes"`
+	Seconds float64 `json:"seconds"`
+	Error   string  `json:"error"`
 }
 
 // ReportCompileCache is the compile cache's part: State is off, pending, hit, miss, stored, exists,
@@ -60,7 +72,11 @@ type ReportEngine struct {
 type PodReport struct {
 	Pod    string
 	Report Report
-	Err    error
+	// Adapters is the report's "adapters", a LoRA base's only (v0.6, P08; T9 reads it): what the last list the
+	// launcher took names, and what the pod still holds, sorted by name; nil from any other pod. It is here and not
+	// in Report, which its callers compare.
+	Adapters []ReportAdapter
+	Err      error
 }
 
 // LauncherDeadline bounds one read of every pod's report, or one drain of every pod, as
@@ -70,6 +86,10 @@ const LauncherDeadline = PodMetricsDeadline
 // maxReportBody caps a launcher's report at 1 MiB: the report has no reason to be longer, and a
 // launcher that sends more is broken in a way worth an error, not a hang.
 const maxReportBody = 1 << 20
+
+// maxSyncAnswer caps a sync's refusal at 1 KiB: the launcher's reasons are short (platform.md), and a
+// longer answer than that is worth naming in the error, not quoting.
+const maxSyncAnswer = 1 << 10
 
 // HTTPLaunchers asks the launchers over HTTP at each pod's status.podIP and Port (platform.LauncherPort
 // when 0), all pods at once under LauncherDeadline. Client nil means http.DefaultClient.
@@ -162,12 +182,19 @@ func readReport(ctx context.Context, client *http.Client, port int, pod unstruct
 		got.Err = fmt.Errorf("pod %s: a report of %d bytes, over the %d one may take", pod.GetName(), len(body), maxReportBody)
 		return got
 	}
-	var r Report
+	var r struct {
+		Report
+		Adapters []ReportAdapter `json:"adapters"`
+	}
 	if err := json.Unmarshal(body, &r); err != nil {
 		got.Err = fmt.Errorf("pod %s: %w", pod.GetName(), err)
 		return got
 	}
-	got.Report = r
+	got.Report = r.Report
+	// nil when the pod reports no adapters key at all — a pod of a base without spec.lora, or one
+	// from before it (v0.6): the operator pushes it nothing (operator.md, step 12). An empty list is
+	// a base's pod that holds none.
+	got.Adapters = r.Adapters
 	return got
 }
 
@@ -217,6 +244,61 @@ func drainPod(ctx context.Context, client *http.Client, port int, pod unstructur
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pod %s: HTTP %s", pod.GetName(), resp.Status)
+	}
+	return nil
+}
+
+// SyncAdapters sends POST /loras/sync to each pod's launcher with the list, render.AdapterList's
+// JSON, as it is given, and returns the first failure in pods' order, naming its pod; every pod is
+// asked whatever the others answer. A pod with no IP fails. It is the operator's AdapterSyncer
+// (docs/design/platform.md, "The launcher and the adapters"; operator.md, step 12).
+func (h *HTTPLaunchers) SyncAdapters(ctx context.Context, pods []unstructured.Unstructured, list []byte) error {
+	if len(pods) == 0 {
+		return nil
+	}
+	ctx, cancel, client, port := h.launcherCall(ctx)
+	defer cancel()
+	errs := make([]error, len(pods))
+	var wg sync.WaitGroup
+	for i := range pods {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = syncPod(ctx, client, port, pods[i], list)
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs { // the first failure in pods' order, not the first to answer
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncPod sends one pod its POST; 200 ok is the only answer that takes the list, and any other
+// carries the reason the launcher refused it.
+func syncPod(ctx context.Context, client *http.Client, port int, pod unstructured.Unstructured, list []byte) error {
+	url, err := launcherURL(pod, port, platform.LorasSyncPath)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(list))
+	if err != nil {
+		return fmt.Errorf("pod %s: %w", pod.GetName(), err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("pod %s: %w", pod.GetName(), err)
+	}
+	defer resp.Body.Close()
+	reason, _ := io.ReadAll(io.LimitReader(resp.Body, maxSyncAnswer))
+	if resp.StatusCode != http.StatusOK {
+		if len(reason) > 0 {
+			return fmt.Errorf("pod %s: HTTP %s: %s", pod.GetName(), resp.Status, bytes.TrimSpace(reason))
+		}
 		return fmt.Errorf("pod %s: HTTP %s", pod.GetName(), resp.Status)
 	}
 	return nil

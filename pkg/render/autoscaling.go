@@ -60,7 +60,11 @@ func ModelRoute(in Input, owner Owner) (*unstructured.Unstructured, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gatewayRoute(name, served, refs), nil
+	lora, err := loraOf(in)
+	if err != nil {
+		return nil, err
+	}
+	return gatewayRoute(name, served, lora != nil, refs), nil
 }
 
 // ModelRouteRef names the model's HTTPRoute, as ModelGatewayRefs' first reference does.

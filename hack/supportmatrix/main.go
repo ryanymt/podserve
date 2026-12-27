@@ -1,8 +1,9 @@
 // Command supportmatrix prints docs/support-matrix.md (v0.5, P07 D9): what podserve serves, from the rules
-// `podserve plan` uses (profile.Plan and profile.Detect) and from catalog/proven-live.yaml, the record of live
-// runs. Only the headings, explanations and row labels are text here; kinds, architectures, weights, parsers and
-// refusals come from the rules, so the page changes when they do. A wrong entry is an error on stderr, exit 1, and
-// no page. Run: go run ./hack/supportmatrix [-proven FILE] > docs/support-matrix.md
+// `podserve plan` uses (profile.Plan, profile.Detect and, for the LoRA section of v0.6, profile.CheckAdapter)
+// and from catalog/proven-live.yaml, the record of live runs. Only the headings, explanations and row labels
+// are text here; kinds, architectures, weights, parsers, bases, modules and refusals come from the rules, so
+// the page changes when they do. A wrong entry is an error on stderr, exit 1, and no page. Run:
+// go run ./hack/supportmatrix [-proven FILE] > docs/support-matrix.md
 package main
 
 import (
@@ -19,25 +20,28 @@ import (
 
 	"github.com/ryanymt/podserve/catalog"
 	"github.com/ryanymt/podserve/internal/hffixture"
+	"github.com/ryanymt/podserve/pkg/modelservice"
 	"github.com/ryanymt/podserve/pkg/profile"
 )
 
 // run is one entry of catalog/proven-live.yaml.
 type run struct {
-	Model     string `json:"model"`
-	Commit    string `json:"commit"`
-	GPU       string `json:"gpu"`
-	Release   string `json:"release"`
-	Date      string `json:"date"`
-	ToolCalls bool   `json:"toolCalls"`
-	Recording string `json:"recording"`
+	Model     string   `json:"model"`
+	Commit    string   `json:"commit"`
+	GPU       string   `json:"gpu"`
+	Release   string   `json:"release"`
+	Date      string   `json:"date"`
+	ToolCalls bool     `json:"toolCalls"`
+	Adapters  []string `json:"adapters"` // ORG/ADAPTER@COMMIT, sorted: the LoRA adapters that answered beside it
+	Recording string   `json:"recording"`
 }
 
 // proven is a run with what Plan says of its model.
 type proven struct {
 	run
-	arch string // the config's first architecture, which picks the tool-calling row
-	res  profile.Result
+	arch     string // the config's first architecture, which picks the tool-calling row
+	res      profile.Result
+	adapters []string // the run's adapters as ORG/ADAPTER, in its order
 }
 
 func (p proven) kind() profile.Kind {
@@ -62,6 +66,13 @@ var (
 	gpuRE     = regexp.MustCompile(`^([1-9][0-9]*)x (\S+)$`)
 )
 
+// The request a base is planned with in the LoRA section: `podserve plan --lora`'s defaults
+// (v1alpha1.DefaultMaxLoras and DefaultMaxLoraRank). Only its refusals are read.
+const (
+	loraMaxLoras    = 4
+	loraMaxLoraRank = 32
+)
+
 func main() {
 	file := flag.String("proven", "catalog/proven-live.yaml", "the record of live runs")
 	flag.Parse()
@@ -74,15 +85,15 @@ func main() {
 }
 
 func build(file string) (string, error) {
-	archs, err := profile.LoadArchitectures(catalog.VLLMArchitectures, catalog.KindsYAML)
+	cat, archs, err := modelservice.Catalog()
 	if err != nil {
 		return "", err
 	}
-	cat, err := profile.LoadCatalog(catalog.GPUsYAML)
+	rules, err := modelservice.LoRARules()
 	if err != nil {
 		return "", err
 	}
-	runs, err := loadRuns(file, cat, archs)
+	runs, err := loadRuns(file, cat, archs, rules)
 	if err != nil {
 		return "", err
 	}
@@ -263,6 +274,155 @@ podserve turns it on by itself, from the architecture and the model's own chat t
 		}
 	}
 
+	// LoRA adapters (v0.6, P08): the bases and modules the rules name, and the refusals the rules
+	// make, each one read off a recording run through the check.
+	b.WriteString(`
+## LoRA adapters
+
+A text model deployed with ` + "`--lora`" + ` serves LoRA adapters beside itself, on one GPU. To check an adapter, run ` + "`podserve plan hf://ORG/ADAPTER`" + `.
+
+| Base models | What an adapter may change | Proven live with |
+|---|---|---|
+`)
+	bases := make([]string, 0, len(rules.Architectures))
+	for name := range rules.Architectures {
+		bases = append(bases, name)
+	}
+	sort.Strings(bases)
+	for _, name := range bases {
+		modules := append([]string(nil), rules.Architectures[name]...)
+		sort.Strings(modules)
+		var rows []string
+		for _, p := range runs {
+			if p.arch == name && len(p.adapters) > 0 {
+				rows = append(rows, p.Model+": "+strings.Join(p.adapters, ", "))
+			}
+		}
+		live := "–"
+		if len(rows) > 0 {
+			live = strings.Join(rows, "; ")
+		}
+		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", name, strings.Join(modules, "`, `"), live)
+	}
+
+	// The bases LoRA refuses: each row's model is recorded, and the refusal is what Plan with --lora
+	// makes of it.
+	b.WriteString(`
+podserve refuses LoRA on these models:
+
+| Model | The refusal |
+|---|---|
+`)
+	for _, n := range []struct {
+		what string
+		repo string
+		gpus int // the request's GPU count, 1 unless the row is about more than one
+	}{
+		{"A vision model", "Qwen/Qwen3-VL-4B-Instruct", 1},
+		{"An embedding model", "Qwen/Qwen3-Embedding-0.6B", 1},
+		{"A reranker", "BAAI/bge-reranker-v2-m3", 1},
+		{"A mixture-of-experts model", "Qwen/Qwen3-30B-A3B", 1},
+		{"A quantised checkpoint, in any format but FP8", "Qwen/Qwen3-14B-AWQ", 1},
+		{"A model on more than one GPU", "Qwen/Qwen3-14B", 2},
+	} {
+		m, err := recorded(n.repo, false)
+		if err != nil {
+			return "", err
+		}
+		_, err = profile.Plan(m, profile.Request{GPUType: "auto", GPUCount: n.gpus,
+			LoRA: &profile.LoRALimits{MaxLoras: loraMaxLoras, MaxLoraRank: loraMaxLoraRank}}, cat, archs)
+		if err == nil {
+			return "", fmt.Errorf("%s (%s): Plan with LoRA no longer refuses it", n.what, n.repo)
+		}
+		code, cerr := refusalCode(err)
+		if cerr != nil {
+			return "", fmt.Errorf("%s (%s): %w", n.what, n.repo, cerr)
+		}
+		fmt.Fprintf(&b, "| %s | `%s` |\n", n.what, code)
+	}
+
+	// The adapters LoRA refuses: each row's adapter is recorded, and the refusal is what its check
+	// makes of it against one base. A recording only exercises what its repository really does, so
+	// a change lays the fault over one, as testdata/profile/adapter-cases.json's "change" does.
+	base, err := recorded("Qwen/Qwen3-8B", true)
+	if err != nil {
+		return "", err
+	}
+	fields := make([]string, len(rules.RefusedFields))
+	for i, f := range rules.RefusedFields {
+		fields[i] = "`" + f + "`"
+	}
+	b.WriteString(`
+And these adapters:
+
+| Adapter | The refusal |
+|---|---|
+`)
+	for _, n := range []struct {
+		what   string
+		repo   string
+		allow  bool // the request's --allow-base-mismatch
+		change func(*profile.Adapter, profile.LoRARules) error
+	}{
+		{"Another PEFT method than LoRA", "koiralasmn/askdafa-qwen3-8b-lora", false,
+			func(a *profile.Adapter, _ profile.LoRARules) error { a.Config.PeftType = "IA3"; return nil }},
+		{"One that sets any of " + strings.Join(fields, ", ") + ", or a bias", "koiralasmn/askdafa-qwen3-8b-lora", false,
+			func(a *profile.Adapter, rules profile.LoRARules) error {
+				a.Config.Set = rules.RefusedFields[:1]
+				return nil
+			}},
+		{"One that replaces whole modules (`modules_to_save`)", "koiralasmn/askdafa-qwen3-8b-lora", false,
+			func(a *profile.Adapter, _ profile.LoRARules) error {
+				a.Config.ModulesToSave = []string{"embed_tokens"}
+				return nil
+			}},
+		{"One without `adapter_model.safetensors`", "koiralasmn/askdafa-qwen3-8b-lora", false,
+			func(a *profile.Adapter, _ profile.LoRARules) error {
+				var files []profile.File
+				for _, f := range a.Files {
+					if f.Name != "adapter_model.safetensors" {
+						files = append(files, f)
+					}
+				}
+				a.Files = append(files, profile.File{Name: "adapter_model.bin", Size: 1})
+				return nil
+			}},
+		{"One that changes any other module, such as the embeddings", "koiralasmn/askdafa-qwen3-8b-lora", false,
+			func(a *profile.Adapter, _ profile.LoRARules) error {
+				a.Tensors = []profile.Tensor{
+					{Name: "base_model.model.model.embed_tokens.lora_embedding_A", Dtype: "F32", Shape: []int{16, 151936}},
+					{Name: "base_model.model.model.embed_tokens.lora_embedding_B", Dtype: "F32", Shape: []int{4096, 16}},
+				}
+				return nil
+			}},
+		{"One of a rank above the base's `maxLoraRank` (32 by default)", "YixuanEvenXu/Qwen3-8B-HIP-adapter", false, nil},
+		{"One made on another base (`--allow-base-mismatch` serves it if its shapes fit)", "hensmth/Llama-3.1-8B-Instruct-NullSpace-LoRA-GRPO", false, nil},
+		{"One whose shapes don't fit the base", "llamafactory/tiny-random-Llama-3-lora", true, nil},
+	} {
+		af, err := hffixture.Load(n.repo)
+		if err != nil {
+			return "", err
+		}
+		a, err := af.Adapter(true)
+		if err != nil {
+			return "", err
+		}
+		if n.change != nil {
+			if err := n.change(&a, rules); err != nil {
+				return "", fmt.Errorf("%s (%s): %w", n.what, n.repo, err)
+			}
+		}
+		_, err = profile.CheckAdapter(a, base, profile.AdapterRequest{AllowBaseMismatch: n.allow, HasToken: true}, archs, rules)
+		if err == nil {
+			return "", fmt.Errorf("%s (%s): CheckAdapter no longer refuses it", n.what, n.repo)
+		}
+		code, cerr := refusalCode(err)
+		if cerr != nil {
+			return "", fmt.Errorf("%s (%s): %w", n.what, n.repo, cerr)
+		}
+		fmt.Fprintf(&b, "| %s | `%s` |\n", n.what, code)
+	}
+
 	// Not served.
 	b.WriteString(`
 ## Not served
@@ -276,7 +436,7 @@ podserve turns it on by itself, from the architecture and the model's own chat t
 		{"Speech and audio models", "openai/whisper-large-v3-turbo"},
 		{"Video models", "llava-hf/LLaVA-NeXT-Video-7B-hf"},
 		{"Image generation", "stabilityai/stable-diffusion-xl-base-1.0"},
-		{"A LoRA adapter on its own", "llamafactory/tiny-random-Llama-3-lora"},
+		{"A LoRA adapter without its base (`deploy` with no `--base`)", "llamafactory/tiny-random-Llama-3-lora"},
 		{"Classifiers", "nlptown/bert-base-multilingual-uncased-sentiment"},
 		{"Rerankers built on a text-generation model", "Qwen/Qwen3-Reranker-0.6B"},
 		{"Embedding models with extra layers after the pooling", "sentence-transformers/LaBSE"},
@@ -337,7 +497,7 @@ func recorded(repo string, withToken bool) (profile.Model, error) {
 }
 
 // loadRuns reads the record of live runs and holds each entry to the rules.
-func loadRuns(file string, cat profile.Catalog, archs profile.Architectures) ([]proven, error) {
+func loadRuns(file string, cat profile.Catalog, archs profile.Architectures, rules profile.LoRARules) ([]proven, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -391,6 +551,8 @@ func loadRuns(file string, cat profile.Catalog, archs profile.Architectures) ([]
 		if err != nil {
 			return nil, bad("%v", err)
 		}
+		// A stand-in keeps the name of the model that ran: an adapter names that one as its base.
+		m.Repo = e.Model
 		res, err := profile.Plan(m, profile.Request{GPUType: "auto", HasToken: true}, cat, archs)
 		if err != nil {
 			return nil, bad("plan refuses it: %v", err)
@@ -401,7 +563,41 @@ func loadRuns(file string, cat profile.Catalog, archs profile.Architectures) ([]
 		if e.ToolCalls && res.ToolParser == "" {
 			return nil, bad("it claims tool calls, and plan turns no parser on")
 		}
-		out = append(out, proven{e, m.Config.Architectures[0], res})
+
+		// The adapters the run served beside it (v0.6, P08), held to the same rules: sorted, recorded
+		// at the commit named, and accepted by the check against the base they ran on.
+		served := make([]string, 0, len(e.Adapters))
+		var last string
+		for _, spec := range e.Adapters {
+			at := strings.LastIndex(spec, "@")
+			if at <= 0 || at == len(spec)-1 {
+				return nil, bad("adapter %q isn't ORG/ADAPTER@COMMIT", spec)
+			}
+			if last != "" && spec <= last {
+				return nil, bad("the adapters are out of order: %s after %s", spec, last)
+			}
+			arepo, acommit := spec[:at], spec[at+1:]
+			if !commitRE.MatchString(acommit) {
+				return nil, bad("adapter %s: commit %q isn't a full commit SHA", arepo, acommit)
+			}
+			af, err := hffixture.Load(arepo)
+			if err != nil {
+				return nil, bad("no recording of adapter %s: %v", arepo, err)
+			}
+			if af.Info.SHA != acommit {
+				return nil, bad("adapter %s: commit %s isn't the recorded one, %s", arepo, acommit, af.Info.SHA)
+			}
+			a, err := af.Adapter(true)
+			if err != nil {
+				return nil, bad("adapter %s: %v", arepo, err)
+			}
+			if _, err := profile.CheckAdapter(a, m, profile.AdapterRequest{HasToken: true}, archs, rules); err != nil {
+				return nil, bad("adapter %s: the check refuses it: %v", arepo, err)
+			}
+			served = append(served, arepo)
+			last = spec
+		}
+		out = append(out, proven{run: e, arch: m.Config.Architectures[0], res: res, adapters: served})
 	}
 	return out, nil
 }

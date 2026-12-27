@@ -1,7 +1,7 @@
 package main
 
 // Parked spine test (P07 T2) for T12: `git mv` it to cmd/podserve/kinds_v05_test.go, unchanged. What the CLI shows
-// of a model's kind (docs/design/cli.md; P07 D1, D9): `status` and `list` from the status the operator wrote, and
+// of a model's kind (docs/design/cli.md; P07 D2, D8): `status` and `list` from the status the operator wrote, and
 // `deploy --task`. `plan`'s text, JSON and refusals are the goldens in testdata/cli.
 
 import (

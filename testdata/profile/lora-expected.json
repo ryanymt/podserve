@@ -1,0 +1,599 @@
+{
+ "cases": [
+  {
+   "name": "qwen3-8b",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 1798169624,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 1040711680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 11264,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 12194,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "llama-3.1-8b",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 131072,
+    "kvCacheBytes": 2153208744,
+    "lora": {
+     "adapterMaxBytes": 339738624,
+     "bytes": 1006632960,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 167772160
+    },
+    "maxModelLen": 16384,
+    "modelMaxLen": 131072,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 16427,
+    "toolParser": "llama3_json",
+    "warnings": [],
+    "weightsBytes": 16060556376
+   }
+  },
+  {
+   "name": "mistral-7b",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 131072,
+    "kvCacheBytes": 3717684192,
+    "lora": {
+     "adapterMaxBytes": 339738624,
+     "bytes": 1006632960,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 167772160
+    },
+    "maxModelLen": 27648,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 28363,
+    "warnings": [
+     "model has no pipeline_tag; treating it as text-generation because its architecture is MistralForCausalLM"
+    ],
+    "weightsBytes": 14496080928
+   }
+  },
+  {
+   "name": "qwen2.5-7b",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 57344,
+    "kvCacheBytes": 3013950512,
+    "lora": {
+     "adapterMaxBytes": 327155712,
+     "bytes": 975175680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 161480704
+    },
+    "maxModelLen": 32768,
+    "modelMaxLen": 32768,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 52559,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 15231271888
+   }
+  },
+  {
+   "name": "two-slots",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2234639384,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 604241920,
+     "maxLoraRank": 32,
+     "maxLoras": 2,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 14336,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 15154,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "rank-128",
+   "refusal": {
+    "code": "LORA_DOES_NOT_FIT",
+    "message": "LoRA with 4 slots of rank 128 needs about 3.4 GiB, which leaves room for 0 tokens of context on 1x nvidia-l4; it needs 4096: lower maxLoras or maxLoraRank"
+   }
+  },
+  {
+   "name": "one-slot-rank-128",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 1798169624,
+    "lora": {
+     "adapterMaxBytes": 1400897536,
+     "bytes": 1040711680,
+     "maxLoraRank": 128,
+     "maxLoras": 1,
+     "slotBytes": 698351616
+    },
+    "maxModelLen": 11264,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 12194,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "eight-slots-rank-8",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 2234639384,
+    "lora": {
+     "adapterMaxBytes": 91488256,
+     "bytes": 604241920,
+     "maxLoraRank": 8,
+     "maxLoras": 8,
+     "slotBytes": 43646976
+    },
+    "maxModelLen": 14336,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 15154,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "a-context-asked",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 1798169624,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 1040711680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 8192,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 12194,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "a-context-too-long",
+   "refusal": {
+    "code": "LORA_DOES_NOT_FIT",
+    "message": "LoRA with 4 slots of rank 32 needs about 1.0 GiB, which leaves room for 12194 tokens of context on 1x nvidia-l4; it needs 16384: lower maxLoras or maxLoraRank"
+   }
+  },
+  {
+   "name": "l4-asked",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 1798169624,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 1040711680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 11264,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 12194,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "less-memory",
+   "result": {
+    "deployable": false,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 80,
+    "gpuType": "nvidia-tesla-a100",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 13888250904,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 1040711680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 2,
+    "shape": {
+     "cpu": "10",
+     "gpus": 1,
+     "machineType": "a2-highgpu-1g",
+     "memory": "76Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 94185,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "two-gpus",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "podserve serves LoRA adapters on one GPU only, not 2"
+   }
+  },
+  {
+   "name": "one-gpu-asked",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 1798169624,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 1040711680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 11264,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 12194,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "14b-needs-a-larger-gpu",
+   "result": {
+    "deployable": false,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-tesla-a100",
+    "kind": "text",
+    "kvBytesPerToken": 163840,
+    "kvCacheBytes": 4114235352,
+    "lora": {
+     "adapterMaxBytes": 517996544,
+     "bytes": 1452277760,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 256901120
+    },
+    "maxModelLen": 24576,
+    "modelMaxLen": 40960,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "10",
+     "gpus": 1,
+     "machineType": "a2-highgpu-1g",
+     "memory": "76Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 25111,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 29536665640
+   }
+  },
+  {
+   "name": "14b-on-an-l4",
+   "refusal": {
+    "code": "DOES_NOT_FIT",
+    "message": "needs about 27.5 GiB for weights; the largest option tried (1x nvidia-l4) has room for 17.5 GiB"
+   }
+  },
+  {
+   "name": "235b-does-not-fit",
+   "refusal": {
+    "code": "DOES_NOT_FIT",
+    "message": "needs about 61.0 GiB for weights; the largest option tried (1x nvidia-l4) has room for 17.5 GiB"
+   }
+  },
+  {
+   "name": "fp8",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 8743057616,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 1040711680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 40960,
+    "modelMaxLen": 40960,
+    "quantization": "fp8",
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 59292,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 9436628784
+   }
+  },
+  {
+   "name": "awq",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "podserve serves LoRA adapters on unquantised and fp8 models only; this one is awq 4-bit"
+   }
+  },
+  {
+   "name": "moe",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "podserve serves LoRA adapters on LlamaForCausalLM, MistralForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM, not on Qwen3MoeForCausalLM"
+   }
+  },
+  {
+   "name": "vision",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "podserve serves LoRA adapters on text-generation models only; this one is vision"
+   }
+  },
+  {
+   "name": "embed",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "podserve serves LoRA adapters on text-generation models only; this one is embed"
+   }
+  },
+  {
+   "name": "rerank",
+   "refusal": {
+    "code": "UNSUPPORTED_LORA_BASE",
+    "message": "podserve serves LoRA adapters on text-generation models only; this one is rerank"
+   }
+  },
+  {
+   "name": "olmo",
+   "refusal": {
+    "code": "UNSUPPORTED_ARCHITECTURE",
+    "message": "architecture Olmo2ForCausalLM is not one podserve serves on vLLM v0.32.0"
+   }
+  },
+  {
+   "name": "gated-no-token",
+   "refusal": {
+    "code": "GATED_NO_TOKEN",
+    "message": "the model is gated; set HF_TOKEN to a token whose owner has accepted its licence"
+   }
+  },
+  {
+   "name": "no-intermediate-size",
+   "refusal": {
+    "code": "INVALID_CONFIG",
+    "message": "config.json is unreadable or incomplete: missing intermediate_size"
+   }
+  },
+  {
+   "name": "no-head-dim-no-kv-heads",
+   "refusal": {
+    "code": "LORA_DOES_NOT_FIT",
+    "message": "LoRA with 4 slots of rank 32 needs about 1.0 GiB, which leaves room for 2928 tokens of context on 1x nvidia-l4; it needs 4096: lower maxLoras or maxLoraRank"
+   }
+  },
+  {
+   "name": "a-short-model",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 147456,
+    "kvCacheBytes": 1798169624,
+    "lora": {
+     "adapterMaxBytes": 353370112,
+     "bytes": 1040711680,
+     "maxLoraRank": 32,
+     "maxLoras": 4,
+     "slotBytes": 174587904
+    },
+    "maxModelLen": 2048,
+    "modelMaxLen": 2048,
+    "seqsAtMaxLen": 5,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 12194,
+    "toolParser": "hermes",
+    "warnings": [],
+    "weightsBytes": 16381516776
+   }
+  },
+  {
+   "name": "an-adapter",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  }
+ ]
+}

@@ -48,15 +48,32 @@ rules:
   - update
   - patch
 - apiGroups:
-  - ""
+  - podserve.dev
+  resources:
+  - adapters
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - podserve.dev
+  resources:
+  - adapters/status
+  verbs:
+  - update
+- apiGroups:
+  - ''
   resources:
   - configmaps
   verbs:
   - get
   - list
   - watch
+  - create
+  - patch
+  - delete
 - apiGroups:
-  - ""
+  - ''
   resources:
   - pods
   verbs:
@@ -66,13 +83,13 @@ rules:
   - patch
   - delete
 - apiGroups:
-  - ""
+  - ''
   resources:
   - pods/log
   verbs:
   - get
 - apiGroups:
-  - ""
+  - ''
   resources:
   - events
   verbs:
@@ -80,7 +97,7 @@ rules:
   - list
   - watch
 - apiGroups:
-  - ""
+  - ''
   resources:
   - services
   verbs:
@@ -264,7 +281,7 @@ spec:
   template:
     metadata:
       annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        cluster-autoscaler.kubernetes.io/safe-to-evict: 'false'
       labels:
         app.kubernetes.io/component: operator
         app.kubernetes.io/managed-by: podserve
@@ -365,27 +382,22 @@ spec:
 ---
 apiVersion: v1
 data:
-  plugins.yaml: |
-    apiVersion: llm-d.ai/v1
-    kind: EndpointPickerConfig
-    plugins:
-    - type: queue-scorer
-    - type: kv-cache-utilization-scorer
-    - type: prefix-cache-scorer
-    - type: metrics-data-source
-      parameters: {scheme: http, path: /metrics, insecureSkipVerify: true}
-    - type: core-metrics-extractor
-    schedulingProfiles:
-    - name: default
-      plugins:
-      - {pluginRef: queue-scorer, weight: 2}
-      - {pluginRef: kv-cache-utilization-scorer, weight: 2}
-      - {pluginRef: prefix-cache-scorer, weight: 3}
+  plugins.yaml: "apiVersion: llm-d.ai/v1\nkind: EndpointPickerConfig\nplugins:\n- type: queue-scorer\n- type: kv-cache-utilization-scorer\n- type: prefix-cache-scorer\n- type: metrics-data-source\n  parameters: {scheme: http, path: /metrics, insecureSkipVerify: true}\n- type: core-metrics-extractor\nschedulingProfiles:\n- name: default\n  plugins:\n  - {pluginRef: queue-scorer, weight: 2}\n  - {pluginRef: kv-cache-utilization-scorer, weight: 2}\n  - {pluginRef: prefix-cache-scorer, weight: 3}\n"
 kind: ConfigMap
 metadata:
   labels:
     app.kubernetes.io/managed-by: podserve
   name: podserve-epp
+  namespace: podserve
+---
+apiVersion: v1
+data:
+  plugins.yaml: "apiVersion: llm-d.ai/v1\nkind: EndpointPickerConfig\nplugins:\n- type: queue-scorer\n- type: kv-cache-utilization-scorer\n- type: prefix-cache-scorer\n- type: lora-affinity-scorer\n- type: metrics-data-source\n  parameters: {scheme: http, path: /metrics, insecureSkipVerify: true}\n- type: core-metrics-extractor\nschedulingProfiles:\n- name: default\n  plugins:\n  - {pluginRef: queue-scorer, weight: 2}\n  - {pluginRef: kv-cache-utilization-scorer, weight: 2}\n  - {pluginRef: prefix-cache-scorer, weight: 3}\n  - {pluginRef: lora-affinity-scorer, weight: 4}\n"
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: podserve
+  name: podserve-epp-lora
   namespace: podserve
 ---
 apiVersion: v1
@@ -405,7 +417,7 @@ metadata:
   namespace: podserve
 rules:
 - apiGroups:
-  - ""
+  - ''
   resources:
   - pods
   verbs:
@@ -448,19 +460,7 @@ subjects:
 ---
 apiVersion: v1
 data:
-  config.yaml: |
-    apiVersion: llm-d.ai/v1alpha1
-    kind: PayloadProcessorConfig
-    plugins:
-    - type: body-field-to-header
-      parameters: {fieldName: model, headerName: X-Gateway-Model-Name}
-    - type: base-model-to-header
-    profiles:
-    - name: default
-      plugins:
-        request:
-        - pluginRef: body-field-to-header
-        - pluginRef: base-model-to-header
+  config.yaml: "apiVersion: llm-d.ai/v1alpha1\nkind: PayloadProcessorConfig\nplugins:\n- type: body-field-to-header\n  parameters: {fieldName: model, headerName: X-Gateway-Model-Name}\n- type: base-model-to-header\nprofiles:\n- name: default\n  plugins:\n    request:\n    - pluginRef: body-field-to-header\n    - pluginRef: base-model-to-header\n"
 kind: ConfigMap
 metadata:
   labels:
@@ -485,7 +485,7 @@ metadata:
   namespace: podserve
 rules:
 - apiGroups:
-  - ""
+  - ''
   resources:
   - configmaps
   verbs:
@@ -612,7 +612,7 @@ spec:
     logConfig:
       enabled: true
   targetRef:
-    group: ""
+    group: ''
     kind: Service
     name: podserve-router
 ---
@@ -642,7 +642,7 @@ spec:
   - extensions:
     - authority: myext.com
       backendRef:
-        group: ""
+        group: ''
         kind: Service
         name: podserve-router
         port: 9004
@@ -672,6 +672,25 @@ spec:
     kind: Gateway
     name: podserve-gateway
   rules:
+  - backendRefs:
+    - name: podserve-responder
+      port: 8081
+    matches:
+    - path:
+        type: PathPrefix
+        value: /v1/load_lora_adapter
+    - path:
+        type: PathPrefix
+        value: /v1/unload_lora_adapter
+    - path:
+        type: PathPrefix
+        value: /adapters
+    - path:
+        type: PathPrefix
+        value: /metrics
+    - path:
+        type: PathPrefix
+        value: /v1/models
   - backendRefs:
     - name: podserve-responder
       port: 8081

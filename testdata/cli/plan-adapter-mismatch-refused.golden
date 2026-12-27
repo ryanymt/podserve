@@ -1,0 +1,5 @@
+args: ["plan", "hf://koiralasmn/askdafa-qwen3-8b-lora", "--base", "hf://unsloth/Meta-Llama-3.1-8B-Instruct"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve koiralasmn/askdafa-qwen3-8b-lora: it was made on Qwen/Qwen3-8B, not on unsloth/Meta-Llama-3.1-8B-Instruct; allowBaseMismatch (--allow-base-mismatch) serves it if its shapes fit (BASE_MISMATCH)

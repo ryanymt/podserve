@@ -45,9 +45,20 @@ var ownedArgs = map[string]bool{
 	"--load-format": true, "--model-loader-extra-config": true,
 	"--port": true, "--host": true, "--download-dir": true, "--config": true,
 	"--cudagraph-capture-sizes": true, // v0.4: a platform lever (P06 D11)
-	// v0.5: how each kind is served, and which images a vision model may read (P07 D2, D3, D7)
+	// v0.5: how each kind is served, and which images a vision model may read (P07 D2, D7)
 	"--runner": true, "--convert": true,
 	"--allowed-media-domains": true, "--allowed-local-media-path": true,
+	// v0.6: spec.lora sets LoRA (P08 D-119): vLLM's whole LoRA group, both forms of its switches; and the
+	// guard on the adapter endpoints is a middleware (D-115)
+	"--enable-lora": true, "--no-enable-lora": true,
+	"--max-loras": true, "--max-lora-rank": true, "--max-cpu-loras": true, "--lora-modules": true,
+	"--lora-dtype": true, "--lora-target-modules": true, "--default-mm-loras": true, "--max-lora-cls-labels": true,
+	"--fully-sharded-loras": true, "--no-fully-sharded-loras": true,
+	"--specialize-active-lora": true, "--no-specialize-active-lora": true,
+	"--enable-tower-connector-lora": true, "--no-enable-tower-connector-lora": true,
+	"--enable-mixed-moe-lora-format": true, "--no-enable-mixed-moe-lora-format": true,
+	"--enable-moe-shared-loras": true, "--no-enable-moe-shared-loras": true,
+	"--middleware": true,
 }
 
 // ownedList is ownedArgs sorted. The abbreviation search wants the shortest owned argument a
@@ -65,38 +76,15 @@ var ownedList = func() []string {
 // Validate checks a defaulted ModelService against docs/design/modelservice.md and returns every
 // problem found, in field order. nil means valid.
 func Validate(ms *ModelService) []FieldError {
-	var errs []FieldError
-
-	if ms.Name == "" {
-		errs = append(errs, FieldError{Path: "metadata.name", Message: "required"})
-	} else if len(ms.Name) > 40 || !nameRe.MatchString(ms.Name) {
-		errs = append(errs, FieldError{Path: "metadata.name", Message: "must be a lowercase DNS label of at most 40 characters (a-z, 0-9, '-', starting with a letter)"})
-	} else if msg := reservedNameMessage(ms.Name); msg != "" {
-		errs = append(errs, FieldError{Path: "metadata.name", Message: msg})
-	}
-	if ms.Namespace != "" && ms.Namespace != "podserve" {
-		errs = append(errs, FieldError{Path: "metadata.namespace", Message: `must be "podserve" (podserve uses one namespace)`})
-	}
-
-	switch src := ms.Spec.Model.Source; {
-	case src == "":
-		errs = append(errs, FieldError{Path: "spec.model.source", Message: "required"})
-	case len(src) > 200:
-		errs = append(errs, FieldError{Path: "spec.model.source", Message: "must be at most 200 characters"})
-	case !sourceRe.MatchString(src):
-		errs = append(errs, FieldError{Path: "spec.model.source", Message: "must be hf://ORG/MODEL"})
-	}
-	if rev := ms.Spec.Model.Revision; rev != "" && (len(rev) > 128 || !idRe.MatchString(rev)) {
-		errs = append(errs, FieldError{Path: "spec.model.revision", Message: "must be a branch, tag or commit SHA (letters, digits, '.', '_', '-', '/'), at most 128 characters"})
-	}
+	errs := metaErrors(ms.Name, ms.Namespace)
+	errs = append(errs, sourceErrors("spec.model.source", ms.Spec.Model.Source)...)
+	errs = append(errs, revisionErrors("spec.model.revision", ms.Spec.Model.Revision)...)
 	switch ms.Spec.Model.Task {
 	case "", TaskAuto, TaskGenerate, TaskEmbed, TaskRerank:
 	default:
 		errs = append(errs, FieldError{Path: "spec.model.task", Message: "must be one of auto, generate, embed, rerank"})
 	}
-	if name := ms.Spec.ServedModelName; name != "" && (len(name) > 128 || !idRe.MatchString(name)) {
-		errs = append(errs, FieldError{Path: "spec.servedModelName", Message: "must match [A-Za-z0-9][A-Za-z0-9._/-]*, at most 128 characters"})
-	}
+	errs = append(errs, servedNameErrors(ms.Spec.ServedModelName)...)
 
 	if !gpuTypeAllowed(ms.Spec.Accelerator.Type) {
 		errs = append(errs, FieldError{Path: "spec.accelerator.type", Message: "must be one of " + strings.Join(gpuTypes, ", ")})
@@ -156,7 +144,50 @@ func Validate(ms *ModelService) []FieldError {
 			Message: fmt.Sprintf("is for a text-generation model (spec.model.task is %s)", task),
 		})
 	}
+	return append(errs, loraErrors(ms)...)
+}
+
+// The checks a ModelService and an Adapter share, with one text for both.
+
+func metaErrors(name, namespace string) []FieldError {
+	var errs []FieldError
+	if name == "" {
+		errs = append(errs, FieldError{Path: "metadata.name", Message: "required"})
+	} else if len(name) > 40 || !nameRe.MatchString(name) {
+		errs = append(errs, FieldError{Path: "metadata.name", Message: "must be a lowercase DNS label of at most 40 characters (a-z, 0-9, '-', starting with a letter)"})
+	} else if msg := reservedNameMessage(name); msg != "" {
+		errs = append(errs, FieldError{Path: "metadata.name", Message: msg})
+	}
+	if namespace != "" && namespace != "podserve" {
+		errs = append(errs, FieldError{Path: "metadata.namespace", Message: `must be "podserve" (podserve uses one namespace)`})
+	}
 	return errs
+}
+
+func sourceErrors(path, src string) []FieldError {
+	switch {
+	case src == "":
+		return []FieldError{{Path: path, Message: "required"}}
+	case len(src) > 200:
+		return []FieldError{{Path: path, Message: "must be at most 200 characters"}}
+	case !sourceRe.MatchString(src):
+		return []FieldError{{Path: path, Message: "must be hf://ORG/MODEL"}}
+	}
+	return nil
+}
+
+func revisionErrors(path, rev string) []FieldError {
+	if rev != "" && (len(rev) > 128 || !idRe.MatchString(rev)) {
+		return []FieldError{{Path: path, Message: "must be a branch, tag or commit SHA (letters, digits, '.', '_', '-', '/'), at most 128 characters"}}
+	}
+	return nil
+}
+
+func servedNameErrors(name string) []FieldError {
+	if name != "" && (len(name) > 128 || !idRe.MatchString(name)) {
+		return []FieldError{{Path: "spec.servedModelName", Message: "must match [A-Za-z0-9][A-Za-z0-9._/-]*, at most 128 characters"}}
+	}
+	return nil
 }
 
 // reservedNameMessage is the FieldError message for a name podserve uses for its own objects
@@ -239,7 +270,7 @@ func firstToken(arg string) string {
 // form argparse adds to turn the switch off.
 var toolArgs = []string{"--enable-auto-tool-choice", "--no-enable-auto-tool-choice", "--tool-call-parser"}
 
-// SetsToolCalling says whether the spec's extraArgs set tool calling themselves (v0.5, P07 D6): any item
+// SetsToolCalling says whether the spec's extraArgs set tool calling themselves (v0.5, P07 D3): any item
 // that is, abbreviates or negates --enable-auto-tool-choice or --tool-call-parser, read as rule 4 reads an
 // owned argument. podserve then sets neither (profile.Request.NoToolParser), so the user's choice stands
 // whole.

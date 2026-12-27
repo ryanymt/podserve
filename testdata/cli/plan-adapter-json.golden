@@ -1,0 +1,22 @@
+args: ["plan", "hf://Sauers/Qwen3-8B-tawny-owl-128-neurons", "-o", "json"]
+exit: 0
+--- stdout
+{
+  "adapter": {
+    "repo": "Sauers/Qwen3-8B-tawny-owl-128-neurons",
+    "revision": "620d13b2ae1df84992c5074225d38d048fe68a07",
+    "license": "apache-2.0",
+    "rank": 32,
+    "targetModules": [
+      "down_proj",
+      "gate_proj",
+      "up_proj"
+    ],
+    "layers": 36,
+    "sizeBytes": 226521064,
+    "base": "Qwen/Qwen3-8B",
+    "namedBase": "Qwen/Qwen3-8B",
+    "warnings": []
+  }
+}
+--- stderr

@@ -3,6 +3,7 @@
   "LlamaForCausalLM"
  ],
  "hidden_size": 4096,
+ "intermediate_size": 14336,
  "max_position_embeddings": 131072,
  "model_type": "llama",
  "num_attention_heads": 32,

@@ -5,7 +5,8 @@ model a revision is, picks the GPU type and count, tensor-parallel size, dtype a
 refuses with a code. `profile.Detect(model, request, architectures)` is its first half (v0.5, P07 D2): the
 kind, the quantisation and the tool-call parser, or a refusal.
 - **Pure:** no network, no cluster, no clock.
-- **In Go:** `kind.go` (`Detect`, P07 T5), `profile.go` and `memory.go` (`Plan`, T6), `pooling.go`.
+- **In Go:** `kind.go` (`Detect`, P07 T5), `profile.go` and `memory.go` (`Plan`, T6), `pooling.go`; and for v0.6
+  `lora.go` (the types) and `adapter.go` (`CheckAdapter`, P08 T5), which are pure too.
   `testdata/spine/profile/expected.py` implements this document again, independently, to generate
   `testdata/profile/{detect,plan}-expected.json` from `plan-cases.json`. `tests/profile-expected.test.sh`
   keeps them in step.
@@ -29,6 +30,7 @@ unless stated.
   - `HasToken`.
   - `Task` (v0.5): `""`/`auto`, `generate`, `embed` or `rerank`, from `spec.model.task`.
   - `NoToolParser` (v0.5): the spec's `extraArgs` set tool calling (`v1alpha1.SetsToolCalling`).
+  - `LoRA` (v0.6): `maxLoras` and `maxLoraRank`, from `spec.lora`; nil = off ("LoRA" below).
 - **`Catalog`:** `catalog/gpus.yaml`, in preference order. Each GPU type has `type`, `deployable`,
   `usableMiB`, `shapes` (per GPU count: machine type, CPU and memory requests) and `quota`: the
   regional Compute Engine quota metrics a node of the type counts against, `onDemand` and `spot`
@@ -43,6 +45,7 @@ unless stated.
     need settings podserve doesn't have: `vision`; `embedEncoders` and `embedDecoders`; `rerankEncoders`. An
     encoder (`Encoder`) has no KV cache. A test fails when a name isn't in vLLM's matching table
     (`testdata/vllm-v0.32.0-tables.txt`).
+  - `catalog/vllm-v0.32.0-lora.yaml` (v0.6) marks the `Text` ones podserve serves LoRA adapters on (`Roles.LoRA`).
 
 ## Detecting the kind (v0.5, P07 D2)
 
@@ -307,6 +310,130 @@ weights 16,382,… bytes in 5 indexed shards.
 - **2× L4:** weights 14.8 GB per GPU. Free ≈ 5.4 GB per GPU. Per GPU per token = 163,840 / 2 =
   81,920 B, for a capacity of about 65,400 tokens (v0.4: 52,298, before the smaller reserve on two GPUs). Max context = min(40,960, …) = **40,960**.
 - Tested live in T11.
+
+## LoRA (v0.6, P08 D-117, D-119, D-120)
+
+`catalog/vllm-v0.32.0-lora.yaml` (`profile.LoadLoRARules`) is what the pinned vLLM takes as an adapter and which bases
+podserve serves with adapters. `hack/vllm-lora.py` generates it from vLLM's source.
+
+### Which bases take LoRA
+
+With `Request.LoRA` set, `Plan` makes these checks right after `Detect`'s, and refuses with `UNSUPPORTED_LORA_BASE`:
+
+| # | Refused | Message |
+|---|---|---|
+| 1 | the kind isn't `text` | `podserve serves LoRA adapters on text-generation models only; this one is <KIND>` |
+| 2 | the architecture isn't in the LoRA list (`Roles.LoRA`) | `podserve serves LoRA adapters on <LIST>, not on <ARCH>` |
+| 3 | `Quantization` is neither empty nor `fp8` (T1 ran FP8; no other format was tried) | `podserve serves LoRA adapters on unquantised and fp8 models only; this one is <QUANTIZATION>` |
+| 4 | `Request.GPUCount` is above 1 | `podserve serves LoRA adapters on one GPU only, not <N>` |
+
+`<LIST>` is the names in alphabetical order, joined by `, `. The list has the architectures whose layers are all sized by
+the formula below: Llama, Mistral, Qwen2 and Qwen3. Check 2 of `Plan` then also needs `IntermediateSize` above 0, last
+in its order (`missing intermediate_size`).
+
+An FP8 copy is a repo of its own, so an adapter made on the unquantised original is a `BASE_MISMATCH` there, and is
+served with `allowBaseMismatch`: the shapes are the same (T1 ran one).
+
+### LoRA's memory
+
+vLLM reserves `maxLoras` slots of rank `maxLoraRank` on every layer at the start, in 16-bit, used or not:
+```
+heads = NumAttentionHeads;  kv = NumKeyValueHeads or heads;  hd = HeadDim or HiddenSize / heads
+perLayer  = (HiddenSize + heads*hd)              # q_proj
+          + 2 * (HiddenSize + kv*hd)             # k_proj, v_proj
+          + (heads*hd + HiddenSize)              # o_proj
+          + 3 * (HiddenSize + IntermediateSize)  # gate_proj, up_proj, down_proj
+SlotBytes = perLayer * NumHiddenLayers * MaxLoraRank * 2
+slots     = SlotBytes * MaxLoras
+Bytes     = slots + slots / 4 + 160 MiB          # LoRAExtraDivisor, LoRAFixedMiB
+AdapterMaxBytes = SlotBytes * 2 + 4 MiB          # float32, and the header (AdapterHeaderMaxBytes)
+```
+`Bytes` comes off `free` in the search. The quarter and the fixed part were measured in P08 T1, each on a first start:
+
+| Base, limits | GPU memory left for the KV cache without LoRA | With LoRA | Taken | `slots` | `Bytes` |
+|---|---|---|---|---|---|
+| Qwen3-8B, 4 × 32 | 3,008 MiB | 2,007 MiB | 1,001 MiB | 666 MiB | 992 MiB |
+| Qwen3-8B, 2 × 32 | 3,008 MiB | about 2,430 MiB | about 578 MiB | 333 MiB | 576 MiB |
+| Qwen3-8B, 8 × 8 | 3,008 MiB | about 2,430 MiB | about 578 MiB | 333 MiB | 576 MiB |
+| Qwen3-8B, 1 × 128 | 3,008 MiB | about 2,000 MiB | about 1,010 MiB | 666 MiB | 992 MiB |
+| Llama 3.1 8B, 4 × 32 | 3,490 MiB | 2,520 MiB | 970 MiB | 640 MiB | 960 MiB |
+| Qwen3-8B-FP8, 4 × 32 | 9,497 MiB | 8,489 MiB | 1,008 MiB | 666 MiB | 992 MiB |
+
+### The search with LoRA
+
+`counts` is `[1]`. The search goes round by round as for any model (the requested type, or the deployable ones and then
+the others), with `Bytes` off `free`. When a round finds nothing, it runs once more without `Bytes`. If that finds a
+fit, LoRA is what doesn't fit, and `Plan` refuses with `LORA_DOES_NOT_FIT`:
+
+`LoRA with <N> slots of rank <R> needs about <W> GiB, which leaves room for <C> tokens of context on 1x <TYPE>; it needs
+<NEED>: lower maxLoras or maxLoraRank` (one line)
+
+- `<W>` is `Bytes` in GiB to 1 decimal place, `<TYPE>` the type found without `Bytes`.
+- `<C>` is the capacity there with `Bytes` off, 0 when `free` is below 0. `<NEED>` is the search's `need`.
+
+When no round fits even without `Bytes`, the refusal is `DOES_NOT_FIT`, with the message the model gets on one GPU
+without LoRA.
+`Result.LoRA` is the limits, `SlotBytes`, `Bytes` and `AdapterMaxBytes`; without `Request.LoRA` it is absent, and nothing
+else in the result changes.
+
+### The adapter check
+
+`profile.CheckAdapter(adapter Adapter, base Model, req AdapterRequest, archs Architectures, rules LoRARules)
+(AdapterResult, error)` describes an adapter or refuses it (`adapter.go`, T5). The first failure wins:
+
+| # | Refused | Code | Message |
+|---|---|---|---|
+| 1 | the adapter is gated, without a token | `GATED_NO_TOKEN` | `the adapter is gated; set HF_TOKEN to a token whose owner has accepted its licence` |
+| 2 | `Config` is nil | `NOT_AN_ADAPTER` | `the repository has no adapter_config.json` |
+| 3 | `PeftType` is `""` | `INVALID_ADAPTER` | `adapter_config.json is unreadable or incomplete: missing peft_type` |
+| 4 | `PeftType` isn't `LORA` | `NOT_LORA` | `its peft_type is <PEFT_TYPE>; podserve serves LoRA adapters only` |
+| 5 | `Missing` isn't empty | `INVALID_ADAPTER` | `adapter_config.json is unreadable or incomplete: missing <THE FIRST>` |
+| 6 | `R`, or a value of `RankPattern`, is below 1 | `INVALID_ADAPTER` | `adapter_config.json is unreadable or incomplete: a rank of <THE SMALLEST>` |
+| 7 | one of `rules.RefusedFields` is in `Set` | `UNSUPPORTED_ADAPTER` | `adapter_config.json sets <FIELD>, which vLLM v0.32.0 doesn't support` (the first in the rules' order) |
+| 8 | `Bias` is neither `""` nor `none` | `UNSUPPORTED_ADAPTER` | `adapter_config.json sets bias to <BIAS>, which vLLM v0.32.0 doesn't support` |
+| 9 | `ModulesToSave` isn't empty | `UNSUPPORTED_ADAPTER` | `it replaces whole modules of its base (modules_to_save: <A, B>), which podserve doesn't serve` |
+| 10 | `InitWeights`, in lower case, is neither `""` nor in `rules.InitWeights` | `UNSUPPORTED_ADAPTER` | `adapter_config.json sets init_lora_weights to <VALUE>, which vLLM v0.32.0 doesn't support` |
+| 11 | no top-level `adapter_model.safetensors` | `NO_SAFETENSORS` | `the adapter has no adapter_model.safetensors; podserve does not load pickle (.bin) weights` |
+| 12 | `Tensors` is empty | `INVALID_ADAPTER` | `adapter_model.safetensors has no tensors` |
+| 13 | the base is gated and its `Config` is nil | `GATED_NO_TOKEN` | `its base <BASE> is gated; set HF_TOKEN to a token whose owner has accepted its licence` |
+| 14 | what `Detect` and "Which bases take LoRA" (1 – 3) refuse in the base, or a missing field of check 2 | theirs | `its base <BASE>: <THEIR MESSAGE>` |
+| 15 | a tensor that isn't a LoRA weight, or changes another module than the base's | `UNSUPPORTED_ADAPTER_TARGET` | below |
+| 16 | the effective rank is above `req.MaxLoraRank` | `ADAPTER_RANK_TOO_HIGH` | `its rank is <R>, above the base's limit of <LIMIT> (maxLoraRank)` |
+| 17 | the weights file is larger than `AdapterMaxBytes` at that limit | `ADAPTER_TOO_LARGE` | `its weights are <W> GiB, above the limit of <L> GiB for rank <LIMIT>` |
+| 18 | its base isn't this one (below), without `AllowBaseMismatch` | `BASE_MISMATCH` | below |
+| 19 | the shapes don't fit the base | `ADAPTER_SHAPE_MISMATCH` | below |
+
+- **The effective rank** is the largest of `R` and `RankPattern`'s values, as vLLM takes it.
+- **The tensors decide, not `target_modules`,** which may be a pattern or name modules the base doesn't have. vLLM reads
+  the header the same way. For each tensor, in the order of the names:
+  - one ending in `.embed_tokens.base_layer.weight` or `.lm_head.base_layer.weight` is skipped, as vLLM does;
+  - a leading `base_model.model.` is taken off. `<PATH>.lora_A.weight` or `<PATH>.lora_B.weight` is a LoRA weight, and
+    `<PATH>.lora_embedding_A` or `_B` one of an embedding. Its module is the last part of `<PATH>`. Anything else is
+    refused with `its tensor <NAME> is not a LoRA weight vLLM v0.32.0 reads`;
+  - a module not in the rules' list for the base's architecture, or an embedding, is refused with `it changes <MODULE>,
+    which podserve doesn't serve on <ARCH>; an adapter may change <LIST>`;
+  - `<PATH>` must be `model.layers.<N>.self_attn.<MODULE>` for `q_proj`, `k_proj`, `v_proj` and `o_proj`, and
+    `model.layers.<N>.mlp.<MODULE>` for the others; else the tensor isn't a LoRA weight, as above.
+- **Whose adapter it is** (D-117). The adapter fits the base by name when one of these is the base's repo id, in any case
+  of letters: `Config.BaseModel`, one of `CardBase`, or one of `NamedBaseCard`, the one hop. The hop covers an adapter
+  made on a copy whose card names the original, such as `unsloth/Meta-Llama-3.1-8B-Instruct`. Otherwise:
+  - with a `NamedBase`: `it was made on <NAMED>, not on <BASE>; allowBaseMismatch (--allow-base-mismatch) serves it if
+    its shapes fit`;
+  - with none: `it doesn't say which model it was made on; allowBaseMismatch (--allow-base-mismatch) serves it on
+    <BASE> if its shapes fit`.
+  - With the allowance it goes on, with the warning `made on <NAMED>, served on <BASE>: its answers may be wrong`, or
+    `it doesn't say which model it was made on: its answers may be wrong`.
+- **The shapes,** whatever the names say. For each tensor in the same order:
+  - `<N>` at or above the base's `NumHiddenLayers`: `it changes layer <N>, and <BASE> has <LAYERS> layers, from 0`;
+  - `lora_A` is `[r, in]` and `lora_B` `[out, r]`, `r` from 1 to the effective rank, with `in` and `out` the module's as
+    in the formula above: `its tensor <NAME> is <SHAPE>, and <BASE> needs <WANT>`. `<SHAPE>` is `[32, 12288]`, and
+    `<WANT>` is `[r, <IN>]` or `[<OUT>, r]`;
+  - a `lora_A` without its `lora_B`, or the other way: `its tensor <NAME> has no lora_B` (or `lora_A`).
+
+**The result:** the repo, revision and licence; `Rank`; `TargetModules`, the modules of its tensors, sorted; `Layers`, on
+how many layers; `SizeBytes`; `Base`, the base's repo id; `NamedBase`; and `Warnings`, a list even when empty.
+
+`testdata/profile/adapter-cases.json` and `lora-cases.json` hold the cases; `expected.py` writes their expected files.
 
 ## The support matrix (v0.5, P07 D9)
 

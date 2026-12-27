@@ -120,6 +120,10 @@ func printPlanText(out io.Writer, m profile.Model, res profile.Result, q *quota.
 		fmt.Fprintf(out, "%-14s%s GiB, %d tokens, %d sequence(s) at full context\n", "KV cache:",
 			gib1(res.KVCacheBytes), res.TokenCapacity, res.SeqsAtMaxLen)
 	}
+	if l := res.LoRA; l != nil { // v0.6: what the adapters' slots take, after KV cache
+		fmt.Fprintf(out, "%-14s%s GiB, %d adapters at once, rank up to %d\n",
+			"LoRA:", gib1(l.Bytes), l.MaxLoras, l.MaxLoraRank)
+	}
 	if res.Deployable {
 		fmt.Fprintf(out, "%-14syes\n", "Deployable:")
 	} else {
@@ -137,6 +141,67 @@ var kindEndpoint = map[profile.Kind]string{
 	profile.KindVision: "/v1/chat/completions (images inside the request)",
 	profile.KindEmbed:  "/v1/embeddings",
 	profile.KindRerank: "/v1/rerank",
+}
+
+// ---- an adapter (v0.6) ----------------------------------------------------------------------------
+
+// adapterReadJSON is plan's "adapter" object beside a refusal: what was read of the repository
+// (docs/design/cli.md, "An adapter").
+type adapterReadJSON struct {
+	Repo     string `json:"repo"`
+	Revision string `json:"revision"`
+	License  string `json:"license"`
+	Gated    bool   `json:"gated"`
+}
+
+// adapterPlanJSON is plan's -o json document for an adapter: the check's answer, or what was read of
+// the repository beside the refusal.
+type adapterPlanJSON struct {
+	Adapter any          `json:"adapter"`
+	Refusal *refusalJSON `json:"refusal,omitempty"`
+}
+
+// printAdapterJSON writes it, indented by two spaces. A refusal also exits 3, with nothing on
+// stderr, as a model's does (docs/design/cli.md).
+func printAdapterJSON(out io.Writer, a profile.Adapter, res *profile.AdapterResult, ref *refusal) error {
+	doc := adapterPlanJSON{}
+	if ref != nil {
+		doc.Adapter = adapterReadJSON{Repo: a.Repo, Revision: a.Revision, License: a.License, Gated: a.Gated}
+		doc.Refusal = &refusalJSON{Code: ref.code, Message: ref.message}
+	} else {
+		doc.Adapter = res
+	}
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return failf(exitUnexpected, "%s", err)
+	}
+	fmt.Fprintln(out, string(b))
+	if ref != nil {
+		return &exitError{code: exitRefused}
+	}
+	return nil
+}
+
+// printAdapterText writes plan's text document for an adapter (docs/design/cli.md, "An adapter"):
+// labels padded to 14 columns, the size as `status` writes one, then each warning. No quota line and
+// no gcloud: an adapter takes no GPU of its own.
+func printAdapterText(out io.Writer, res profile.AdapterResult, limit int) {
+	license := res.License
+	if license == "" {
+		license = "unknown licence"
+	}
+	fmt.Fprintf(out, "%-14s%s @ %s (%s)\n", "Adapter:", res.Repo, shortSHA(res.Revision), license)
+	base := res.Base
+	if res.NamedBase != "" && !strings.EqualFold(res.NamedBase, res.Base) {
+		base += " (made on " + res.NamedBase + ")"
+	}
+	fmt.Fprintf(out, "%-14s%s\n", "Base:", base)
+	fmt.Fprintf(out, "%-14s%d (limit %d)\n", "Rank:", res.Rank, limit)
+	fmt.Fprintf(out, "%-14s%s on %d layers\n", "Changes:", strings.Join(res.TargetModules, ", "), res.Layers)
+	fmt.Fprintf(out, "%-14s%s\n", "Weights:", cacheSize(res.SizeBytes))
+	for _, w := range res.Warnings {
+		fmt.Fprintf(out, "warning: %s\n", w)
+	}
 }
 
 // firstArch is the model's first architecture, "" when config.json names none.

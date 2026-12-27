@@ -39,20 +39,26 @@ const (
 // managed-by and model labels, in this order: the InferencePool, the endpoint picker's Deployment
 // and Service (platform.EPPObjectName; its pods carry EndpointPickerLabel, never the model label),
 // the pool's HealthCheckPolicy and GCPBackendPolicy, and the HTTPRoute matching the served model
-// name (docs/design/platform.md "The gateway"; the manifests are T9's, with podserve's names).
+// name (docs/design/platform.md "The gateway"; the manifests are T9's, with podserve's names). For
+// a LoRA base (v0.6) the picker takes the ConfigMap with the lora-affinity scorer, and the route a
+// second match on the base's header.
 func ModelGateway(in Input, owner Owner) ([]*unstructured.Unstructured, error) {
 	name, served, refs, err := servedModel(in, owner)
+	if err != nil {
+		return nil, err
+	}
+	lora, err := loraOf(in)
 	if err != nil {
 		return nil, err
 	}
 	drain, _ := drainSeconds(in.Service)
 	return []*unstructured.Unstructured{
 		gatewayPool(name, refs),
-		gatewayPickerDeployment(name, refs),
+		gatewayPickerDeployment(name, lora != nil, refs),
 		gatewayPickerService(name, refs),
 		gatewayPoolHealth(name, refs),
 		gatewayPoolBackendPolicy(name, drain, refs),
-		gatewayRoute(name, served, refs),
+		gatewayRoute(name, served, lora != nil, refs),
 	}, nil
 }
 
@@ -189,6 +195,9 @@ func operatorPodMonitoring() *unstructured.Unstructured {
 func installPickerConfig() []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
 		configMap(platform.EPPName, platform.EPPConfigKey, platform.EPPConfigYAML),
+		// A LoRA base's picker mounts this one instead (v0.6, D-121): the same config with the
+		// lora-affinity scorer. The other models' pickers keep the shared one.
+		configMap(platform.EPPLoRAConfigName, platform.EPPConfigKey, platform.EPPLoRAConfigYAML),
 		serviceAccount(platform.EPPName),
 		role(platform.EPPName, []any{
 			map[string]any{
@@ -322,14 +331,40 @@ func installGateway() []*unstructured.Unstructured {
 		newObject(gatewayAPIVersion, "HTTPRoute", metadata(platform.CatchAllRouteName, managedLabels(), nil), map[string]any{
 			"spec": map[string]any{
 				"parentRefs": []any{gatewayParentRef()},
-				"rules": []any{map[string]any{
-					"backendRefs": []any{map[string]any{"name": platform.ResponderName, "port": int64(platform.RespondPort)}},
-					"matches":     []any{pathPrefixMatch()},
-				}},
+				// The adapter endpoints first (v0.6, D-115), so they never reach a model; then
+				// everything else, which is the responder's 404.
+				"rules": []any{
+					blockedPathsRule(),
+					map[string]any{
+						"backendRefs": []any{map[string]any{"name": platform.ResponderName, "port": int64(platform.RespondPort)}},
+						"matches":     []any{pathPrefixMatch()},
+					},
+				},
 			},
 		}),
 	}
 }
+
+// blockedPathsRule is the catch-all route's first rule: vLLM's own adapter endpoints
+// (platform.BlockedPaths) and its reads (readPaths), whatever the method, to the responder, which
+// answers 404, or its own list of models. A longer path beats every model route's
+// PathPrefix / with its header, so one rule covers every model's pods, those of v0.7 and later too.
+func blockedPathsRule() map[string]any {
+	paths := append(append([]string(nil), platform.BlockedPaths...), readPaths...)
+	matches := make([]any, 0, len(paths))
+	for _, p := range paths {
+		matches = append(matches, map[string]any{"path": map[string]any{"type": "PathPrefix", "value": p}})
+	}
+	return map[string]any{
+		"backendRefs": []any{map[string]any{"name": platform.ResponderName, "port": int64(platform.RespondPort)}},
+		"matches":     matches,
+	}
+}
+
+// readPaths are what a pod says about itself: its metrics, and its own list of models. A request with no body keeps the
+// client's routing headers, so a GET of one with a forged header would reach vLLM (v0.6, P08 T1). They aren't in
+// platform.BlockedPaths, which the pod's guard refuses too: on port 8000 the PodMonitoring, the picker and the operator read them.
+var readPaths = []string{"/metrics", "/v1/models"}
 
 // gatewayPool is the model's InferencePool: its serving pods, selected by the pool label (v0.4, D16 —
 // the operator's own pod joins the pool while the model sleeps, and it carries no model label), and
@@ -370,8 +405,9 @@ func routerSpread() map[string]any {
 // gatewayPickerDeployment is the model's endpoint picker: one replica, Recreate, with D11's labels
 // and llm-d's container `epp`. The autoscaler doesn't move it to save a node (safe-to-evict): when the
 // model's only picker changed zones, GKE set its backend up again and the load balancer cut the
-// answers it was streaming (P05 T19).
-func gatewayPickerDeployment(name string, refs []any) *unstructured.Unstructured {
+// answers it was streaming (P05 T19). A LoRA base's picker (v0.6, D-121) mounts the ConfigMap with
+// the lora-affinity scorer instead of the shared one.
+func gatewayPickerDeployment(name string, lora bool, refs []any) *unstructured.Unstructured {
 	return newObject(appsAPIVersion, "Deployment", metadata(platform.EPPObjectName(name), modelLabels(name), refs), map[string]any{
 		"spec": map[string]any{
 			"replicas": int64(1),
@@ -428,7 +464,7 @@ func gatewayPickerDeployment(name string, refs []any) *unstructured.Unstructured
 					}},
 					"serviceAccountName":            platform.EPPName,
 					"terminationGracePeriodSeconds": int64(pickerGraceSeconds),
-					"volumes":                       []any{configVolume(platform.EPPName)},
+					"volumes":                       []any{configVolume(pickerConfig(lora))},
 				},
 			},
 		},
@@ -494,20 +530,41 @@ func gatewayPoolBackendPolicy(name string, drain int64, refs []any) *unstructure
 }
 
 // gatewayRoute is the model's HTTPRoute: requests the router marked with the served model name go
-// to the model's pool.
-func gatewayRoute(name, served string, refs []any) *unstructured.Unstructured {
+// to the model's pool. A LoRA base gets a second match on the base's header (v0.6): its adapters'
+// requests come through it, since an adapter has no gateway object of its own.
+func gatewayRoute(name, served string, lora bool, refs []any) *unstructured.Unstructured {
+	matches := []any{routeMatch(platform.ModelHeader, served)}
+	if lora {
+		matches = append(matches, routeMatch(platform.BaseModelHeader, served))
+	}
 	return newObject(gatewayAPIVersion, "HTTPRoute", metadata(name, modelLabels(name), refs), map[string]any{
 		"spec": map[string]any{
 			"parentRefs": []any{gatewayParentRef()},
 			"rules": []any{map[string]any{
 				"backendRefs": []any{map[string]any{"group": poolGroup, "kind": "InferencePool", "name": name}},
-				"matches": []any{map[string]any{
-					"headers": []any{map[string]any{"name": platform.ModelHeader, "type": "Exact", "value": served}},
-					"path":    map[string]any{"type": "PathPrefix", "value": "/"},
-				}},
+				"matches":     matches,
 			}},
 		},
 	})
+}
+
+// routeMatch is one match of a model's route: the router's header naming the model, exactly equal to
+// the served name, and every path. Never a method: gke-l7-rilb refuses such a route (GWCER104), and
+// with it every change to the gateway (P08 T14).
+func routeMatch(header, served string) map[string]any {
+	return map[string]any{
+		"headers": []any{map[string]any{"name": header, "type": "Exact", "value": served}},
+		"path":    map[string]any{"type": "PathPrefix", "value": "/"},
+	}
+}
+
+// pickerConfig is the ConfigMap a picker's volume mounts: the pickers' shared one, and for a LoRA
+// base the one with the lora-affinity scorer (v0.6, D-121).
+func pickerConfig(lora bool) string {
+	if lora {
+		return platform.EPPLoRAConfigName
+	}
+	return platform.EPPName
 }
 
 // The little builders below keep the objects above readable: everything is a map of JSON-shaped

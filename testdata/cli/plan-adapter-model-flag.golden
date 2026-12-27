@@ -1,0 +1,5 @@
+args: ["plan", "hf://Sauers/Qwen3-8B-tawny-owl-128-neurons", "--gpus", "2", "--task", "embed"]
+exit: 2
+--- stdout
+--- stderr
+podserve: Sauers/Qwen3-8B-tawny-owl-128-neurons is a LoRA adapter; --task is for a model

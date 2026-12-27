@@ -26,6 +26,17 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 	warnings := det.Warnings
 
 	cfg := m.Config
+	// With LoRA, which bases take it (v0.6, docs/design/profile.md "Which bases take LoRA"): checks
+	// 1 to 3 are the adapter check's loraBase, and one GPU is the request's own. They come right
+	// after Detect's, so an unsupported model is named as one.
+	if req.LoRA != nil {
+		if ref := loraBase(det, m, archs); ref != nil {
+			return Result{}, ref
+		}
+		if req.GPUCount > 1 {
+			return Result{}, &Refusal{UnsupportedLoRABase, fmt.Sprintf("podserve serves LoRA adapters on one GPU only, not %d", req.GPUCount)}
+		}
+	}
 	// Check 2: the fields the formula needs, in the order the message names them, for every kind.
 	// Detect checked the architecture before this, so an unsupported model with non-standard config
 	// keys gets the more useful UNSUPPORTED_ARCHITECTURE.
@@ -41,6 +52,17 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 		if f.have <= 0 {
 			return Result{}, &Refusal{InvalidConfig, "config.json is unreadable or incomplete: missing " + f.name}
 		}
+	}
+
+	// With LoRA, the formula needs intermediate_size as well (last in check 2's order), and the
+	// slots it reserves come off the KV cache in the search below.
+	var lora *LoRAMemory
+	if req.LoRA != nil {
+		if cfg.IntermediateSize <= 0 {
+			return Result{}, &Refusal{InvalidConfig, "config.json is unreadable or incomplete: missing intermediate_size"}
+		}
+		mem := loraMemory(cfg, *req.LoRA)
+		lora = &mem
 	}
 
 	// Check 3: weights. Sum the chosen files; a float32 model without a quant method is served in
@@ -112,10 +134,19 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 	// Check 6: the search.
 	kv := newKVCache(cfg)
 	wantLen := int64(req.MaxModelLen)
+	// The context the search has to find: the request's, else the smallest one an automatic choice
+	// may serve.
+	need := wantLen
+	if need == 0 {
+		need = minI64(longest, MinContextTokens)
+	}
 
 	counts := GPUCounts
 	if req.GPUCount != 0 {
 		counts = []int{req.GPUCount}
+	}
+	if lora != nil {
+		counts = []int{1} // LoRA is served on one GPU, check 4 of "Which bases take LoRA"
 	}
 	var deployable, rest []GPU
 	for _, g := range cat.GPUs {
@@ -133,8 +164,9 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 	lastRoom := int64(0)
 
 	// search tries each type with each count, in order; the first fit wins. It returns nil when
-	// nothing in types fits.
-	search := func(types []GPU) *Result {
+	// nothing in types fits. extra is the memory every GPU spends before the KV cache (LoRA's
+	// slots); it comes off free before the capacity is computed.
+	search := func(types []GPU, extra int64) *Result {
 		for _, g := range types {
 			shapes := make(map[int]Shape, len(g.Shapes))
 			for _, s := range g.Shapes {
@@ -148,7 +180,7 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 				budget := g.UsableMiB * int64(pct) / 100
 				reserve := reserveMiB(det.Kind, t, cfg.HiddenSize)
 				lastCount, lastType, lastRoom = strconv.Itoa(t), g.Type, (budget-reserve)*mib*int64(t)
-				free := (budget-reserve)*mib - ceilDiv(weights, int64(t)) // bytes per GPU for KV
+				free := (budget-reserve)*mib - ceilDiv(weights, int64(t)) - extra // bytes per GPU for KV
 				if free <= 0 {
 					continue
 				}
@@ -176,13 +208,10 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 						ToolParser:         det.ToolParser,
 						NoKVCache:          det.NoKVCache,
 						ModelMaxLen:        int(longest),
+						LoRA:               lora,
 					}
 				}
 				capacity := free / kv.perGPU(t) // tokens, whole replica
-				need := wantLen
-				if need == 0 {
-					need = minI64(longest, MinContextTokens)
-				}
 				if capacity < need {
 					continue
 				}
@@ -215,21 +244,45 @@ func Plan(m Model, req Request, cat Catalog, archs Architectures) (Result, error
 					ToolParser:         det.ToolParser,
 					NoKVCache:          det.NoKVCache,
 					ModelMaxLen:        int(longest),
+					LoRA:               lora,
 				}
 			}
 		}
 		return nil
 	}
 
-	var res *Result
+	// The search's rounds: the type the request asks for, else the deployable types and then the
+	// plan-only ones (a fit there returns its profile with Deployable false; deploy refuses it with
+	// NOT_DEPLOYABLE). Without LoRA a round is tried once; with it, LoRA's memory comes off free,
+	// and a round that finds nothing runs again without it: a fit there means LoRA is what doesn't
+	// fit ("The search with LoRA").
+	var rounds [][]GPU
 	if gpuType != "auto" {
-		res = search([]GPU{byType[gpuType]})
+		rounds = [][]GPU{{byType[gpuType]}}
 	} else {
-		res = search(deployable)
-		if res == nil {
-			// No deployable type fits: try the plan-only types before refusing. A fit there
-			// returns its profile with Deployable false; deploy refuses it with NOT_DEPLOYABLE.
-			res = search(rest)
+		rounds = [][]GPU{deployable, rest}
+	}
+	var res *Result
+	if lora == nil {
+		for _, types := range rounds {
+			if res = search(types, 0); res != nil {
+				break
+			}
+		}
+	} else {
+		for _, types := range rounds {
+			if res = search(types, lora.Bytes); res != nil {
+				break
+			}
+			if bare := search(types, 0); bare != nil {
+				// The context the type found without the slots would have left beside them.
+				left := int64(0)
+				if room := bare.KVCacheBytes - lora.Bytes; room > 0 {
+					left = room / bare.KVBytesPerToken
+				}
+				return Result{}, &Refusal{LoRADoesNotFit, fmt.Sprintf("LoRA with %d slots of rank %d needs about %s GiB, which leaves room for %d tokens of context on 1x %s; it needs %d: lower maxLoras or maxLoraRank",
+					lora.MaxLoras, lora.MaxLoraRank, gib1(lora.Bytes), left, bare.GPUType, need)}
+			}
 		}
 	}
 	if res == nil && lastType == "None" {

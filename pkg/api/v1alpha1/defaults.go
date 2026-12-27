@@ -40,6 +40,7 @@ func Default(ms *ModelService) {
 			a.IdleAfter = DefaultIdleAfter
 		}
 	}
+	DefaultLoRA(ms.Spec.LoRA)
 }
 
 // repoID is the ORG/MODEL part of an hf://ORG/MODEL source, or "" if the source doesn't parse.

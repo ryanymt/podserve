@@ -22,7 +22,7 @@ spec:
       number: 9002
   selector:
     matchLabels:
-      pool.podserve.dev/qwen3-14b: "true"
+      pool.podserve.dev/qwen3-14b: 'true'
   targetPorts:
   - number: 8000
 ---
@@ -51,7 +51,7 @@ spec:
   template:
     metadata:
       annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+        cluster-autoscaler.kubernetes.io/safe-to-evict: 'false'
       labels:
         app.kubernetes.io/managed-by: podserve
         podserve.dev/endpoint-picker-for: qwen3-14b
@@ -69,7 +69,7 @@ spec:
         - --config-file
         - /config/plugins.yaml
         - --grpc-health-port
-        - "9003"
+        - '9003'
         - --v=2
         - --tracing=false
         - --metrics-endpoint-auth=false

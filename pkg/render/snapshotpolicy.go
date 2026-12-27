@@ -17,11 +17,11 @@ import (
 
 // SnapshotsOn says whether the model's pods have Pod snapshots (docs/design/platform.md "Pod
 // snapshots"): the spec asks for them, or leaves it to the platform's default and that is on
-// (v1alpha1.SnapshotsAsked), the plan puts the model on one GPU, since GKE can't snapshot more, and
-// from v0.5 the kind is text (an empty Kind is text). The other kinds never have snapshots,
-// whatever the spec or the platform says.
+// (v1alpha1.SnapshotsAsked), the plan puts the model on one GPU, since GKE can't snapshot more,
+// from v0.5 the kind is text (an empty Kind is text), and from v0.6 the model has no spec.lora —
+// never the two together, whatever the spec or the platform says ("A LoRA base's pod").
 func SnapshotsOn(in Input) bool {
-	if in.Service == nil || in.Profile.TensorParallelSize > 1 || in.Profile.GPUCount > 1 {
+	if in.Service == nil || in.Service.Spec.LoRA != nil || in.Profile.TensorParallelSize > 1 || in.Profile.GPUCount > 1 {
 		return false
 	}
 	switch in.Profile.Kind {

@@ -1,5 +1,6 @@
 {
  "cardData": {
+  "base_model": "llamafactory/tiny-random-Llama-3",
   "license": "apache-2.0"
  },
  "gated": false,

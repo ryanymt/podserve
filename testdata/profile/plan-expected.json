@@ -902,7 +902,7 @@
    "name": "lora-adapter-refused",
    "refusal": {
     "code": "LORA_ADAPTER",
-    "message": "the repository is a LoRA adapter without its base model; podserve serves whole models only"
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
    }
   },
   {
@@ -2376,6 +2376,76 @@
     "toolParser": "hermes",
     "warnings": [],
     "weightsBytes": 8875719344
+   }
+  },
+  {
+   "name": "adapter-tawny-owl",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-askdafa",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-npc",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-sydney",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-nullspace",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "adapter-hip",
+   "refusal": {
+    "code": "LORA_ADAPTER",
+    "message": "the repository is a LoRA adapter, not a whole model; deploy it beside its base model with --base NAME (an Adapter object)"
+   }
+  },
+  {
+   "name": "llama-3.1-unsloth-copy",
+   "result": {
+    "deployable": true,
+    "dtype": "bfloat16",
+    "gpuCount": 1,
+    "gpuMemoryPercent": 90,
+    "gpuType": "nvidia-l4",
+    "kind": "text",
+    "kvBytesPerToken": 131072,
+    "kvCacheBytes": 3159841704,
+    "maxModelLen": 23552,
+    "modelMaxLen": 131072,
+    "seqsAtMaxLen": 1,
+    "shape": {
+     "cpu": "6",
+     "gpus": 1,
+     "machineType": "g2-standard-8",
+     "memory": "24Gi",
+     "snapshotMemory": "24Gi"
+    },
+    "tensorParallelSize": 1,
+    "tokenCapacity": 24107,
+    "toolParser": "llama3_json",
+    "warnings": [],
+    "weightsBytes": 16060556376
    }
   }
  ]

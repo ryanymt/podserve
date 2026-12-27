@@ -1,0 +1,5 @@
+args: ["plan", "hf://Qwen/Qwen3-VL-4B-Instruct", "--lora"]
+exit: 3
+--- stdout
+--- stderr
+podserve: cannot serve Qwen/Qwen3-VL-4B-Instruct: podserve serves LoRA adapters on text-generation models only; this one is vision (UNSUPPORTED_LORA_BASE)

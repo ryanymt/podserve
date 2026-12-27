@@ -47,6 +47,22 @@
 // ModelCache (D7, D13). Spine file (P06 T3): the Role's new rules, the fields, constants, messages and the
 // Launchers interface. T12 builds the label pool and the warm node (label.go, idle.go, reconcile.go,
 // responder.go, probe.go); T13 builds ModelCache (modelcache.go, pkg/kube's report and fetch readers).
+//
+// P08 adds (v0.6, docs/design/operator.md "Adapters", "The responder"): the pass of a base's LoRA adapters and
+// the responder's part of them. Spine file (P08 T3): the constants, the types, the fields and the Role. T10
+// implements, in adapter.go and loop.go:
+//
+//	// AdaptersKey is the queue's key of a base's adapters: "adapters/" and the ModelService's name.
+//	func AdaptersKey(base string) string
+//
+//	// ReconcileAdapters runs one pass for the adapters of the ModelService base, as operator.md's numbered steps
+//	// say, and returns how soon to look again. As with Reconcile, an adapter's own failure is a status, not an error.
+//	func (r *Reconciler) ReconcileAdapters(ctx context.Context, base string) (Result, error)
+//
+// and T11, in responder.go:
+//
+//	// WithAdapters has the responder know the adapters: it lists them, and answers a request naming one.
+//	func WithAdapters(adapters func() []Adapter) ResponderOption
 package operator
 
 import (
@@ -139,6 +155,21 @@ const (
 	LogModelCacheFailed = "recording the model's cache"
 )
 
+// Adapters (v0.6, P08; operator.md "Adapters").
+const (
+	// AdaptersKeyPrefix begins the queue's key of a base's adapters; no ModelService's name has a "/".
+	AdaptersKeyPrefix = "adapters/"
+	// RouterWait is how long a name is off a base's routes before anything counts on it: both router replicas follow a
+	// change in 0.9 to 1.2 s (P08 T1).
+	RouterWait = 5 * time.Second
+	// LeaveLimit is how much longer a leaving adapter waits for its requests: the load balancer ends one at 300 s.
+	LeaveLimit = 300 * time.Second
+	// LoadRetry is how often a pod that couldn't load an adapter is asked again.
+	LoadRetry = 5 * time.Minute
+	// LogSyncFailed is logged at WARN, with the base's name in model and err, when a pod didn't take its list.
+	LogSyncFailed = "sending a base's pods their adapters"
+)
+
 // Reasons the operator adds to v0.1's (docs/design/cli.md, waiting reasons).
 const (
 	ReasonRouteNotReady          = "RouteNotReady"
@@ -224,6 +255,24 @@ type Launchers interface {
 	Drain(ctx context.Context, pods []unstructured.Unstructured, drain bool) error
 }
 
+// AdapterSyncer sends a base's pods the adapters they are to hold (v0.6, P08 D-114). It is an interface of its own, so
+// that Launchers doesn't change; *kube.HTTPLaunchers is the real one (T9).
+type AdapterSyncer interface {
+	// SyncAdapters sends list, render.AdapterList's JSON, to POST /loras/sync of each pod's launcher, under
+	// kube.LauncherDeadline; the error names the first pod that failed. Every pod is asked.
+	SyncAdapters(ctx context.Context, pods []unstructured.Unstructured, list []byte) error
+}
+
+// Adapter is what the responder knows of one Adapter (v0.6).
+type Adapter struct {
+	Name       string // the Adapter's name
+	ServedName string // spec.servedModelName, or the repo id when empty
+	Base       string // spec.base, its ModelService's name
+	Phase      v1alpha1.AdapterPhase
+	Reason     string // status.reason
+	Created    time.Time
+}
+
 // Model is what the responder knows of one ModelService (D19).
 type Model struct {
 	Name       string // the ModelService's name: what Requested and the metrics take
@@ -258,6 +307,13 @@ type Reconciler struct {
 	// Launchers reads the model pods' launchers and drains them (v0.4, P06 D13, D16). nil: no report is
 	// read and no model goes idle.
 	Launchers Launchers
+
+	// Syncer sends the pods their adapters (v0.6, P08). nil: the loop runs no adapters' pass.
+	Syncer AdapterSyncer
+
+	// adapters is what this process remembers of each base's adapters, by the base's name (v0.6). Only the loop's one
+	// worker uses it; a new process starts with none, and only waits longer or checks again for it.
+	adapters map[string]*adapterMemory
 
 	// In-memory state, per process (operator.md): the plan of each attempt, keyed by
 	// "<name>/<uid>/<generation>/<restartedAt>", and the last autoscaler query per model name, for
@@ -340,6 +396,26 @@ type memory struct {
 	// snap is the model's Pod snapshots as this process keeps them (v0.4, P06 T19; snapshot.go): what it has
 	// seen frozen and since when, what it gave up and deleted, and the snapshot item it last wrote.
 	snap snapshotMemory
+}
+
+// adapterMemory is what one process remembers of one base's adapters between passes (v0.6).
+type adapterMemory struct {
+	checks map[string]adapterCheck // the latest check of each Adapter, by its name
+	// off is when this process first saw a leaving name off the base's routes, by served name.
+	off map[string]time.Time
+	// elsewhere is when this process last saw a name of this base's on another base's routes, by served name.
+	elsewhere map[string]time.Time
+	pushed    map[string]time.Time // the last push each pod took, by pod, adapter and restarted-at (pushAdapters)
+}
+
+// adapterCheck is one adapter's check (operator.md "Adapters", step 4). key is everything the answer depends on.
+type adapterCheck struct {
+	key           string
+	adapter       profile.Adapter
+	result        profile.AdapterResult
+	code, message string // the refusal's, or HubUnavailable's; "" when the adapter passed
+	// again is when to ask again after a Hub error; zero for an answer, which holds for as long as key does.
+	again time.Time
 }
 
 // idleClock is how long a model has had nothing to do (D5). The zero value has seen nothing yet: the
@@ -430,7 +506,9 @@ var Rules = []rbacv1.PolicyRule{
 	{APIGroups: []string{"podserve.dev"}, Resources: []string{"modelservices/status"}, Verbs: []string{"get", "update", "patch"}},
 	{APIGroups: []string{"podserve.dev"}, Resources: []string{"modelcaches"}, Verbs: []string{"get", "list", "watch", "create"}},
 	{APIGroups: []string{"podserve.dev"}, Resources: []string{"modelcaches/status"}, Verbs: []string{"get", "update", "patch"}},
-	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "list", "watch"}},
+	{APIGroups: []string{"podserve.dev"}, Resources: []string{"adapters"}, Verbs: []string{"get", "list", "watch"}},
+	{APIGroups: []string{"podserve.dev"}, Resources: []string{"adapters/status"}, Verbs: []string{"update"}},
+	{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}},
 	{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch", "patch", "delete"}},
 	{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}},
 	{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"get", "list", "watch"}},

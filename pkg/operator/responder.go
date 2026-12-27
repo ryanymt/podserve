@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"sort"
 	"strings"
 
@@ -48,6 +49,8 @@ type responderModel struct {
 	Object  string `json:"object"`
 	Created int64  `json:"created"`
 	OwnedBy string `json:"owned_by"`
+	// Parent is an adapter's base's served name (v0.6), the entry's last key. A model has none.
+	Parent string `json:"parent,omitempty"`
 }
 
 // requestBody is the part of a request body the responder reads: the model the router didn't put in
@@ -64,6 +67,13 @@ type responderOptions struct {
 	answered  func(model, code string)
 	pool      bool              // v0.4: the pool's responder (ForPool)
 	pooled    func(name string) // v0.4: OnPool
+	adapters  func() []Adapter  // v0.6: WithAdapters
+}
+
+// WithAdapters has the responder know the adapters (v0.6, D19): f lists them, and a request naming one
+// is answered by its base's state. Without it, or with none listed, it is v0.5's responder.
+func WithAdapters(adapters func() []Adapter) ResponderOption {
+	return func(o *responderOptions) { o.adapters = adapters }
 }
 
 // ForPool makes the handler the pool's, served on the pool's port 8000 (v0.4, P06 D16): the same answers,
@@ -94,11 +104,14 @@ func OnAnswer(f func(model, code string)) ResponderOption {
 }
 
 // Responder is the HTTP handler behind the catch-all route: its answers are operator.md's table,
-// word for word, each with ResponderHeader. models() lists the ModelServices it knows. A request
-// naming an Idle model or one going idle calls OnRequest's function with the ModelService's name
-// before it is answered, and every request naming a deployed model calls OnAnswer's with the name
-// and the answer's code — unless it carries platform.ProbeHeader, the operator's own mark: that one
-// is answered like any client's and calls neither.
+// word for word, each with ResponderHeader. models() lists the ModelServices it knows and, with
+// WithAdapters (v0.6), adapters() lists the Adapters: a request naming one is answered by its base's
+// state, and the blocked paths are refused before anything else is read. A request naming an Idle
+// model or one going idle calls OnRequest's function with the ModelService's name before it is
+// answered, and every request naming a deployed model calls OnAnswer's with the name and the answer's
+// code — unless it carries platform.ProbeHeader, the operator's own mark: that one is answered like
+// any client's and calls neither. An adapter's answers call all three with its base's name: an
+// adapter has no metrics of its own.
 func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 	var o responderOptions
 	for _, apply := range opts {
@@ -116,6 +129,13 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 			answered(model, code)
 		}
 	}
+	// The adapters too (v0.6): without WithAdapters there are none, and every answer is as in v0.5.
+	knownAdapters := func() []Adapter {
+		if o.adapters == nil {
+			return nil
+		}
+		return o.adapters()
+	}
 	// The pool's responder (v0.4) marks its answers "pool", the catch-all's "true", and tells OnPool's function
 	// of each request naming a deployed model.
 	mark, pooled := platform.ResponderCatchAll, func(string) {}
@@ -128,6 +148,14 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(platform.ResponderHeader, mark)
 
+		// The adapter endpoints (v0.6, D-115), before anything else is read: no model is looked up,
+		// nothing is woken, and nothing is counted, whatever the method, the body or the headers say.
+		if onABlockedPath(r.URL.Path) {
+			respondJSON(w, http.StatusNotFound, errorResponse(nil,
+				"Unknown request: "+r.Method+" "+r.URL.Path+".", "NotFoundError", "not_found"))
+			return
+		}
+
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/":
 			// GKE's default health check (T9).
@@ -136,7 +164,13 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 			_, _ = w.Write([]byte("ok"))
 			return
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/models":
-			respondJSON(w, http.StatusOK, listResponse(models()))
+			respondJSON(w, http.StatusOK, listResponse(models(), knownAdapters()))
+			return
+		case r.Method != http.MethodPost || r.URL.Path == "/metrics" || strings.HasPrefix(r.URL.Path, "/metrics/"):
+			// Every request to a model is a POST. Anything else names one only by a header its client set, since the
+			// router sets it from a body (v0.6, P08 T14): it wakes nothing, and isn't counted.
+			respondJSON(w, http.StatusNotFound, errorResponse(nil,
+				"Unknown request: "+r.Method+" "+r.URL.Path+".", "NotFoundError", "not_found"))
 			return
 		}
 
@@ -161,8 +195,15 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 		}
 
 		known := models()
+		adapters := knownAdapters()
 		probe := markedAsProbe(r)
 		m, ok := findModel(known, name)
+		if !ok {
+			// Then the adapters (v0.6): a model of the name comes first, an adapter second.
+			if a, base, found := findAdapter(known, adapters, name); found {
+				m, ok = adapterModel(a, base), true
+			}
+		}
 		if ok {
 			pooled(m.Name)
 		}
@@ -170,7 +211,7 @@ func Responder(models func() []Model, opts ...ResponderOption) http.Handler {
 		case !ok:
 			// Not one of the model answers: the name is the client's, so neither hook is called.
 			respondJSON(w, http.StatusNotFound, errorResponse(paramPtr("model"),
-				notFoundMessage(name, known), "NotFoundError", "model_not_found"))
+				notFoundMessage(name, known, adapters), "NotFoundError", "model_not_found"))
 		case m.Phase == v1alpha1.PhaseFailed:
 			// The answer never carries status.message (master review of T10), and has no
 			// Retry-After: retrying won't help until it is deployed again.
@@ -225,21 +266,57 @@ func markedAsProbe(r *http.Request) bool {
 	return ok
 }
 
-// listResponse is GET /v1/models: every ModelService, sorted by served name.
-func listResponse(models []Model) responderModelList {
-	sorted := make([]Model, len(models))
-	copy(sorted, models)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ServedName < sorted[j].ServedName })
-	list := responderModelList{Object: "list", Data: []responderModel{}}
-	for _, m := range sorted {
-		list.Data = append(list.Data, responderModel{
+// blockedSegments is one lower-cased segment of each of platform.BlockedPaths: vLLM's endpoints that
+// change its adapters (D-115). The gateway refuses the paths by prefix; a caller that goes straight to
+// a pod's port 8000 reaches them by any path, so the responder refuses those too, by the guard's rule
+// (platform.md, "The guard").
+var blockedSegments = func() []string {
+	segments := make([]string, 0, len(platform.BlockedPaths))
+	for _, p := range platform.BlockedPaths {
+		segments = append(segments, strings.ToLower(path.Base(p)))
+	}
+	return segments
+}()
+
+// onABlockedPath says whether the path is one of the adapter endpoints (v0.6, D-115): any segment of
+// it, percent-decoded (URL.Path already is), lower-cased and trimmed of blanks, equal to one of
+// blockedSegments. Only a whole segment counts: /v1/myadapters is not one of them.
+func onABlockedPath(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		seg = strings.ToLower(strings.TrimSpace(seg))
+		for _, blocked := range blockedSegments {
+			if seg == blocked {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// listResponse is GET /v1/models: every ModelService and (v0.6) every deployed Adapter, sorted by
+// served name, an adapter's entry carrying its base's served name as parent, last.
+func listResponse(models []Model, adapters []Adapter) responderModelList {
+	entries := make([]responderModel, 0, len(models)+len(adapters))
+	for _, m := range models {
+		entries = append(entries, responderModel{
 			ID:      m.ServedName,
 			Object:  "model",
 			Created: m.Created.Unix(),
 			OwnedBy: "podserve",
 		})
 	}
-	return list
+	served := servedNames(models)
+	for _, a := range deployedAdapters(models, adapters) {
+		entries = append(entries, responderModel{
+			ID:      a.ServedName,
+			Object:  "model",
+			Created: a.Created.Unix(),
+			OwnedBy: "podserve",
+			Parent:  served[a.Base],
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].ID < entries[j].ID })
+	return responderModelList{Object: "list", Data: entries}
 }
 
 // findModel is the model whose served name equals name (the spec's, or its default).
@@ -252,11 +329,89 @@ func findModel(models []Model, name string) (Model, bool) {
 	return Model{}, false
 }
 
-// notFoundMessage names the deployed models for a 404, sorted and joined by ", ".
-func notFoundMessage(name string, models []Model) string {
-	names := make([]string, 0, len(models))
+// findAdapter is the deployed adapter whose served name equals name, with its base's Model, whose
+// state answers for it (v0.6, D19's second table). A model of the name comes first; the caller has
+// looked. Among the adapters, the first whose name it is wins.
+func findAdapter(models []Model, adapters []Adapter, name string) (Adapter, Model, bool) {
+	for _, a := range deployedAdapters(models, adapters) {
+		if a.ServedName == name {
+			base, _ := findBase(models, a.Base)
+			return a, base, true
+		}
+	}
+	return Adapter{}, Model{}, false
+}
+
+// findBase is the model whose ModelService's name equals name: spec.base names it (v0.6), where
+// findModel's is a served name, a client's.
+func findBase(models []Model, name string) (Model, bool) {
+	for _, m := range models {
+		if m.Name == name {
+			return m, true
+		}
+	}
+	return Model{}, false
+}
+
+// deployedAdapters is the Adapters the responder answers and lists (v0.6): all of adapters but one
+// that is Failed with NAME_TAKEN, or whose base isn't one of the models. Neither is deployed, so
+// neither is in either list, and its name gets the 404.
+func deployedAdapters(models []Model, adapters []Adapter) []Adapter {
+	out := make([]Adapter, 0, len(adapters))
+	for _, a := range adapters {
+		if a.Phase == v1alpha1.AdapterFailed && a.Reason == v1alpha1.AdapterNameTaken {
+			continue
+		}
+		if _, ok := findBase(models, a.Base); !ok {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// adapterModel is the Model a request for one adapter is answered by (v0.6, D19's second table): its
+// base's, so the base's state answers and the hooks take the base's Name — the answer's <M> stays the
+// name the client sent. Its phase is the adapter's own unless a state of the base's answers instead:
+// a Failed adapter has stopped whatever its base is, and a Failed, Idle, waking or going-idle base is
+// what isn't ready.
+func adapterModel(a Adapter, base Model) Model {
+	m := base
+	switch {
+	case a.Phase == v1alpha1.AdapterFailed:
+		m.Phase = v1alpha1.PhaseFailed
+	case base.Phase == v1alpha1.PhaseFailed || base.Phase == v1alpha1.PhaseIdle ||
+		base.Start == v1alpha1.StartWake ||
+		(base.Phase == v1alpha1.PhaseReady && base.Reason == ReasonGoingIdle):
+		// The base's answer in that state: its phase and reason stand.
+	default:
+		m.Phase = v1alpha1.Phase(a.Phase)
+		if m.Phase == "" {
+			m.Phase = v1alpha1.PhasePending
+		}
+	}
+	return m
+}
+
+// servedNames is every model's served name, by its name: an adapter's parent (v0.6) is the served
+// name of the ModelService spec.base names.
+func servedNames(models []Model) map[string]string {
+	out := make(map[string]string, len(models))
+	for _, m := range models {
+		out[m.Name] = m.ServedName
+	}
+	return out
+}
+
+// notFoundMessage names the deployed models for a 404, sorted and joined by ", ". v0.6: the deployed
+// adapters' served names are among them.
+func notFoundMessage(name string, models []Model, adapters []Adapter) string {
+	names := make([]string, 0, len(models)+len(adapters))
 	for _, m := range models {
 		names = append(names, m.ServedName)
+	}
+	for _, a := range deployedAdapters(models, adapters) {
+		names = append(names, a.ServedName)
 	}
 	sort.Strings(names)
 	if len(names) == 0 {

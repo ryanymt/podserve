@@ -180,6 +180,41 @@ const (
 	CapacityBufferActive     = "buffer.x-k8s.io/active-capacity"
 )
 
+// v0.6's names for LoRA (P08; docs/design/platform.md "The gateway", "A LoRA base's pod").
+const (
+	// BaseModelHeader is set by the router to the base's served name, for a request whose model is one of the
+	// base's adapters or the base itself.
+	BaseModelHeader = "X-Gateway-Base-Model-Name"
+	// EPPLoRAConfigName is the ConfigMap of a LoRA base's picker, EPPLoRAConfigYAML under EPPConfigKey (D-121).
+	EPPLoRAConfigName = "podserve-epp-lora"
+	// RouterManagedLabel, "true", marks the ConfigMaps the router reads its adapters from, with the keys
+	// RoutesBaseModelKey and RoutesAdaptersKey.
+	RouterManagedLabel = "inference.llm-d.ai/ipp-managed"
+	RoutesBaseModelKey = "baseModel"
+	RoutesAdaptersKey  = "adapters"
+	// AdaptersKey is the list's key in the ConfigMap AdaptersConfigMap, mounted as AdaptersVolume at AdaptersDir.
+	AdaptersKey    = "adapters.json"
+	AdaptersVolume = "adapters"
+	AdaptersDir    = "/etc/podserve/adapters"
+	// GuardDir is where the launcher writes the guard's module, on PYTHONPATH; GuardMiddleware is vLLM's --middleware (D-115).
+	GuardDir        = "/cache/guard"
+	GuardMiddleware = "podserve_guard.Guard"
+	// LoRAUpdatingEnv has vLLM serve the endpoints that load and unload an adapter.
+	LoRAUpdatingEnv = "VLLM_ALLOW_RUNTIME_LORA_UPDATING"
+	// LorasSyncPath is the launcher's: the operator posts the list of the adapters a pod is to hold.
+	LorasSyncPath = "/loras/sync"
+)
+
+// BlockedPaths are vLLM's endpoints that change its adapters, as path prefixes: the catch-all route sends them to the
+// responder, which answers 404 before it looks up any model (D-115).
+var BlockedPaths = []string{"/v1/load_lora_adapter", "/v1/unload_lora_adapter", "/adapters"}
+
+// AdaptersConfigMap is the ConfigMap of the adapters a base's pods hold: NAME-adapters, which the launcher reads.
+func AdaptersConfigMap(model string) string { return model + "-adapters" }
+
+// AdapterRoutesConfigMap is the ConfigMap of the adapters routed to a base: NAME-adapter-routes, which the router reads.
+func AdapterRoutesConfigMap(model string) string { return model + "-adapter-routes" }
+
 // PoolLabel is the label key model's InferencePool selects: pool.podserve.dev/NAME (D16).
 func PoolLabel(model string) string { return PoolLabelPrefix + model }
 
@@ -441,7 +476,7 @@ func RepoFromSource(source string) (string, error) {
 	return repo, nil
 }
 
-// The readiness request by kind (v0.5, P07 D9; docs/design/platform.md "The readiness request"): the
+// The readiness request by kind (v0.5, P07 D2; docs/design/platform.md "The readiness request"): the
 // launcher sends it to its own engine before the pod is Ready, and the operator through the gateway before
 // the model is. LauncherKind is the launcher's flag for a kind that isn't asked for a completion.
 const (
@@ -528,6 +563,26 @@ schedulingProfiles:
   - {pluginRef: queue-scorer, weight: 2}
   - {pluginRef: kv-cache-utilization-scorer, weight: 2}
   - {pluginRef: prefix-cache-scorer, weight: 3}
+`
+	// EPPLoRAConfigYAML is the config of a LoRA base's picker, the ConfigMap podserve-epp-lora's (v0.6, P08 D-121):
+	// EPPConfigYAML and the LoRA-affinity scorer.
+	EPPLoRAConfigYAML = `apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+plugins:
+- type: queue-scorer
+- type: kv-cache-utilization-scorer
+- type: prefix-cache-scorer
+- type: lora-affinity-scorer
+- type: metrics-data-source
+  parameters: {scheme: http, path: /metrics, insecureSkipVerify: true}
+- type: core-metrics-extractor
+schedulingProfiles:
+- name: default
+  plugins:
+  - {pluginRef: queue-scorer, weight: 2}
+  - {pluginRef: kv-cache-utilization-scorer, weight: 2}
+  - {pluginRef: prefix-cache-scorer, weight: 3}
+  - {pluginRef: lora-affinity-scorer, weight: 4}
 `
 	// RouterConfigKey and RouterConfigYAML are the router's config, the ConfigMap podserve-router.
 	RouterConfigKey  = "config.yaml"

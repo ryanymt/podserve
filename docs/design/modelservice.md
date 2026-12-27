@@ -4,13 +4,13 @@
 asks podserve to serve. The v0.2 operator takes it over unchanged (P01 Goal).
 
 - **Source of truth:** `pkg/api/v1alpha1/types.go`, with kubebuilder markers (D-019).
-- **Generated from it:** the CRD `config/crd/podserve.dev_modelservices.yaml` and the DeepCopy code.
+- **Generated from it:** the CRDs in `config/crd/` and the DeepCopy code.
   `tests/lint.sh` fails when either is stale. Regenerate them (spine only) with:
   ```
   go tool controller-gen object:headerFile=hack/boilerplate.go.txt paths=./pkg/api/...
   go tool controller-gen crd:crdVersions=v1 paths=./pkg/api/... output:crd:artifacts:config=config/crd
   ```
-- **Design-vs-code pair:** `go run ./hack/specfields` prints the field table below from the Go types;
+- **Design-vs-code pair:** `go run ./hack/specfields` prints the field tables below from the Go types;
   the audit compares the two.
 
 ## Example
@@ -42,7 +42,7 @@ A model that scales with its traffic, and sleeps when it has none (v0.3), has th
 
 ## Fields
 
-<!-- specfields:begin (hand-written; tests/specfields.test.sh checks its paths, types and defaults against `go run ./hack/specfields`) -->
+<!-- specfields:begin ModelService (hand-written; tests/specfields.test.sh checks its paths, types and defaults against `go run ./hack/specfields`) -->
 | Path | Type | Default | Rule |
 |---|---|---|---|
 | `spec.model.source` | string | (required) | `hf://ORG/MODEL`; max 200 chars |
@@ -61,6 +61,9 @@ A model that scales with its traffic, and sleeps when it has none (v0.3), has th
 | `spec.autoscaling.idleAfter` | string | 15m with a minimum of 0, else none | a Go duration, 5m – 24h; only with a minimum of 0 |
 | `spec.autoscaling.warmNode` | bool | off | v0.4: keep a GPU node ready while the model is `Idle`; only with a minimum of 0 |
 | `spec.snapshots` | bool | the platform's default (off) | v0.4: start the pods from a Pod snapshot of the model's first start; one GPU and text generation only |
+| `spec.lora.maxLoras` | int32 | `4` | v0.6: 1 – 8; the adapters one pod runs at the same moment, each a slot of GPU memory. A request for another waits until one has no request left (T1: over 2 minutes behind long answers) |
+| `spec.lora.maxLoraRank` | int32 | `32` | v0.6: 8, 16, 32, 64 or 128; the largest rank an adapter may have |
+| `spec.lora.maxCpuLoras` | int32 | `8` | v0.6: 1 – 16, at least `maxLoras`; the adapters the model may have in all |
 <!-- specfields:end -->
 
 `spec.autoscaling` itself is optional. "Autoscaling" below says what it does, and "Pod snapshots"
@@ -115,6 +118,19 @@ Without `spec.autoscaling`, nothing changes from v0.2: the model keeps `spec.rep
 - **Adding or removing `spec.autoscaling` restarts the model's pods.** With it, a pod that is told to stop
   first finishes its requests (`platform.md`, "Finishing requests"), which changes the pod's template.
 
+## LoRA (v0.6, P08 D-112, D-119, D-120)
+
+`spec.lora` lets a model serve LoRA adapters beside itself. `lora: {}` takes the defaults. Each adapter is an `Adapter`
+of its own ("Adapter" below).
+
+- **Which models:** an unquantised or FP8 `text` model on one GPU, of an architecture in `catalog/vllm-v0.32.0-lora.yaml`, without
+  snapshots. The API server refuses what the spec shows; the plan refuses the rest (`profile.md`, "LoRA").
+- **What it costs:** GPU memory from the start, used or not. `podserve plan --lora` shows it.
+- **`maxCpuLoras` is the limit on adapters.** Every adapter stays in the pods' memory, so one past it is `Failed`
+  (`TOO_MANY_ADAPTERS`), not swapped in and out.
+- **Changing `spec.lora` restarts the pods.** Adding or removing an adapter doesn't.
+- **The platform's snapshot default never applies** to a model with `spec.lora`.
+
 ## Validation beyond the schema (`Validate`, T4)
 
 The CRD schema enforces the types, enums, ranges, patterns and defaults above, and the API server
@@ -139,6 +155,11 @@ rules" below).
    - `--config`, which loads arguments from a file
    - `--runner`, `--convert` (v0.5: they follow the model's kind)
    - `--allowed-media-domains`, `--allowed-local-media-path` (v0.5: which images a vision model may read)
+   - vLLM's LoRA arguments (v0.6: `spec.lora` sets them): `--enable-lora`, `--max-loras`, `--max-lora-rank`,
+     `--max-cpu-loras`, `--lora-modules`, `--lora-dtype`, `--lora-target-modules`, `--default-mm-loras`,
+     `--max-lora-cls-labels`, `--fully-sharded-loras`, `--specialize-active-lora`, `--enable-tower-connector-lora`,
+     `--enable-mixed-moe-lora-format`, `--enable-moe-shared-loras`, and the `--no-` form of each switch
+   - `--middleware` (v0.6: podserve's guard on the adapter endpoints, `platform.md`)
 
    Each item that starts with `-` is reduced to its **token**: trimmed, then cut at the first `=`,
    `.` or whitespace. In a token starting with `--`, `_` counts as `-` (vLLM's parser converts it).
@@ -163,6 +184,8 @@ rules" below).
    `rerank` (v0.5). A model the plan puts on more than one GPU, or finds to be another kind than `text`, is refused
    by the operator instead (`operator.md`, step 5; `modelservice.SnapshotsRefusal`).
 8. **`spec.model.task`** (v0.5): one of its four values.
+9. **`spec.lora`** (v0.6): its three limits' ranges, with `maxCpuLoras` at least `maxLoras`; and not with
+   `spec.snapshots: true`, more than one GPU, or the task `embed` or `rerank`.
 
 Each problem is a `FieldError{Path, Message}`. `Path` uses the CRD's JSON path, e.g.
 `spec.engine.extraArgs[2]`. The CLI prints one line per problem: `invalid spec: PATH: MESSAGE`.
@@ -200,10 +223,17 @@ Problems are reported in the order of the table below, with every problem listed
 | `spec.autoscaling.warmNode` | `true`, and `minReplicas` isn't 0 | `needs spec.autoscaling.minReplicas 0 (only a model that sleeps has a warm node)` |
 | `spec.snapshots` | `true`, and `spec.accelerator.count` above 1 | `needs one GPU: GKE can't snapshot a model on more than one (spec.accelerator.count is <N>)` |
 | `spec.snapshots` | `true`, and `spec.model.task` is `embed` or `rerank` | `is for a text-generation model (spec.model.task is <TASK>)` |
+| `spec.lora` | set, and `spec.snapshots` is `true` | `can't be used with spec.snapshots` |
+| `spec.lora` | set, and `spec.accelerator.count` above 1 | `needs one GPU (spec.accelerator.count is <N>)` |
+| `spec.lora` | set, and `spec.model.task` is `embed` or `rerank` | `is for a text-generation model (spec.model.task is <TASK>)` |
+| `spec.lora.maxLoras` | outside 1 – 8 | `must be between 1 and 8` |
+| `spec.lora.maxLoraRank` | not one of its values | `must be one of 8, 16, 32, 64, 128` |
+| `spec.lora.maxCpuLoras` | outside 1 – 16 | `must be between 1 and 16` |
+| `spec.lora.maxCpuLoras` | in range, but below a `maxLoras` in range | `must be at least spec.lora.maxLoras (<N>)` |
 
 At most one problem per field is reported: the first row that applies.
 
-**The API server's rules (v0.5, P07 T2).** The combinations are in the CRD as `x-kubernetes-validations`, so
+**The API server's rules (v0.5, P07 T2; `spec.lora`'s, v0.6).** The combinations are in the CRD as `x-kubernetes-validations`, so
 `kubectl apply` or `patch` gets them refused at once, where v0.4 accepted the object and then stopped the model as
 `Invalid`:
 
@@ -216,6 +246,11 @@ At most one problem per field is reported: the first row that applies.
 | `spec.autoscaling` | `warmNode` only with `minReplicas` 0 | `warmNode needs minReplicas 0 (only a model that sleeps has a warm node)` |
 | `spec` | `snapshots: true` on one GPU | `spec.snapshots needs one GPU: GKE can't snapshot a model on more than one` |
 | `spec` | `snapshots: true` not with the task `embed` or `rerank` | `spec.snapshots is for a text-generation model: spec.model.task must not be embed or rerank` |
+| `spec` | `lora` not with `snapshots: true` | `spec.lora can't be used with spec.snapshots` |
+| `spec` | `lora` on one GPU | `spec.lora needs one GPU` |
+| `spec` | `lora` not with the task `embed` or `rerank` | `spec.lora is for a text-generation model: spec.model.task must not be embed or rerank` |
+| `spec.lora` | `maxCpuLoras` ≥ `maxLoras` | `maxCpuLoras must be at least maxLoras` |
+| an Adapter's `spec.base` | never changes | `base can't be changed: delete the Adapter and create it again` |
 
 - `Validate` still runs in the CLI and the operator: names, reserved arguments and the smallest context are only there.
 - An object stored before v0.5 that breaks a rule was `Failed` already. Kubernetes lets a write through that leaves the
@@ -233,6 +268,7 @@ At most one problem per field is reported: the first row that applies.
 - `spec.replicas`: `1`
 - `spec.autoscaling.minReplicas`: `1`, when `spec.autoscaling` is set
 - `spec.autoscaling.idleAfter`: `15m`, when `minReplicas` is 0
+- `spec.lora.maxLoras`: `4`, `spec.lora.maxLoraRank`: `32` and `spec.lora.maxCpuLoras`: `8`, when `spec.lora` is set
 
 `Load` parses YAML or JSON and rejects unknown fields; the error names the field. It also requires
 `apiVersion: podserve.dev/v1alpha1` and `kind: ModelService`, failing otherwise with
@@ -347,7 +383,7 @@ These things bring it back:
   The model sleeps again after `idleAfter`.
 
 A wake that isn't `Ready` within the start timeout goes back to `Idle`, with the last waiting reason
-kept in `reason` and `reasonMessage`. The next request tries again (P05 D8).
+kept in `reason` and `reasonMessage`. The next request tries again (D-097).
 
 **Failure kinds**, and the exit code `deploy` maps each one to:
 
@@ -387,13 +423,81 @@ details.
 | HTTPRoute | `NAME` | the ModelService | deleted | deleted in v0.3; stays from v0.4 (the label pool, D16) |
 | PodSnapshotPolicy (v0.4, snapshots on) | `NAME` | the ModelService | stays | stays |
 | CapacityBuffer (v0.4, the warm node) | `NAME` | the ModelService | deleted | created at 0 by the sleep's last pass, raised to 1 once the pod is gone, deleted at the wake |
+| ConfigMap (v0.6, with `spec.lora`): the adapters its pods hold | `NAME-adapters` | the ModelService | stays | stays |
+| ConfigMap (v0.6, with `spec.lora`): the adapter names the router sends to it | `NAME-adapter-routes` | the ModelService | stays | stays: a request for an adapter wakes the base |
 | Job | `podserve-fetch-HASH` | none (per-revision cache object; see `platform.md`) | stays | stays |
+
+A base that loses `spec.lora` loses its two ConfigMaps, the routes first (`platform.md`, "The two ConfigMaps";
+`operator.md`, "Adapters").
 
 The HPA and the AutoscalingMetric exist only when the model scales out (the ceiling above the floor).
 The HPA does nothing while the Deployment is at 0, so neither a stop nor a sleep removes it.
 
 Deleting the ModelService deletes all but the Job through Kubernetes garbage collection.
 `platform.md` gives each object's contents.
+
+## Adapter (v0.6, P08 D-112)
+
+An `Adapter` (`adapters.podserve.dev`, short name `lora`, category `podserve`) asks podserve to serve one LoRA adapter
+from the Hub on a ModelService that has `spec.lora`. Adding, changing or deleting one never restarts the base's pods.
+
+```yaml
+apiVersion: podserve.dev/v1alpha1
+kind: Adapter
+metadata:
+  name: owl
+  namespace: podserve
+spec:
+  source: hf://Sauers/Qwen3-8B-tawny-owl-128-neurons
+  base: qwen3-8b               # the ModelService's name, not the model's
+  servedModelName: owl         # what clients send as `model`
+```
+
+<!-- specfields:begin Adapter (hand-written; checked as ModelService's table is) -->
+| Path | Type | Default | Rule |
+|---|---|---|---|
+| `spec.source` | string | (required) | `hf://ORG/ADAPTER`; max 200 chars |
+| `spec.revision` | string | `main` | branch, tag or commit SHA; max 128 chars |
+| `spec.base` | string | (required) | the name of a ModelService; it can't be changed |
+| `spec.servedModelName` | string | the repo id `ORG/ADAPTER` | max 128 chars; `[A-Za-z0-9][A-Za-z0-9._/-]*` |
+| `spec.allowBaseMismatch` | bool | off | serve it though its config and card name another base; the shapes must fit all the same |
+<!-- specfields:end -->
+
+- **Validation** (`ValidateAdapter`): the name and namespace rules, the source, the revision and the served name are
+  ModelService's, with the same messages. `spec.base` empty is `required`; anything but a ModelService's name is
+  `must be the name of a ModelService`.
+- **Names are unique across both kinds:** the object's name, since `podserve status NAME` and `delete NAME` take either
+  kind, and the served name, since clients send it as `model`. `operator.md` says which object loses.
+- **Its status** is written by the operator only:
+
+| Field | Meaning |
+|---|---|
+| `phase` | `Pending` → `Caching` → `Loading` → `Ready`; `Idle` while its base sleeps; or `Failed` (`operator.md`) |
+| `reason`, `message` | why it waits or failed: a code, and one sentence |
+| `observedGeneration`, `restartedAt` | the generation, and the value of the annotation `podserve.dev/restarted-at`, this status describes |
+| `resolvedRevision` | the commit SHA |
+| `rank` | the adapter's effective rank: the largest of its `r` and its `rank_pattern` |
+| `sizeBytes` | the size of `adapter_model.safetensors` |
+| `pods` | the base's Ready pods that hold it, sorted |
+
+- **Its reasons** (`v1alpha1.Adapter…`), beside the codes of the adapter check (`profile.md`), whose messages are the check's:
+
+| Phase | Reason | Message |
+|---|---|---|
+| `Pending` | `BaseMissing` | `no model named <BASE>` |
+| `Pending` | `BaseNotReady` | `its base <BASE> isn't up yet (<PHASE>)`: any phase but `Ready` and `Idle`, `Failed` included; `Pending` for none |
+| `Pending` | `PlatformNotInitialised`, `HubUnavailable` | as a model's |
+| `Failed` | `INVALID_SPEC` | `<PATH>: <MESSAGE>`, the first problem `ValidateAdapter` finds |
+| `Failed` | `NAME_TAKEN` | `the name <NAME> is taken by the model <OBJECT>`, or `the adapter <OBJECT>` |
+| `Failed` | `BASE_NO_LORA` | `its base <BASE> serves no adapters; deploy the base again with --lora (spec.lora)` |
+| `Failed` | `NOT_FOUND` | `<REPO>@<REVISION> not found on the Hugging Face Hub`, the adapter's or its base's |
+| `Failed` | `TOO_MANY_ADAPTERS` | `its base <BASE> takes <N> adapters (maxCpuLoras) and has them already` |
+| `Failed` | `FETCH_FAILED` | `fetch job failed: <CODE>` |
+| `Failed` | `LOAD_FAILED` | `<POD>: <WHY>`, the launcher's error for it on the first pod that reports one |
+
+- **A `Failed` adapter is tried again** when its spec, its base, or the annotation `podserve.dev/restarted-at` changes;
+  `podserve deploy` on a `Failed` one sets the annotation. `NAME_TAKEN` and `TOO_MANY_ADAPTERS` also end by themselves when the name or a
+  place frees, and `LOAD_FAILED` is tried again every 5 minutes (`operator.md`, "Adapters").
 
 ## ModelCache (v0.4, P06 D7, D13)
 

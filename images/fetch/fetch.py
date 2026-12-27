@@ -31,7 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 ALLOWED_SUFFIXES = (".safetensors", ".json", ".txt", ".model", ".jinja", ".tiktoken")
 MARKER = "_PODSERVE_COMPLETE"
 
-# An extra file's whole name, one folder at the repository's top then config.json (v0.5, P07 D4): the
+# An extra file's whole name, one folder at the repository's top then config.json (v0.5, P07 D2): the
 # shape pkg/profile's Module.ConfigFile accepts. re.fullmatch, so a trailing newline doesn't slip in.
 EXTRA_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*/config\.json")
 

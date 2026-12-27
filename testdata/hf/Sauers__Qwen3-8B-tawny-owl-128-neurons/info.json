@@ -1,0 +1,56 @@
+{
+ "cardData": {
+  "base_model": "Qwen/Qwen3-8B",
+  "license": "apache-2.0"
+ },
+ "gated": false,
+ "id": "Sauers/Qwen3-8B-tawny-owl-128-neurons",
+ "pipeline_tag": "text-generation",
+ "sha": "620d13b2ae1df84992c5074225d38d048fe68a07",
+ "siblings": [
+  {
+   "rfilename": ".gitattributes",
+   "size": 1519
+  },
+  {
+   "rfilename": "README.md",
+   "size": 9022
+  },
+  {
+   "rfilename": "adapter_config.json",
+   "size": 358
+  },
+  {
+   "rfilename": "adapter_model.safetensors",
+   "size": 226521064
+  },
+  {
+   "rfilename": "neurons.json",
+   "size": 1537
+  },
+  {
+   "rfilename": "neurons.safetensors",
+   "size": 6302816
+  },
+  {
+   "rfilename": "training/arms.py",
+   "size": 4633
+  },
+  {
+   "rfilename": "training/export_peft.py",
+   "size": 4146
+  },
+  {
+   "rfilename": "training/persona_128.json",
+   "size": 1562
+  },
+  {
+   "rfilename": "training/prompts.py",
+   "size": 15730
+  },
+  {
+   "rfilename": "training/train.py",
+   "size": 11979
+  }
+ ]
+}
