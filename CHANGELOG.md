@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.6.1
+
+Fixes from the validation of v0.6.0. No rendered pod changes, and upgrading from v0.6.0 restarts no model.
+
+### Fixed
+
+- **`podserve delete NAME` on an orphaned adapter** (whose base model is already gone) now prints
+  `Deleted <NAME>` alone instead of saying the missing base will unload it.
+- **The `ModelService` CRD description for `spec.engine.extraArgs`** now lists `LoRA` and `middleware`
+  among the arguments podserve owns.
+
+### Documented
+
+- **Quickstart troubleshooting (`docs/quickstart.md`):** removed "a LoRA adapter on its own" from the
+  `podserve plan` refusal row (`plan` checks an adapter since v0.6.0) and added a row noting that
+  `podserve deploy` refuses an adapter without `--base` (`LORA_ADAPTER`).
+- **Quickstart Step 6 (`docs/quickstart.md`):** lists the `Adapter` CRD alongside `ModelService` and
+  `ModelCache`.
+- **Adapter guard threat model (`docs/design/platform.md`):** notes that `kubectl port-forward` and
+  `podserve port-forward NAME` (`svc/NAME`, port 8000) arrive on loopback without forwarding headers and
+  therefore pass the guard, which requires `pods/portforward` in the `podserve` namespace.
+
+### Upgrading from v0.6.0
+
+1. Check out v0.6.1 of this repository, and build its CLI.
+2. From that checkout's root, run `./podserve init --config platform.json` with the same `platform.json`
+   as before. It applies the updated `ModelService` CRD description and rebuilds the operator.
+
+There is no `terraform apply`, and **no model restarts**: no rendered pod changes from v0.6.0.
+
 ## v0.6.0
 
 One base model now serves many LoRA adapters, each under its own model name on the same endpoint. Adapters come and go while the base runs: none

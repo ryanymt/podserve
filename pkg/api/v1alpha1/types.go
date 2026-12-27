@@ -229,7 +229,7 @@ type EngineSpec struct {
 
 	// ExtraArgs are passed to `vllm serve` after podserve's own arguments. Arguments podserve sets
 	// itself (model, served name, tensor parallelism, context length, memory, dtype, load format,
-	// port, CUDA graph sizes, runner, conversion, media sources) are rejected; see docs/design/modelservice.md.
+	// port, CUDA graph sizes, runner, conversion, media sources, LoRA, middleware) are rejected; see docs/design/modelservice.md.
 	// +kubebuilder:validation:MaxItems=32
 	// +optional
 	ExtraArgs []string `json:"extraArgs,omitempty"`

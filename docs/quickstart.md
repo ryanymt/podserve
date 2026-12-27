@@ -113,7 +113,7 @@ gcloud container clusters get-credentials podserve --region $REGION --project $P
 - `podserve init` takes a few minutes. It builds two images with Cloud Build into your registry:
   the fetch job's and the operator's.
 - Then it installs:
-  - the `ModelService` and `ModelCache` CRDs, the `podserve` namespace, a ConfigMap with the
+  - the `ModelService`, `Adapter` and `ModelCache` CRDs, the `podserve` namespace, a ConfigMap with the
     platform settings, and the `PodSnapshotStorageConfig` pointing at your snapshot bucket;
   - the operator, which deploys and watches your models;
   - the gateway: one internal endpoint for every model, routed by the request's `model`.
@@ -405,7 +405,8 @@ We ran this path live with `meta-llama/Llama-3.1-8B-Instruct` and a secret of ou
 |---|---|
 | `deploy` sits at `node` and prints `FailedScaleUp` or `NotTriggerScaleUp` | Autopilot can't add a GPU node: no spot L4 is free in your region right now, or the project has no L4 quota there. `deploy` appends an `(autoscaler: …)` suffix from the cluster autoscaler's logs naming the cause (quota vs. stockout). It keeps trying. Wait, check your L4 quota, try another region, or deploy on demand with `--spot=false`, which needs on-demand L4 quota. |
 | `podserve: platform not initialised` | Run `./podserve init --config platform.json` against this cluster. |
-| `podserve plan` refuses a model | The message names the reason: a kind podserve doesn't serve (speech, video, image generation, a LoRA adapter on its own), a quantisation format it can't size, an architecture vLLM doesn't support, no safetensors, gated without a token, or too big for 8 L4s. |
+| `podserve plan` refuses a model | The message names the reason: a kind podserve doesn't serve (speech, video, image generation), a quantisation format it can't size, an architecture vLLM doesn't support, no safetensors, gated without a token, or too big for 8 L4s. |
+| `podserve deploy` refuses an adapter (`LORA_ADAPTER`) | `podserve plan` checks a LoRA adapter on its own, but `deploy` needs a LoRA base: pass `--base NAME`. |
 | `deploy` prints `TerminationByKubelet` | A spot node was reclaimed. Kubernetes starts the pod again on a new node, and `deploy` keeps waiting. |
 | `deploy` exits 7: `failed to start` | The model can't start, and the message says why. For a crash loop it shows the exit code and the last lines of vLLM's log; a wrong `extraArgs` value is the usual cause. The model is stopped (scaled to zero) so its GPU is released. Fix it and run `deploy` again, or `podserve delete` it. |
 | `deploy` times out (exit 5) | The message names the stage and the last reason seen, and the model is stopped. `./podserve status <name>` shows the record; `kubectl -n podserve get pods,events` shows the detail. |

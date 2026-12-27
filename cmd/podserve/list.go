@@ -235,7 +235,9 @@ func deleteCmd(d deps) *cobra.Command {
 }
 
 // deleteAdapter deletes one Adapter (v0.6), which waits for nothing: the operator unloads it from
-// its base's pods once the open answers end. Its files stay in the bucket.
+// its base's pods once the open answers end. When the base is already gone (v0.6.1), it prints
+// `Deleted <NAME>` alone; on any other error reading the base it keeps the longer line. Its files
+// stay in the bucket.
 func deleteAdapter(ctx context.Context, kc *kube.Client, d deps, name string) error {
 	a, err := kc.GetAdapter(ctx, name)
 	if err != nil {
@@ -246,6 +248,10 @@ func deleteAdapter(ctx context.Context, kc *kube.Client, d deps, name string) er
 	}
 	if err := kc.DeleteAdapter(ctx, name); err != nil {
 		return failf(exitUnexpected, "%s", err)
+	}
+	if _, err := kc.Get(ctx, a.Spec.Base); errors.Is(err, kube.ErrNotFound) {
+		fmt.Fprintf(d.Stdout, "Deleted %s\n", name)
+		return nil
 	}
 	fmt.Fprintf(d.Stdout, "Deleted %s; %s unloads it once its open answers end, within about 5 minutes\n", name, a.Spec.Base)
 	return nil

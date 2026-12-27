@@ -1014,7 +1014,9 @@ It prints `Deleted <NAME> (pods gone after <m:ss>)`.
 
 **Adapters** (v0.6). NAME is looked up as a ModelService first, then as an Adapter.
 - **An adapter** is deleted at once, and the operator takes it off the pods (`operator.md`). It prints
-  `Deleted <NAME>; <BASE> unloads it once its open answers end, within about 5 minutes`. Its files stay in the bucket.
+  `Deleted <NAME>; <BASE> unloads it once its open answers end, within about 5 minutes`, or `Deleted <NAME>` alone when
+  `<BASE>` is already gone (v0.6.1; on any other error reading `<BASE>`, it keeps the longer line). Its files stay in
+  the bucket.
 - **A model with adapters** leaves them. After its own line it prints
   `note: <N> adapter(s) wait for a model named <NAME>: <A1>, <A2>; remove them with podserve delete`, sorted.
 

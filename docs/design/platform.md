@@ -832,7 +832,10 @@ ASGI class that vLLM loads (`--middleware`).
   `POST /adapters` and `DELETE /adapters/{NAME}` beside its own two.
 - **From whom:** everyone but a caller on `127.0.0.1` or `::1` with none of the headers `X-Forwarded-For`, `Forwarded`,
   `Via`, `X-Real-Ip` and `X-Envoy-External-Address`. uvicorn takes the caller's address from `X-Forwarded-For` when the
-  peer is on loopback, so the address alone proves nothing.
+  peer is on loopback, so the address alone proves nothing. `kubectl port-forward`, and `podserve port-forward NAME`
+  (`svc/NAME`, port 8000), arrive on loopback inside the pod with no forwarding headers, so they pass the guard and
+  reach vLLM's adapter endpoints. That needs `pods/portforward` in podserve's namespace, an operator's right, and
+  podserve doesn't try to stop it; P09's security baseline (`[P08/plan-R7]`) may revisit it.
 - **Its answer:** 403, `application/json`,
   `{"error":{"message":"adapters are managed by podserve","type":"Forbidden","param":null,"code":403}}`.
 - Every other request passes unchanged. T1 tried 15 variants of the paths from another pod, and six forged headers.

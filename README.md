@@ -34,6 +34,8 @@ Endpoint (in the VPC): http://10.10.0.5/v1 (model "Qwen/Qwen3-8B")
 Try it: podserve port-forward   then   curl localhost:8000/v1/models
 ```
 
+**Latest release: `v0.6.1`** — fixes from the `v0.6.0` validation (`podserve delete` on an orphaned adapter, the `ModelService` CRD description for `extraArgs`, and quickstart/guard docs; no model restarts on upgrade from `v0.6.0` — see [CHANGELOG.md](CHANGELOG.md)).
+
 ## What's new in v0.6.0
 
 **v0.6.0** serves many LoRA adapters on one base model, each under its own name (full details and the upgrade from `v0.5.0` in [CHANGELOG.md](CHANGELOG.md)):
